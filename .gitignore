@@ -11,3 +11,7 @@ node_modules/
 # macOS metadata
 ._*
 .DS_Store
+
+# Per-machine Claude Code settings and preview server config
+.claude/settings.local.json
+.claude/launch.json
