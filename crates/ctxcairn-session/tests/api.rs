@@ -1,0 +1,441 @@
+//! Runs the command dispatch end to end on a fixture repository, exactly as the UI calls it.
+
+#[path = "../../../fixtures/support.rs"]
+mod support;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ctxcairn_session::{Event, Manager, dispatch};
+use serde_json::{Value, json};
+
+struct Opened {
+    fixture: support::Fixture,
+    manager: Manager,
+    events: Arc<Mutex<Vec<Event>>>,
+    session: u64,
+    summary: Value,
+}
+
+fn open(tag: &str) -> Opened {
+    let fixture = support::Fixture::new(tag);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    let summary = dispatch(&manager, "open_repo", json!({ "path": fixture.dir })).unwrap();
+    let session = summary["session"].as_u64().unwrap();
+    Opened { fixture, manager, events, session, summary }
+}
+
+impl Opened {
+    fn call(&self, command: &str, mut input: Value) -> Result<Value, ctxcairn_session::ApiError> {
+        input["session"] = json!(self.session);
+        dispatch(&self.manager, command, input)
+    }
+
+    fn id_of(&self, subject: &str) -> String {
+        self.fixture.git_text(&["log", "--all", "--format=%H", "--fixed-strings", "--grep", subject]).trim().to_owned()
+    }
+
+    fn file(&self, subject: &str, path: &str) -> Value {
+        json!({ "commit": self.id_of(subject), "path": path, "encoding": null })
+    }
+}
+
+#[test]
+fn graph_lists_every_commit_children_first() {
+    let o = open("graph");
+    let expected: Vec<String> = o.fixture.git_text(&["rev-list", "--all"]).lines().map(str::to_owned).collect();
+    assert_eq!(o.summary["commits"], expected.len());
+    assert_eq!(o.summary["rows"], expected.len());
+
+    let rows = o.call("graph_rows", json!({ "generation": o.summary["generation"], "offset": 0, "limit": 100 })).unwrap();
+    let ids: Vec<&str> = rows["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+    let mut sorted_got: Vec<&str> = ids.clone();
+    let mut sorted_want: Vec<&str> = expected.iter().map(String::as_str).collect();
+    sorted_got.sort();
+    sorted_want.sort();
+    assert_eq!(sorted_got, sorted_want);
+
+    // Every parent is on a lower row than its child.
+    for line in o.fixture.git_text(&["rev-list", "--all", "--parents"]).lines() {
+        let mut parts = line.split_whitespace();
+        let child_id = parts.next().unwrap();
+        let child = ids.iter().position(|i| *i == child_id).unwrap();
+        for parent in parts {
+            assert!(ids.iter().position(|i| *i == parent).unwrap() > child, "{line}");
+        }
+    }
+
+    // main's first-parent chain is lane 0.
+    for id in o.fixture.git_text(&["rev-list", "--first-parent", "main"]).lines() {
+        let row = rows["rows"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(row["lane"], 0, "{id}");
+    }
+
+    let names: Vec<&str> = o.summary["refs"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    for want in ["main", "feature/rename", "pages", "origin/main", "v0.1.0", "v0.2.0"] {
+        assert!(names.contains(&want), "{want} is missing from the ref list: {names:?}");
+    }
+    let head = rows["rows"].as_array().unwrap().iter().find(|r| r["head"] == true).unwrap_or_else(|| panic!("no HEAD row: {}", rows["rows"]));
+    assert!(head["refs"].as_array().unwrap().iter().any(|r| r["name"] == "main" && r["head"] == true));
+}
+
+#[test]
+fn stale_generation_is_refused() {
+    let o = open("stale");
+    let err = o.call("graph_rows", json!({ "generation": 999, "offset": 0, "limit": 10 })).unwrap_err();
+    assert_eq!(err.code, "stale");
+}
+
+#[test]
+fn filter_relays_the_graph_and_marks_skipped_edges() {
+    let o = open("filter");
+    let s = o.call("set_view", json!({ "hidden": [], "filter": { "text": "TOPIC" } })).unwrap();
+    // topic a · b · c and an octopus merge. Case-insensitive.
+    assert_eq!(s["rows"], 4);
+    assert!(s["generation"].as_u64().unwrap() > o.summary["generation"].as_u64().unwrap());
+    let rows = o.call("graph_rows", json!({ "generation": s["generation"], "offset": 0, "limit": 10 })).unwrap();
+    let rows = rows["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["subject"], "Octopus merge of three topics");
+    // The merge's first parent (main side) was filtered out. Edges to topic b · c stay solid.
+    let outs: Vec<u64> = rows[0]["outs"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert!(outs.iter().any(|v| v & 0x8000 == 0), "{outs:?}");
+
+    // Filtering by date only makes skipping edges dashed.
+    let first = o.fixture.git_text(&["log", "--all", "--reverse", "--format=%ct"]).lines().next().unwrap().parse::<i64>().unwrap();
+    let s = o.call("set_view", json!({ "hidden": [], "filter": { "until": first + 3600 } })).unwrap();
+    assert_eq!(s["rows"], 2);
+
+    let s = o.call("set_view", json!({ "hidden": [], "filter": { "text": "main", "author": "nobody" } })).unwrap();
+    assert_eq!(s["rows"], 0);
+
+    let s = o.call("set_view", json!({ "hidden": [], "filter": {} })).unwrap();
+    assert_eq!(s["rows"], o.summary["commits"]);
+}
+
+#[test]
+fn dashed_edge_when_a_commit_between_is_filtered_out() {
+    let o = open("dashed");
+    // Keep only "첫 커밋" and "main: grow" — the "Edit lines" in between drops out.
+    let s = o.call("set_view", json!({ "hidden": ["refs/heads/pages"], "filter": { "text": "커밋" } })).unwrap();
+    assert_eq!(s["rows"], 1);
+    // Keep only the three commits containing "file". The merges between the top commit and the other two drop out.
+    let s = o.call("set_view", json!({ "hidden": [], "filter": { "author": "hana", "text": "file" } })).unwrap();
+    assert_eq!(s["rows"], 3);
+    let rows = o.call("graph_rows", json!({ "generation": s["generation"], "offset": 0, "limit": 50 })).unwrap();
+    let any_dashed = rows["rows"].as_array().unwrap().iter().any(|r| {
+        ["through", "ins", "outs"].iter().any(|k| r[k].as_array().unwrap().iter().any(|v| v.as_u64().unwrap() & 0x8000 != 0))
+    });
+    assert!(any_dashed, "none of the skipping edges is dashed");
+}
+
+#[test]
+fn hiding_a_ref_removes_only_its_commits() {
+    let o = open("hide");
+    let s = o.call("set_view", json!({ "hidden": ["refs/heads/pages"], "filter": {} })).unwrap();
+    assert_eq!(s["commits"].as_u64().unwrap(), o.summary["commits"].as_u64().unwrap() - 1);
+    let pages = s["refs"].as_array().unwrap().iter().find(|r| r["name"] == "pages").unwrap();
+    assert_eq!(pages["hidden"], true, "hidden refs must stay in the list so they can be shown again");
+}
+
+#[test]
+fn hiding_the_current_branch_hides_it_too() {
+    // "Show only this branch" hides every other ref. If the current branch (HEAD) is among the hidden, it must not be drawn.
+    let o = open("only");
+    let head = o.fixture.git_text(&["symbolic-ref", "HEAD"]).trim().to_string();
+    assert_ne!(head, "refs/heads/pages");
+    let others: Vec<String> = o.summary["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["fullName"].as_str().unwrap().to_string())
+        .filter(|name| name != "refs/heads/pages")
+        .collect();
+    assert!(others.contains(&head), "{others:?}");
+    let s = o.call("set_view", json!({ "hidden": others, "filter": {} })).unwrap();
+    let expected: u64 = o.fixture.git_text(&["rev-list", "--count", "refs/heads/pages"]).trim().parse().unwrap();
+    assert_eq!(s["commits"].as_u64().unwrap(), expected);
+
+    // Hiding everything gives an empty graph. Not an error.
+    let all: Vec<&str> = o.summary["refs"].as_array().unwrap().iter().map(|r| r["fullName"].as_str().unwrap()).collect();
+    let s = o.call("set_view", json!({ "hidden": all, "filter": {} })).unwrap();
+    assert_eq!(s["commits"], 0);
+}
+
+#[test]
+fn search_and_locate() {
+    let o = open("search");
+    let g = &o.summary["generation"];
+    let hits = o.call("search", json!({ "generation": g, "query": "rename" })).unwrap();
+    assert_eq!(hits["rows"].as_array().unwrap().len(), 2, "{hits}");
+    let id = o.id_of("Octopus merge");
+    let by_id = o.call("search", json!({ "generation": g, "query": &id[..10] })).unwrap();
+    assert_eq!(by_id["rows"].as_array().unwrap().len(), 1);
+    let located = o.call("locate", json!({ "ids": [id, "0000000000000000000000000000000000000000"] })).unwrap();
+    assert_eq!(located["rows"][0], by_id["rows"][0]);
+    assert_eq!(located["rows"][1], Value::Null);
+}
+
+#[test]
+fn commit_detail_and_changed_files() {
+    let o = open("detail");
+    let id = o.id_of("Rename numbers.txt");
+    let d = o.call("commit_detail", json!({ "id": id })).unwrap();
+    assert_eq!(d["author"]["name"], "Hana Kim");
+    assert_eq!(d["committer"]["email"], "duri@example.test");
+    assert_eq!(d["author"]["offset"], 9 * 3600);
+    assert_eq!(d["parents"].as_array().unwrap().len(), 1);
+    assert!(d["refs"].as_array().unwrap().iter().any(|r| r["name"] == "feature/rename"));
+
+    let files = o.call("commit_files", json!({ "id": id })).unwrap();
+    assert_eq!(files["total"], 2);
+    let renamed = files["files"].as_array().unwrap().iter().find(|f| f["status"] == "R").unwrap();
+    assert_eq!((renamed["path"].as_str(), renamed["oldPath"].as_str()), (Some("digits.txt"), Some("numbers.txt")));
+    assert_eq!((renamed["added"].as_u64(), renamed["removed"].as_u64()), (Some(1), Some(0)));
+
+    let files = o.call("commit_files", json!({ "id": o.id_of("Delete a file") })).unwrap();
+    let binary = files["files"].as_array().unwrap().iter().find(|f| f["path"] == "blob.bin").unwrap();
+    assert_eq!(binary["binary"], true);
+}
+
+#[test]
+fn file_diff_keeps_line_endings_out_of_the_text_but_flags_missing_newline() {
+    let o = open("diff");
+    let id = o.id_of("Edit lines, CRLF");
+    let d = o.call("file_diff", json!({ "id": id, "path": "crlf.txt" })).unwrap();
+    let lines = d["hunks"][0]["lines"].as_array().unwrap();
+    let texts: Vec<(&str, &str)> = lines.iter().map(|l| (l["k"].as_str().unwrap(), l["t"].as_str().unwrap())).collect();
+    assert_eq!(texts, vec![(" ", "alpha"), ("-", "beta"), ("+", "BETA"), (" ", "gamma")]);
+    assert_eq!((d["added"].as_u64(), d["removed"].as_u64()), (Some(1), Some(1)));
+
+    let d = o.call("file_diff", json!({ "id": id, "path": "no-eol.txt" })).unwrap();
+    let lines = d["hunks"][0]["lines"].as_array().unwrap();
+    assert_eq!(lines[0]["noEol"], true, "the old last line had no trailing newline");
+    assert_eq!(lines.last().unwrap()["noEol"], true);
+
+    // Widening the context makes the hunk the whole file.
+    let d = o.call("file_diff", json!({ "id": id, "path": "numbers.txt", "context": 100 })).unwrap();
+    assert_eq!(d["hunks"][0]["lines"].as_array().unwrap().len(), 12);
+
+    let d = o.call("file_diff", json!({ "id": o.id_of("Delete a file"), "path": "blob.bin" })).unwrap();
+    assert_eq!(d["binary"], true);
+    assert_eq!(d["hunks"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn diff_tokens_line_up_with_diff_lines() {
+    let o = open("tokens");
+    let id = o.id_of("main: grow main.rs");
+    let d = o.call("file_diff", json!({ "id": id, "path": "main.rs" })).unwrap();
+    assert_eq!(d["language"], "Rust");
+    let t = o.call("diff_tokens", json!({ "id": id, "path": "main.rs" })).unwrap();
+    let lines = d["hunks"][0]["lines"].as_array().unwrap();
+    let tokens = t["hunks"][0].as_array().unwrap();
+    assert_eq!(lines.len(), tokens.len());
+    for (line, token) in lines.iter().zip(tokens) {
+        let total: u64 = token.as_array().unwrap().chunks(2).map(|c| c[0].as_u64().unwrap()).sum();
+        assert_eq!(total as usize, line["t"].as_str().unwrap().encode_utf16().count(), "{line}");
+    }
+    // Requests made after viewing another diff are discarded.
+    let err = o.call("diff_tokens", json!({ "id": id, "path": "empty.txt" })).unwrap_err();
+    assert_eq!(err.code, "stale");
+}
+
+#[test]
+fn file_viewer_reads_every_kind() {
+    let o = open("files");
+    let legacy = o.file("Rename numbers.txt", "legacy.c");
+    let info = o.call("file_open", json!({ "file": legacy })).unwrap();
+    assert_eq!((info["kind"].as_str(), info["encoding"].as_str()), (Some("text"), Some("EUC-KR")));
+    assert_eq!((info["guessed"].as_bool(), info["lines"].as_u64(), info["language"].as_str()), (Some(true), Some(2), Some("C")));
+    let lines = o.call("file_lines", json!({ "file": legacy, "start": 0, "count": 50 })).unwrap();
+    assert_eq!(lines["lines"][0]["t"], "// 주석: 사용자 정의 테이블");
+    let tokens = o.call("file_tokens", json!({ "file": legacy, "start": 0, "count": 50 })).unwrap();
+    assert_eq!(tokens["tokens"].as_array().unwrap().len(), 2);
+    let found = o.call("file_search", json!({ "file": legacy, "query": "VALUE" })).unwrap();
+    assert_eq!(found["lines"], json!([1]));
+
+    let forced = json!({ "commit": legacy["commit"], "path": "legacy.c", "encoding": "utf-8" });
+    let info = o.call("file_open", json!({ "file": forced })).unwrap();
+    assert_eq!((info["encoding"].as_str(), info["hadErrors"].as_bool()), (Some("UTF-8"), Some(true)));
+
+    let head = "Delete a file";
+    assert_eq!(o.call("file_open", json!({ "file": o.file(head, "blob.bin") })).unwrap()["kind"], "binary");
+    let lfs = o.call("file_open", json!({ "file": o.file(head, "big.psd") })).unwrap();
+    assert_eq!((lfs["kind"].as_str(), lfs["lfsSize"].as_u64()), (Some("lfs"), Some(123_456_789)));
+    let korean = o.call("file_lines", json!({ "file": o.file(head, "문서/읽어보기.md"), "start": 0, "count": 1 })).unwrap();
+    assert_eq!(korean["lines"][0]["t"], "# 한글 경로");
+
+    // Working-folder files. Paths pointing outside the repository are rejected.
+    let work = json!({ "commit": null, "path": "main.rs", "encoding": null });
+    assert_eq!(o.call("file_open", json!({ "file": work })).unwrap()["lines"], 7);
+    let escape = json!({ "commit": null, "path": "../outside", "encoding": null });
+    assert!(o.call("file_open", json!({ "file": escape })).is_err());
+    let missing = o.call("file_open", json!({ "file": o.file(head, "nope.txt") })).unwrap_err();
+    assert_eq!(missing.code, "git");
+}
+
+#[test]
+fn long_lines_are_cut_and_huge_files_do_not_stall() {
+    let o = open("big");
+    // Put a file with one 1 MB line and a file with 200k lines in the working folder.
+    std::fs::write(o.fixture.dir.join("one-line.js"), "x".repeat(1024 * 1024)).unwrap();
+    std::fs::write(o.fixture.dir.join("many.txt"), "line\n".repeat(200_000)).unwrap();
+    let started = Instant::now();
+    let one = json!({ "commit": null, "path": "one-line.js", "encoding": null });
+    let lines = o.call("file_lines", json!({ "file": one, "start": 0, "count": 10 })).unwrap();
+    assert_eq!(lines["lines"][0]["t"].as_str().unwrap().len(), 5000);
+    assert_eq!(lines["lines"][0]["cut"], 1024 * 1024 - 5000);
+    let many = json!({ "commit": null, "path": "many.txt", "encoding": null });
+    assert_eq!(o.call("file_open", json!({ "file": many })).unwrap()["lines"], 200_000);
+    let tail = o.call("file_lines", json!({ "file": many, "start": 199_990, "count": 100 })).unwrap();
+    assert_eq!(tail["lines"].as_array().unwrap().len(), 10);
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+}
+
+#[test]
+fn outside_commit_raises_repo_changed_and_keeps_ids_locatable() {
+    let o = open("watch");
+    let before = o.id_of("Octopus merge");
+    std::fs::write(o.fixture.dir.join("new.txt"), "x\n").unwrap();
+    o.fixture.git(&["add", "new.txt"]);
+    o.fixture.git(&["-c", "commit.gpgsign=false", "commit", "-q", "-m", "밖에서 한 커밋"]);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let generation = loop {
+        let graph_changed = o.events.lock().unwrap().iter().rev().find_map(|e| match e {
+            Event::RepoChanged { generation, .. } => Some(*generation),
+            _ => None,
+        });
+        if let Some(generation) = graph_changed {
+            break generation;
+        }
+        assert!(Instant::now() < deadline, "repo-changed didn't arrive within 5 s");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let s = o.call("summary", json!({})).unwrap();
+    assert_eq!(s["generation"], generation);
+    assert_eq!(s["commits"].as_u64().unwrap(), o.summary["commits"].as_u64().unwrap() + 1);
+    // The commit being viewed only moved down one row and can still be found.
+    let located = o.call("locate", json!({ "ids": [before] })).unwrap();
+    assert!(located["rows"][0].is_u64());
+
+    // Index-only changes don't swap the graph. Only a working-folder status change event arrives.
+    std::thread::sleep(Duration::from_millis(600));
+    let count = |want_graph: bool| {
+        o.events.lock().unwrap().iter().filter(|e| matches!(e, Event::RepoChanged { .. }) == want_graph).count()
+    };
+    let (graph_before, work_before) = (count(true), count(false));
+    std::fs::write(o.fixture.dir.join("staged.txt"), "y\n").unwrap();
+    o.fixture.git(&["add", "staged.txt"]);
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(count(true), graph_before);
+    assert!(count(false) > work_before, "the index changed but work-changed didn't arrive");
+}
+
+#[test]
+fn two_sessions_do_not_mix() {
+    let a = open("mix-a");
+    let other = support::Fixture::new("mix-b");
+    other.git(&["checkout", "-q", "pages"]);
+    other.git(&["branch", "-q", "-D", "main", "feature/rename", "topic/a", "topic/b", "topic/c"]);
+    other.git(&["tag", "-d", "v0.1.0", "v0.2.0"]);
+    other.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    let b = dispatch(&a.manager, "open_repo", json!({ "path": other.dir })).unwrap();
+    assert_ne!(b["session"], a.summary["session"]);
+    assert_eq!(b["commits"], 1);
+    let rows = dispatch(&a.manager, "graph_rows", json!({ "session": b["session"], "generation": b["generation"], "offset": 0, "limit": 5 })).unwrap();
+    assert_eq!(rows["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(a.call("summary", json!({})).unwrap()["commits"], a.summary["commits"]);
+    dispatch(&a.manager, "close_repo", json!({ "session": b["session"] })).unwrap();
+    let err = dispatch(&a.manager, "summary", json!({ "session": b["session"] })).unwrap_err();
+    assert_eq!(err.code, "not-found");
+}
+
+#[test]
+fn images_come_back_as_data_urls() {
+    let o = open("image");
+    // 1×1 transparent PNG.
+    let png: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x62, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    std::fs::write(o.fixture.dir.join("pixel.png"), png).unwrap();
+    let file = json!({ "commit": null, "path": "pixel.png", "encoding": null });
+    let info = o.call("file_open", json!({ "file": file })).unwrap();
+    assert_eq!(info["kind"], "image");
+    assert_eq!(info["size"], png.len());
+    let url = info["image"].as_str().unwrap();
+    assert!(url.starts_with("data:image/png;base64,iVBORw0KGgo"), "{}", &url[..40]);
+
+    // Same for a committed image.
+    o.fixture.git(&["add", "pixel.png"]);
+    o.fixture.git(&["commit", "-q", "-m", "그림 추가"]);
+    let head = o.fixture.git_text(&["rev-parse", "HEAD"]);
+    let file = json!({ "commit": head.trim(), "path": "pixel.png", "encoding": null });
+    assert_eq!(o.call("file_open", json!({ "file": file })).unwrap()["kind"], "image");
+    // In the changed-file list it shows as binary.
+    let files = o.call("commit_files", json!({ "id": head.trim() })).unwrap();
+    assert_eq!(files["files"][0]["binary"], true);
+}
+
+#[test]
+fn a_hundred_megabyte_file_opens_without_stalling() {
+    let o = open("huge");
+    // 100 bytes per line × 1M lines = 100 MB.
+    let line = format!("{}\n", "x".repeat(99));
+    let mut content = String::with_capacity(100 * 1024 * 1024);
+    for _ in 0..1_000_000 {
+        content.push_str(&line);
+    }
+    std::fs::write(o.fixture.dir.join("huge.log"), &content).unwrap();
+    drop(content);
+    let file = json!({ "commit": null, "path": "huge.log", "encoding": null });
+    let started = Instant::now();
+    let info = o.call("file_open", json!({ "file": file })).unwrap();
+    let opened = started.elapsed();
+    assert_eq!((info["kind"].as_str(), info["lines"].as_u64()), (Some("text"), Some(1_000_000)));
+    assert_eq!(info["language"], Value::Null, "no syntax highlighting at this size");
+
+    // Once open, any range comes back immediately.
+    let started = Instant::now();
+    let tail = o.call("file_lines", json!({ "file": file, "start": 999_900, "count": 200 })).unwrap();
+    assert_eq!(tail["lines"].as_array().unwrap().len(), 100);
+    let found = o.call("file_search", json!({ "file": file, "query": "no-such-text" })).unwrap();
+    assert!(found["lines"].as_array().unwrap().is_empty());
+    eprintln!("100MB file: open {opened:?}, tail page + full search {:?}", started.elapsed());
+    assert!(opened < Duration::from_secs(5), "opening took {opened:?}");
+}
+
+#[test]
+fn a_commit_touching_five_thousand_files_lists_quickly() {
+    let o = open("wide");
+    let dir = o.fixture.dir.join("wide");
+    for d in 0..50 {
+        let sub = dir.join(format!("d{d:02}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for f in 0..100 {
+            std::fs::write(sub.join(format!("f{f:03}.txt")), format!("{d} {f}\nsecond line\n")).unwrap();
+        }
+    }
+    o.fixture.git(&["add", "wide"]);
+    o.fixture.git(&["commit", "-q", "-m", "파일 5천 개"]);
+    let head = o.fixture.git_text(&["rev-parse", "HEAD"]);
+    let started = Instant::now();
+    let files = o.call("commit_files", json!({ "id": head.trim() })).unwrap();
+    let took = started.elapsed();
+    eprintln!("5,000-file commit: list in {took:?}");
+    assert_eq!(files["total"], 5000);
+    // Only up to the limit. The total is reported separately.
+    assert_eq!(files["files"].as_array().unwrap().len(), 3000);
+    assert!(took < Duration::from_millis(1500), "listing took {took:?}");
+    // Line counts are computed only within the set time — the front ones counted, the rest uncounted.
+    assert!(files["files"][0]["added"].is_u64());
+    assert!(files["files"][2999]["added"].is_null());
+    // The diff of any one of those files comes back immediately.
+    let d = o.call("file_diff", json!({ "id": head.trim(), "path": "wide/d49/f099.txt" })).unwrap();
+    assert_eq!(d["added"], 2);
+}

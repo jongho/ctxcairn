@@ -1,0 +1,399 @@
+//! Working changes — status, staging (file, hunk, line), commit, and discard, run on a fixture repository.
+//!
+//! These are write features, so the check is "same result as doing it with git". Hunk staging is compared with `git add -p`.
+
+#[path = "../../../fixtures/support.rs"]
+mod support;
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use ctxcairn_session::{ApiError, Manager, dispatch};
+use serde_json::{Value, json};
+
+struct Repo {
+    fixture: support::Fixture,
+    manager: Manager,
+    session: u64,
+    summary: Value,
+}
+
+fn open(tag: &str) -> Repo {
+    let fixture = support::Fixture::new(tag);
+    let manager = Manager::new(|_| {});
+    let summary = dispatch(&manager, "open_repo", json!({ "path": fixture.dir })).unwrap();
+    let session = summary["session"].as_u64().unwrap();
+    Repo { fixture, manager, session, summary }
+}
+
+impl Repo {
+    fn call(&self, command: &str, mut input: Value) -> Result<Value, ApiError> {
+        input["session"] = json!(self.session);
+        dispatch(&self.manager, command, input)
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        std::fs::write(self.fixture.dir.join(path), content).unwrap();
+    }
+
+    fn index(&self, path: &str) -> String {
+        String::from_utf8(self.fixture.git(&["show", &format!(":{path}")])).unwrap()
+    }
+
+    fn worktree(&self, path: &str) -> String {
+        std::fs::read_to_string(self.fixture.dir.join(path)).unwrap()
+    }
+
+    fn diff(&self, path: &str, staged: bool) -> Value {
+        self.call("work_diff", json!({ "path": path, "staged": staged })).unwrap()
+    }
+
+    /// `[hunk, line]` indices of diff lines matching the condition.
+    fn pick(&self, diff: &Value, want: impl Fn(usize, &str, &str) -> bool) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (h, hunk) in diff["hunks"].as_array().unwrap().iter().enumerate() {
+            for (l, line) in hunk["lines"].as_array().unwrap().iter().enumerate() {
+                if want(h, line["k"].as_str().unwrap(), line["t"].as_str().unwrap()) {
+                    out.push(json!([h, l]));
+                }
+            }
+        }
+        out
+    }
+
+    fn apply(&self, action: &str, path: &str, diff: &Value, lines: Vec<Value>) -> Result<Value, ApiError> {
+        self.call("apply_lines", json!({ "path": path, "action": action, "token": diff["token"], "lines": lines }))
+    }
+}
+
+fn codes(status: &Value, list: &str) -> Vec<String> {
+    status[list].as_array().unwrap().iter().map(|e| format!("{}{}", e["code"].as_str().unwrap(), e["path"].as_str().unwrap())).collect()
+}
+
+const DIGITS_HEAD: &str = "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\n";
+/// Changes the first and last lines — far apart, so there are two hunks.
+const DIGITS_EDIT: &str = "ONE\ntwo\nTHREE\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\nTWELVE\n";
+
+#[test]
+fn status_sorts_changes_into_staged_unstaged_untracked() {
+    let r = open("w-status");
+    assert_eq!(r.fixture.git_text(&["show", "HEAD:digits.txt"]), DIGITS_HEAD);
+    r.write("digits.txt", DIGITS_EDIT);
+    r.write("새 파일.txt", "x\n");
+    std::fs::remove_file(r.fixture.dir.join("topic-a.txt")).unwrap();
+    r.write("main.rs", "fn main() {}\n");
+    r.fixture.git(&["add", "main.rs"]);
+    r.fixture.git(&["mv", "topic-c.txt", "topic-z.txt"]);
+
+    let s = r.call("status", json!({})).unwrap();
+    assert_eq!(s["branch"], "main");
+    assert_eq!(codes(&s, "staged"), ["Mmain.rs", "Rtopic-z.txt"]);
+    assert_eq!(s["staged"][1]["oldPath"], "topic-c.txt");
+    assert_eq!(codes(&s, "unstaged"), ["Mdigits.txt", "Dtopic-a.txt"]);
+    assert_eq!(codes(&s, "untracked"), ["?새 파일.txt"]);
+    assert_eq!((s["stagedTotal"].as_u64(), s["untrackedTotal"].as_u64()), (Some(2), Some(1)));
+}
+
+#[test]
+fn whole_file_stage_and_unstage_round_trip() {
+    let r = open("w-file");
+    r.write("digits.txt", DIGITS_EDIT);
+    r.write("new.txt", "x\n");
+    std::fs::remove_file(r.fixture.dir.join("topic-a.txt")).unwrap();
+    let paths = json!(["digits.txt", "new.txt", "topic-a.txt"]);
+    let s = r.call("stage", json!({ "paths": paths })).unwrap();
+    assert_eq!(codes(&s, "staged"), ["Mdigits.txt", "Anew.txt", "Dtopic-a.txt"]);
+    assert!(s["unstaged"].as_array().unwrap().is_empty() && s["untracked"].as_array().unwrap().is_empty());
+
+    let s = r.call("unstage", json!({ "paths": paths })).unwrap();
+    assert!(s["staged"].as_array().unwrap().is_empty());
+    assert_eq!(codes(&s, "unstaged"), ["Mdigits.txt", "Dtopic-a.txt"]);
+    assert_eq!(codes(&s, "untracked"), ["?new.txt"]);
+    // Working-folder contents were not touched.
+    assert_eq!(r.worktree("digits.txt"), DIGITS_EDIT);
+}
+
+#[test]
+fn staging_one_hunk_equals_git_add_p() {
+    let ours = open("w-hunk-ours");
+    ours.write("digits.txt", DIGITS_EDIT);
+    let d = ours.diff("digits.txt", false);
+    assert_eq!(d["hunks"].as_array().unwrap().len(), 2);
+    let first_hunk = ours.pick(&d, |h, k, _| h == 0 && k != " ");
+    ours.apply("stage", "digits.txt", &d, first_hunk).unwrap();
+
+    // In the same repository, accept only the first hunk with git add -p (y, n).
+    let theirs = support::Fixture::new("w-hunk-git");
+    std::fs::write(theirs.dir.join("digits.txt"), DIGITS_EDIT).unwrap();
+    let mut child = Command::new("git")
+        .current_dir(&theirs.dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["add", "-p", "digits.txt"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"y\nn\n").unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let expected = String::from_utf8(theirs.git(&["show", ":digits.txt"])).unwrap();
+    assert_eq!(ours.index("digits.txt"), expected);
+    assert_eq!(expected, DIGITS_EDIT.replace("TWELVE", "twelve"));
+    // The remaining hunk is still an unstaged change.
+    let s = ours.call("status", json!({})).unwrap();
+    assert_eq!((codes(&s, "staged"), codes(&s, "unstaged")), (vec!["Mdigits.txt".to_owned()], vec!["Mdigits.txt".to_owned()]));
+}
+
+#[test]
+fn staging_chosen_lines_only() {
+    let r = open("w-lines");
+    // Change three consecutive lines — 3 deletions and 3 additions in one hunk.
+    r.write("digits.txt", &DIGITS_HEAD.replace("four\nfive\nsix\n", "FOUR\nFIVE\nSIX\n"));
+    let d = r.diff("digits.txt", false);
+    // Pick only "five → FIVE".
+    let lines = r.pick(&d, |_, k, t| (k == "-" && t == "five") || (k == "+" && t == "FIVE"));
+    assert_eq!(lines.len(), 2);
+    r.apply("stage", "digits.txt", &d, lines).unwrap();
+    assert_eq!(r.index("digits.txt"), DIGITS_HEAD.replace("five", "FIVE"));
+
+    // Picking only an addition keeps the old line and puts the new one after the block — same as editing lines in git add -p.
+    let d = r.diff("digits.txt", false);
+    let lines = r.pick(&d, |_, k, t| k == "+" && t == "SIX");
+    r.apply("stage", "digits.txt", &d, lines).unwrap();
+    assert_eq!(r.index("digits.txt"), DIGITS_HEAD.replace("five", "FIVE").replace("six\n", "six\nSIX\n"));
+}
+
+#[test]
+fn line_staging_survives_crlf_missing_newline_and_korean_paths() {
+    let r = open("w-bytes");
+    assert_eq!(r.index("crlf.txt"), "alpha\r\nBETA\r\ngamma\r\n");
+    r.write("crlf.txt", "ALPHA\r\nBETA\r\nGAMMA\r\n");
+    let d = r.diff("crlf.txt", false);
+    let lines = r.pick(&d, |_, _, t| t.eq_ignore_ascii_case("alpha"));
+    r.apply("stage", "crlf.txt", &d, lines).unwrap();
+    assert_eq!(r.index("crlf.txt"), "ALPHA\r\nBETA\r\ngamma\r\n", "CRLF must be preserved");
+
+    assert_eq!(r.index("no-eol.txt"), "no newline at end\nnow with one more line");
+    r.write("no-eol.txt", "NO newline at end\nnow with one more line");
+    let d = r.diff("no-eol.txt", false);
+    let lines = r.pick(&d, |_, k, _| k != " ");
+    r.apply("stage", "no-eol.txt", &d, lines).unwrap();
+    assert_eq!(r.index("no-eol.txt"), "NO newline at end\nnow with one more line", "no trailing newline must appear");
+
+    r.write("문서/읽어보기.md", "# 한글 경로\n\n내용을 고쳤다\n덧붙인 줄\n");
+    let d = r.diff("문서/읽어보기.md", false);
+    let lines = r.pick(&d, |_, _, t| t == "덧붙인 줄");
+    r.apply("stage", "문서/읽어보기.md", &d, lines).unwrap();
+    assert_eq!(r.index("문서/읽어보기.md"), "# 한글 경로\n\n내용\n덧붙인 줄\n");
+}
+
+#[test]
+fn unstaging_and_discarding_chosen_lines() {
+    let r = open("w-undo");
+    r.write("digits.txt", DIGITS_EDIT);
+    r.call("stage", json!({ "paths": ["digits.txt"] })).unwrap();
+    assert_eq!(r.index("digits.txt"), DIGITS_EDIT);
+
+    // Remove only the last-line change from what's staged.
+    let d = r.diff("digits.txt", true);
+    let lines = r.pick(&d, |_, _, t| t.eq_ignore_ascii_case("twelve"));
+    r.apply("unstage", "digits.txt", &d, lines).unwrap();
+    assert_eq!(r.index("digits.txt"), DIGITS_EDIT.replace("TWELVE", "twelve"));
+    assert_eq!(r.worktree("digits.txt"), DIGITS_EDIT, "unstaging doesn't touch the working folder");
+
+    // Discard the last-line change left in the working folder.
+    let d = r.diff("digits.txt", false);
+    let lines = r.pick(&d, |_, k, _| k != " ");
+    r.apply("discard", "digits.txt", &d, lines).unwrap();
+    assert_eq!(r.worktree("digits.txt"), DIGITS_EDIT.replace("TWELVE", "twelve"));
+    let s = r.call("status", json!({})).unwrap();
+    assert!(s["unstaged"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn part_of_an_untracked_file_can_be_staged() {
+    let r = open("w-new");
+    r.write("notes.txt", "first\nsecond\nthird\n");
+    let d = r.diff("notes.txt", false);
+    assert_eq!(d["status"], "A");
+    let lines = r.pick(&d, |_, _, t| t == "second");
+    r.apply("stage", "notes.txt", &d, lines).unwrap();
+    assert_eq!(r.index("notes.txt"), "second\n");
+    assert_eq!(r.worktree("notes.txt"), "first\nsecond\nthird\n");
+}
+
+#[test]
+fn a_changed_file_invalidates_the_picked_lines() {
+    let r = open("w-stale");
+    r.write("digits.txt", DIGITS_EDIT);
+    let d = r.diff("digits.txt", false);
+    let lines = r.pick(&d, |h, k, _| h == 0 && k != " ");
+    // The file changed again while lines were being picked.
+    r.write("digits.txt", &DIGITS_EDIT.replace("two", "2"));
+    let err = r.apply("stage", "digits.txt", &d, lines).unwrap_err();
+    assert_eq!(err.code, "stale");
+    assert_eq!(r.index("digits.txt"), DIGITS_HEAD, "nothing should be staged");
+
+    let d = r.diff("digits.txt", false);
+    let context_only = r.pick(&d, |_, k, _| k == " ");
+    let err = r.apply("stage", "digits.txt", &d, context_only).unwrap_err();
+    assert_eq!(err.code, "bad-request", "picking only context lines leaves nothing to do");
+}
+
+#[test]
+fn discarding_files_restores_tracked_and_removes_untracked() {
+    let r = open("w-discard");
+    r.write("digits.txt", DIGITS_EDIT);
+    r.write("junk.txt", "x\n");
+    let s = r.call("discard", json!({ "paths": ["digits.txt", "junk.txt"] })).unwrap();
+    assert!(s["unstaged"].as_array().unwrap().is_empty() && s["untracked"].as_array().unwrap().is_empty());
+    assert_eq!(r.worktree("digits.txt"), DIGITS_HEAD);
+    assert!(!r.fixture.dir.join("junk.txt").exists());
+    let log = std::fs::read_to_string(r.fixture.dir.join(".git/ctxcairn/oplog.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!((last["kind"].as_str(), last["irreversible"].as_bool()), (Some("discard"), Some(true)));
+}
+
+#[test]
+fn commit_and_amend_move_head_and_refresh_the_graph() {
+    let r = open("w-commit");
+    let head = r.fixture.git_text(&["rev-parse", "HEAD"]);
+    r.write("digits.txt", DIGITS_EDIT);
+    r.call("stage", json!({ "paths": ["digits.txt"] })).unwrap();
+    let done = r.call("commit", json!({ "message": "숫자를 대문자로\n\n본문 한 줄" })).unwrap();
+    let id = done["id"].as_str().unwrap();
+    assert_ne!(id, head.trim());
+    assert_eq!(r.fixture.git_text(&["log", "-1", "--format=%s|%b|%P"]).trim(), format!("숫자를 대문자로|본문 한 줄\n|{}", head.trim()));
+    assert!(done["status"]["staged"].as_array().unwrap().is_empty());
+
+    // The graph was swapped right away — no waiting for the watcher.
+    let s = r.call("summary", json!({})).unwrap();
+    assert_eq!(s["commits"].as_u64().unwrap(), r.summary["commits"].as_u64().unwrap() + 1);
+    let rows = r.call("graph_rows", json!({ "generation": s["generation"], "offset": 0, "limit": 3 })).unwrap();
+    assert!(rows["rows"].as_array().unwrap().iter().any(|row| row["id"] == id && row["head"] == true));
+
+    let amended = r.call("commit", json!({ "message": "고친 제목", "amend": true })).unwrap();
+    assert_ne!(amended["id"], done["id"]);
+    assert_eq!(r.fixture.git_text(&["log", "-1", "--format=%s|%P"]).trim(), format!("고친 제목|{}", head.trim()));
+    assert_eq!(r.call("summary", json!({})).unwrap()["commits"], s["commits"]);
+
+    assert_eq!(r.call("commit", json!({ "message": "  \n" })).unwrap_err().code, "bad-request");
+    // With nothing staged git refuses. Its message is passed through as is.
+    let nothing = r.call("commit", json!({ "message": "빈 커밋" })).unwrap_err();
+    assert_eq!(nothing.code, "git");
+    assert!(nothing.message.contains("nothing to commit") || nothing.message.contains("no changes added"), "{}", nothing.message);
+
+    let kinds: Vec<String> = std::fs::read_to_string(r.fixture.dir.join(".git/ctxcairn/oplog.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["stage", "commit", "amend"]);
+}
+
+#[test]
+fn hooks_run_and_their_refusal_is_shown() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = open("w-hooks");
+    let hook = |name: &str, body: &str| {
+        let path = r.fixture.dir.join(".git/hooks").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let head = r.fixture.git_text(&["rev-parse", "HEAD"]);
+    r.write("digits.txt", DIGITS_EDIT);
+    r.call("stage", json!({ "paths": ["digits.txt"] })).unwrap();
+
+    hook("pre-commit", "echo '검사에서 막았다: 대문자 금지' >&2\nexit 1");
+    let refused = r.call("commit", json!({ "message": "막힐 커밋" })).unwrap_err();
+    assert_eq!(refused.code, "git");
+    assert!(refused.message.contains("검사에서 막았다: 대문자 금지"), "{}", refused.message);
+    assert_eq!(r.fixture.git_text(&["rev-parse", "HEAD"]), head, "nothing is committed when a hook blocks");
+
+    hook("pre-commit", "exit 0");
+    hook("commit-msg", "printf ' [훅이 붙임]' >> \"$1\"");
+    r.call("commit", json!({ "message": "훅을 지나는 커밋" })).unwrap();
+    // The commit-msg hook modified the message.
+    assert!(r.fixture.git_text(&["log", "-1", "--format=%B"]).contains("[훅이 붙임]"));
+}
+
+#[test]
+fn status_of_ten_thousand_tracked_files_is_within_budget() {
+    let r = open("w-many");
+    let dir = r.fixture.dir.join("many");
+    for d in 0..100 {
+        let sub = dir.join(format!("d{d:03}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for f in 0..100 {
+            std::fs::write(sub.join(format!("f{f:03}.txt")), format!("{d} {f}\n")).unwrap();
+        }
+    }
+    r.fixture.git(&["add", "many"]);
+    r.fixture.git(&["commit", "-q", "-m", "파일 1만 개"]);
+    r.write("many/d050/f050.txt", "changed\n");
+    // The first call warms the disk cache. The next one is measured.
+    r.call("status", json!({})).unwrap();
+    let s = r.call("status", json!({})).unwrap();
+    assert_eq!(codes(&s, "unstaged"), ["Mmany/d050/f050.txt"]);
+    let ms = s["readMs"].as_f64().unwrap();
+    eprintln!("status of 10,000 tracked files: {ms:.1} ms");
+    assert!(ms < 300.0, "over the 300 ms budget: {ms:.1} ms");
+}
+
+#[test]
+fn worktree_watch_reports_real_changes_only_and_can_be_turned_off() {
+    use ctxcairn_session::Event;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let fixture = support::Fixture::new("w-watch");
+    std::fs::write(fixture.dir.join(".gitignore"), "build/\n").unwrap();
+    fixture.git(&["add", ".gitignore"]);
+    fixture.git(&["commit", "-q", "-m", "무시할 폴더"]);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    let summary = dispatch(&manager, "open_repo", json!({ "path": fixture.dir })).unwrap();
+    let session = summary["session"].clone();
+    let work_events = || events.lock().unwrap().iter().filter(|e| matches!(e, Event::WorkChanged { .. })).count();
+    let wait_for = |more_than: usize| {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while work_events() <= more_than && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        work_events() > more_than
+    };
+
+    // When off, editing files produces no events.
+    std::fs::write(fixture.dir.join("digits.txt"), "edited while off\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(work_events(), 0);
+
+    assert_eq!(dispatch(&manager, "set_work_watch", json!({ "session": session, "enabled": true })).unwrap(), true);
+    std::thread::sleep(Duration::from_millis(300));
+
+    // If only files git ignores change, the status is the same, so no event.
+    std::fs::create_dir_all(fixture.dir.join("build")).unwrap();
+    for i in 0..20 {
+        std::fs::write(fixture.dir.join(format!("build/out{i}.o")), "x").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(work_events(), 0, "an event arrived because of ignored files");
+
+    // Editing a tracked file produces an event.
+    std::fs::write(fixture.dir.join("main.rs"), "fn main() { /* edited */ }\n").unwrap();
+    assert!(wait_for(0), "a file was edited but work-changed didn't arrive");
+    // Editing an already modified file again also produces one (same status letter, different content).
+    let before = work_events();
+    std::fs::write(fixture.dir.join("main.rs"), "fn main() { /* edited again, longer */ }\n").unwrap();
+    assert!(wait_for(before), "the same file was edited again but no event arrived");
+
+    assert_eq!(dispatch(&manager, "set_work_watch", json!({ "session": session, "enabled": false })).unwrap(), false);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = work_events();
+    std::fs::write(fixture.dir.join("crlf.txt"), "edited after off\n").unwrap();
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(work_events(), before, "events kept arriving after turning it off");
+}

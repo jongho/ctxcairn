@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Jongho Lim"]
+
+[workspace.dependencies]
+ctxcairn-graph = { path = "crates/ctxcairn-graph" }
+ctxcairn-read = { path = "crates/ctxcairn-read" }
+ctxcairn-session = { path = "crates/ctxcairn-session" }
+ctxcairn-write = { path = "crates/ctxcairn-write" }
+gix = "0.91"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Benchmarks only make sense in release. Performance budgets are measured with this profile.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# Tests and the dev bridge are too slow without optimization (syntax highlighting, diff).
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,209 @@
+//! Multiple repositories — badges in the registered list, folder scanning, clone.
+//!
+//! These commands don't open sessions. Registering 100 repositories must not grow memory, so what the list
+//! shows (branch, changed or not, ahead/behind) is read with a single `git status` each time and discarded.
+
+use std::path::{Path, PathBuf};
+
+use ctxcairn_write::{Cancel, Git, redact, status};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::api::{Api, ApiError, json};
+use crate::dto::{EventDto, RepoBadge};
+use crate::remote::classify;
+use crate::session::Manager;
+
+/// Number of git processes launched at once. Keeps the PC from being swamped when reading badges in bulk.
+const PARALLEL: usize = 6;
+/// Maximum number of repositories a folder scan returns, and how deep it goes.
+const MAX_FOUND: usize = 500;
+const MAX_DEPTH: usize = 4;
+
+fn badge(path: &str) -> RepoBadge {
+    let dir = Path::new(path);
+    let name = dir.file_name().map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
+    let missing = RepoBadge { path: path.to_owned(), name: name.clone(), ok: false, ..Default::default() };
+    if !dir.is_dir() {
+        return missing;
+    }
+    match status::read(&Git::new(dir)) {
+        Ok(s) => RepoBadge {
+            path: path.to_owned(),
+            name,
+            ok: true,
+            branch: s.branch.unwrap_or_default(),
+            head: s.head.map(|h| h.chars().take(8).collect()).unwrap_or_default(),
+            changes: (s.staged.len() + s.unstaged.len() + s.untracked.len() + s.conflicted.len()) as u32,
+            ahead: s.ahead,
+            behind: s.behind,
+        },
+        Err(_) => missing,
+    }
+}
+
+fn badges(paths: Vec<String>) -> Vec<RepoBadge> {
+    let mut out: Vec<Option<RepoBadge>> = vec![None; paths.len()];
+    for (chunk_at, chunk) in paths.chunks(PARALLEL).enumerate() {
+        let done: Vec<RepoBadge> = std::thread::scope(|scope| {
+            let handles: Vec<_> = chunk.iter().map(|p| scope.spawn(move || badge(p))).collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        });
+        for (i, b) in done.into_iter().enumerate() {
+            out[chunk_at * PARALLEL + i] = Some(b);
+        }
+    }
+    out.into_iter().flatten().collect()
+}
+
+/// Finds git repositories (working folders) under `dir`. Doesn't descend into a repository.
+fn scan(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![(root.to_owned(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if found.len() >= MAX_FOUND {
+            break;
+        }
+        if dir.join(".git").exists() {
+            found.push(dir.to_string_lossy().into_owned());
+            continue;
+        }
+        if depth >= MAX_DEPTH {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // Skip hidden folders and folders full of files that can't contain repositories.
+            if name.starts_with('.') || matches!(name.as_ref(), "node_modules" | "target" | "Library" | "vendor") {
+                continue;
+            }
+            // Symbolic links are not followed. There could be cycles.
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn parse_progress(line: &str) -> Option<(String, u8)> {
+    let line = line.strip_prefix("remote: ").unwrap_or(line);
+    let (phase, rest) = line.split_once(':')?;
+    let percent = rest.split('%').next()?.trim().parse::<u8>().ok().filter(|p| *p <= 100)?;
+    Some((phase.trim().to_owned(), percent))
+}
+
+/// Clones a remote repository under `parent`. Returns the path of the cloned folder.
+fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
+    let url = url.trim();
+    if url.is_empty() || url.starts_with('-') {
+        return Err(ApiError::new("bad-request", "the address is not valid"));
+    }
+    let parent_dir = PathBuf::from(parent);
+    if !parent_dir.is_dir() {
+        return Err(ApiError::new("not-found", format!("no such folder to clone into: {parent}")));
+    }
+    // The folder name is whatever git picks — the last URL segment with `.git` stripped.
+    let name = url.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or_default().trim_end_matches(".git");
+    if name.is_empty() || name.starts_with('.') {
+        return Err(ApiError::new("bad-request", "cannot derive a folder name from the address"));
+    }
+    let target = parent_dir.join(name);
+    if target.exists() {
+        return Err(ApiError::new("bad-request", format!("the folder already exists: {}", target.display())));
+    }
+    let cancel = Cancel::default();
+    {
+        let mut job = manager.clone_job.lock().unwrap_or_else(|e| e.into_inner());
+        if job.is_some() {
+            return Err(ApiError::new("busy", "another clone is already running"));
+        }
+        *job = Some(cancel.clone());
+    }
+    let envs = match (manager.broker.as_ref(), std::env::current_exe()) {
+        (Some(broker), Ok(exe)) => {
+            broker.begin();
+            broker.env(&manager.helper_or(exe))
+        }
+        _ => Vec::new(),
+    };
+    let git = Git::new(&parent_dir).with_envs(envs);
+    let mut last = None;
+    let result = git.run_streaming(&["clone", "--progress", "--", url, name], &cancel, &mut |line| {
+        if let Some(progress) = parse_progress(line)
+            && last.as_ref() != Some(&progress)
+        {
+            // No session yet. Slot 0 is "clone".
+            manager.emit(EventDto::JobProgress { session: 0, phase: progress.0.clone(), percent: Some(progress.1) });
+            last = Some(progress);
+        }
+    });
+    *manager.clone_job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let Some(broker) = &manager.broker {
+        broker.cancel_all();
+    }
+    match result {
+        Ok(_) => json(target.to_string_lossy()),
+        Err(e) => {
+            let error = classify(e);
+            if error.code == "auth"
+                && let Some(broker) = &manager.broker
+            {
+                broker.forget_used();
+            }
+            // git removes a half-cloned folder by itself. If one remains it is left alone — we don't delete things.
+            Err(ApiError::new(error.code, redact(&error.message)))
+        }
+    }
+}
+
+/// Commands that run without a session. `None` if the command isn't one of these.
+pub(crate) fn handle(manager: &Manager, command: &str, input: &Value) -> Option<Api<Value>> {
+    #[derive(Deserialize)]
+    struct Paths {
+        paths: Vec<String>,
+    }
+    #[derive(Deserialize)]
+    struct Dir {
+        dir: String,
+    }
+    #[derive(Deserialize)]
+    struct CloneIn {
+        url: String,
+        dir: String,
+    }
+    fn parse<T: serde::de::DeserializeOwned>(input: &Value) -> Api<T> {
+        serde_json::from_value(input.clone()).map_err(|e| ApiError::new("bad-request", format!("invalid arguments: {e}")))
+    }
+    Some(match command {
+        "repo_badges" => parse::<Paths>(input).and_then(|i| json(badges(i.paths))),
+        "repo_scan" => parse::<Dir>(input).and_then(|i| {
+            let dir = PathBuf::from(&i.dir);
+            if dir.is_dir() { json(scan(&dir)) } else { Err(ApiError::new("not-found", format!("no such folder: {}", i.dir))) }
+        }),
+        "repo_clone" => parse::<CloneIn>(input).and_then(|i| clone(manager, &i.url, &i.dir)),
+        "repo_clone_cancel" => {
+            let job = manager.clone_job.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            Ok(Value::Bool(job.is_some_and(|c| {
+                c.cancel();
+                true
+            })))
+        }
+        "open_sessions" => json(manager.open_paths()),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clone_progress_lines() {
+        assert_eq!(parse_progress("Receiving objects:  42% (4/9)"), Some(("Receiving objects".to_owned(), 42)));
+        assert_eq!(parse_progress("Cloning into 'x'..."), None);
+    }
+}

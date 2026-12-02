@@ -1,0 +1,105 @@
+//! Dev bridge — lets the UI running in a browser read a real repository.
+//!
+//!     cargo run -p ctxcairn-devserver            # 127.0.0.1:1430
+//!
+//! In the app (Tauri) the UI calls the core directly. A browser has no such path, so this
+//! exposes the same command dispatch (`ctxcairn_session::dispatch`) over HTTP. It exists so
+//! the UI can be built with browser dev tools, and **is never shipped.**
+//!
+//! This server will read any repository on this machine, so it blocks other web pages from
+//! calling it: it listens only on 127.0.0.1, requires a header (`x-ctxcairn-dev`) that browsers
+//! cannot attach cross-origin, and rejects requests whose `Origin` is not the UI dev server.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+use ctxcairn_session::{Event, Manager, dispatch};
+use serde_json::{Value, json};
+
+const ADDRESS: &str = "127.0.0.1:1430";
+const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:1420", "http://127.0.0.1:1420"];
+const MAX_BODY: usize = 1024 * 1024;
+
+fn main() -> std::io::Result<()> {
+    // If git invoked this program as its password helper, do only that and exit.
+    ctxcairn_session::run_askpass_helper();
+    // Events are numbered and queued; the UI polls for "everything after this number".
+    let events: Arc<Mutex<Vec<Event>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Arc::new(Manager::new(move |e| sink.lock().unwrap_or_else(|p| p.into_inner()).push(e)));
+    // The app keeps commit data of large repositories in its cache folder. The bridge does so only when told where.
+    if let Some(dir) = std::env::var_os("CTXCAIRN_CACHE_DIR") {
+        manager.set_cache_dir(dir.into());
+    }
+    ctxcairn_session::warm_up();
+
+    let listener = TcpListener::bind(ADDRESS)?;
+    eprintln!("ctxcairn dev bridge: http://{ADDRESS}  (start the UI with `just ui`)");
+    for stream in listener.incoming().flatten() {
+        let (manager, events) = (manager.clone(), events.clone());
+        std::thread::spawn(move || {
+            let _ = serve(stream, &manager, &events);
+        });
+    }
+    Ok(())
+}
+
+fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Vec<Event>>) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    let mut parts = request_line.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+
+    let (mut length, mut trusted, mut origin_ok) = (0usize, false, true);
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        match name.to_ascii_lowercase().as_str() {
+            "content-length" => length = value.parse().unwrap_or(0),
+            "x-ctxcairn-dev" => trusted = value == "1",
+            "origin" => origin_ok = ALLOWED_ORIGINS.contains(&value),
+            _ => {}
+        }
+    }
+    if !trusted || !origin_ok {
+        return respond(stream, 403, &json!({ "error": { "code": "forbidden", "message": "the dev bridge only accepts calls from the UI dev server" } }));
+    }
+    if length > MAX_BODY {
+        return respond(stream, 413, &json!({ "error": { "code": "bad-request", "message": "request too large" } }));
+    }
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body)?;
+
+    let path = target.split('?').next().unwrap_or("");
+    match (method, path.strip_prefix("/rpc/")) {
+        ("POST", Some(command)) => {
+            let input: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            match dispatch(manager, command, input) {
+                Ok(value) => respond(stream, 200, &json!({ "ok": value })),
+                Err(error) => respond(stream, 200, &json!({ "error": error })),
+            }
+        }
+        ("GET", None) if path == "/events" => {
+            let after: usize = target.split_once("after=").and_then(|(_, n)| n.parse().ok()).unwrap_or(0);
+            let all = events.lock().unwrap_or_else(|p| p.into_inner());
+            let fresh: Vec<&Event> = all.iter().skip(after).collect();
+            respond(stream, 200, &json!({ "next": all.len(), "events": fresh }))
+        }
+        _ => respond(stream, 404, &json!({ "error": { "code": "not-found", "message": "no such endpoint" } })),
+    }
+}
+
+fn respond(mut stream: TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
+    let body = body.to_string();
+    write!(
+        stream,
+        "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}

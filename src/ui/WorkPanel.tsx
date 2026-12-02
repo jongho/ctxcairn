@@ -1,0 +1,211 @@
+// Working changes — unstaged, staged, and the commit message.
+
+import { createSignal, For, Show } from "solid-js";
+import { api, type WorkEntry, type WorkStatus } from "../api";
+import { formatNumber, type MessageKey, t } from "../i18n";
+import type { ConfirmRequest } from "./Confirm";
+import { copyText, type MenuItem } from "./ContextMenu";
+
+export interface WorkSelection {
+  path: string;
+  staged: boolean;
+}
+
+interface Props {
+  session: number;
+  status: WorkStatus;
+  selected: WorkSelection | undefined;
+  onSelect: (selection: WorkSelection) => void;
+  /** New status after changing the repository. */
+  onStatus: (status: WorkStatus) => void;
+  /** A commit changed the graph. */
+  onCommitted: (id: string) => void;
+  onError: (e: unknown) => void;
+  confirm: (request: ConfirmRequest) => void;
+  messageRef: (el: HTMLTextAreaElement) => void;
+  menu: (event: MouseEvent, items: (MenuItem | null)[]) => void;
+  /** Opens this file in edit mode. */
+  onOpenInEdit?: (path: string) => void;
+}
+
+export default function WorkPanel(props: Props) {
+  const [message, setMessage] = createSignal("");
+  const [amend, setAmend] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [done, setDone] = createSignal("");
+
+  const pending = () => [...props.status.conflicted, ...props.status.unstaged, ...props.status.untracked];
+  /// Staging a conflicted file means "resolved". It must be resolved in the conflict screen, so it isn't touched here.
+  const stageable = () => [...props.status.unstaged, ...props.status.untracked];
+  const pendingTotal = () => props.status.conflicted.length + props.status.unstagedTotal + props.status.untrackedTotal;
+
+  /// Wraps calls that change the repository — one at a time, sending up the new status when done.
+  async function change(run: () => Promise<WorkStatus>) {
+    if (busy()) return;
+    setBusy(true);
+    try {
+      props.onStatus(await run());
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const stage = (paths: string[]) => change(() => api.stage(props.session, paths));
+  const unstage = (paths: string[]) => change(() => api.unstage(props.session, paths));
+
+  function discard(entries: WorkEntry[]) {
+    const untracked = entries.filter((e) => e.code === "?").length;
+    props.confirm({
+      title: t("confirm.discardTitle"),
+      body: t("confirm.discardBody"),
+      items: entries.map((e) => e.path),
+      note: untracked > 0 ? `${t("confirm.discardUntracked")} (${untracked})` : undefined,
+      run: () => void change(() => api.discard(props.session, entries.map((e) => e.path))),
+    });
+  }
+
+  async function toggleAmend(on: boolean) {
+    setAmend(on);
+    // When amending, start from the previous commit's message. Don't overwrite anything already typed.
+    if (on && !message().trim() && props.status.head) {
+      const last = await api.commitDetail(props.session, props.status.head).catch(() => undefined);
+      if (last && !message().trim()) setMessage(last.message.trimEnd());
+    }
+  }
+
+  async function commit() {
+    if (busy()) return;
+    setBusy(true);
+    setDone("");
+    try {
+      const result = await api.commit(props.session, message(), amend());
+      setMessage("");
+      setAmend(false);
+      setDone(t("work.committed", { id: result.id.slice(0, 8) }));
+      props.onStatus(result.status);
+      props.onCommitted(result.id);
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canCommit = () => !busy() && message().trim().length > 0 && (props.status.stagedTotal > 0 || amend());
+
+  /// Context menu for an entry. Conflicted files must be resolved in the conflict screen, so stage and discard aren't offered.
+  function entryMenu(event: MouseEvent, entry: WorkEntry, staged: boolean) {
+    const items: (MenuItem | null)[] = [{ label: t("menu.viewDiff"), run: () => props.onSelect({ path: entry.path, staged }) }];
+    // A deleted file isn't in the working folder, so there's nothing to open.
+    if (props.onOpenInEdit) items.push({ label: t("menu.openInEdit"), disabled: entry.code[0] === "D", run: () => props.onOpenInEdit?.(entry.path) });
+    if (entry.code !== "U") {
+      items.push(null);
+      if (staged) items.push({ label: t("work.unstage"), disabled: busy(), run: () => void unstage([entry.path]) });
+      else {
+        items.push({ label: t("work.stage"), disabled: busy(), run: () => void stage([entry.path]) });
+        items.push({ label: t("work.discard"), disabled: busy(), danger: true, run: () => discard([entry]) });
+      }
+    }
+    items.push(null, { label: t("menu.copyPath"), run: () => copyText(entry.path) });
+    props.menu(event, items);
+  }
+
+  const Entry = (p: { entry: WorkEntry; staged: boolean }) => (
+    <div
+      class="file-row work-row"
+      classList={{ on: props.selected?.path === p.entry.path && props.selected?.staged === p.staged }}
+      onContextMenu={(e) => entryMenu(e, p.entry, p.staged)}
+    >
+      <button
+        class="work-open"
+        title={p.entry.oldPath ? `${p.entry.oldPath} → ${p.entry.path}` : p.entry.path}
+        onClick={() => props.onSelect({ path: p.entry.path, staged: p.staged })}
+      >
+        <span class={`status status-${p.entry.code === "?" ? "A" : p.entry.code}`} title={t(`status.${p.entry.code}` as MessageKey)}>
+          {p.entry.code}
+        </span>
+        <span class="file-name">{p.entry.path}</span>
+      </button>
+      <Show
+        when={p.staged || p.entry.code === "U"}
+        fallback={
+          <>
+            <button class="icon" title={t("work.discard")} disabled={busy()} onClick={() => discard([p.entry])}>
+              ↺
+            </button>
+            <button class="icon" title={t("work.stage")} disabled={busy()} onClick={() => stage([p.entry.path])}>
+              +
+            </button>
+          </>
+        }
+      >
+        <Show when={p.staged}>
+          <button class="icon" title={t("work.unstage")} disabled={busy()} onClick={() => unstage([p.entry.path])}>
+            −
+          </button>
+        </Show>
+      </Show>
+    </div>
+  );
+
+  return (
+    <aside class="detail work">
+      <section class="files">
+        <header>
+          <h3>{t("work.unstaged", { count: formatNumber(pendingTotal()) })}</h3>
+          <button class="quiet" disabled={busy() || stageable().length === 0} onClick={() => stage(stageable().map((e) => e.path))}>
+            {t("work.stageAll")}
+          </button>
+        </header>
+        <div class="file-list">
+          <For each={pending()}>{(entry) => <Entry entry={entry} staged={false} />}</For>
+        </div>
+        <Show when={pendingTotal() > pending().length}>
+          <div class="notice">{t("work.more", { total: formatNumber(pendingTotal()), shown: formatNumber(pending().length) })}</div>
+        </Show>
+      </section>
+      <section class="files">
+        <header>
+          <h3>{t("work.staged", { count: formatNumber(props.status.stagedTotal) })}</h3>
+          <button
+            class="quiet"
+            disabled={busy() || props.status.staged.length === 0}
+            onClick={() => unstage(props.status.staged.map((e) => e.path))}
+          >
+            {t("work.unstageAll")}
+          </button>
+        </header>
+        <div class="file-list">
+          <For each={props.status.staged}>{(entry) => <Entry entry={entry} staged={true} />}</For>
+        </div>
+      </section>
+      <section class="commit-box">
+        <textarea
+          ref={props.messageRef}
+          rows="4"
+          placeholder={t("work.message")}
+          value={message()}
+          onInput={(e) => setMessage(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canCommit()) void commit();
+          }}
+          spellcheck={false}
+        />
+        <label class="check">
+          <input type="checkbox" checked={amend()} disabled={!props.status.head} onChange={(e) => void toggleAmend(e.currentTarget.checked)} />
+          {t("work.amend")}
+        </label>
+        <div class="row end">
+          <span class="dim grow-text">
+            {done() || (props.status.branch ? t("work.onBranch", { branch: props.status.branch }) : t("work.detached"))}
+          </span>
+          <button disabled={!canCommit()} onClick={commit} title="Ctrl/⌘ Enter">
+            {busy() ? t("work.committing") : t("work.commit")}
+          </button>
+        </div>
+      </section>
+    </aside>
+  );
+}

@@ -1,0 +1,741 @@
+//! Shapes exchanged with the UI. `src/bindings/*.ts` is generated from these types (`just types`).
+//!
+//! 64-bit integers go to JSON as `number` — times (seconds) and file sizes never exceed 2^53.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct Filter {
+    /// Text contained in the subject or author. Case-insensitive.
+    pub text: String,
+    pub author: String,
+    /// Unix seconds. At or after this time.
+    #[ts(type = "number | null")]
+    pub since: Option<i64>,
+    /// Unix seconds. At or before this time.
+    #[ts(type = "number | null")]
+    pub until: Option<i64>,
+}
+
+impl Filter {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.author.trim().is_empty() && self.since.is_none() && self.until.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RefDto {
+    pub full_name: String,
+    pub name: String,
+    /// `branch` · `remote` · `tag`
+    pub kind: String,
+    pub target: String,
+    pub hidden: bool,
+    pub head: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Summary {
+    pub session: u32,
+    /// Incremented whenever the graph changes. Row numbers are only meaningful within the same generation.
+    #[ts(type = "number")]
+    pub generation: u64,
+    pub path: String,
+    /// Repository folder name.
+    pub name: String,
+    /// Commit count before filtering. While `loading`, the commits read so far.
+    pub commits: u32,
+    /// Older history is still being read. More rows are added below, and `RepoChanged` reports each step.
+    pub loading: bool,
+    /// Number of rows on screen (after filtering).
+    pub rows: u32,
+    pub max_lanes: u32,
+    pub refs: Vec<RefDto>,
+    pub filter: Filter,
+    pub refs_ms: f64,
+    pub walk_ms: f64,
+    pub topo_ms: f64,
+    pub layout_ms: f64,
+    pub filter_ms: f64,
+    pub total_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RowRef {
+    pub name: String,
+    pub kind: String,
+    pub head: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Row {
+    pub idx: u32,
+    pub id: String,
+    pub lane: u32,
+    /// Lane value. With the `0x8000` bit set it is dashed (an edge skipping commits removed by a filter).
+    pub through: Vec<u16>,
+    pub ins: Vec<u16>,
+    pub outs: Vec<u16>,
+    pub parents: u32,
+    pub refs: Vec<RowRef>,
+    pub head: bool,
+    pub subject: String,
+    pub author: String,
+    #[ts(type = "number")]
+    pub time: i64,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Rows {
+    #[ts(type = "number")]
+    pub generation: u64,
+    pub rows: Vec<Row>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SearchResult {
+    /// Matching row numbers (ascending).
+    pub rows: Vec<u32>,
+    /// Truncated because there were too many.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PersonDto {
+    pub name: String,
+    pub email: String,
+    #[ts(type = "number")]
+    pub time: i64,
+    pub offset: i32,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CommitDto {
+    pub id: String,
+    pub message: String,
+    pub author: PersonDto,
+    pub committer: PersonDto,
+    pub parents: Vec<String>,
+    pub refs: Vec<RowRef>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileChangeDto {
+    pub path: String,
+    pub old_path: Option<String>,
+    /// `A` added · `M` modified · `D` deleted · `R` renamed · `C` copied
+    pub status: String,
+    /// None if not counted yet (commits with very many files).
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+    pub binary: bool,
+    pub submodule: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CommitFiles {
+    pub files: Vec<FileChangeDto>,
+    /// Total file count. `files` only comes up to the limit.
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DiffLine {
+    /// `" "` context · `"+"` added · `"-"` deleted
+    pub k: String,
+    /// Old line number. 0 if none.
+    pub o: u32,
+    /// New line number. 0 if none.
+    pub n: u32,
+    /// Content without the line ending.
+    pub t: String,
+    /// This line has no trailing newline (last line of the file).
+    pub no_eol: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DiffHunk {
+    pub old_start: u32,
+    pub old_len: u32,
+    pub new_start: u32,
+    pub new_len: u32,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileDiffDto {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: String,
+    pub binary: bool,
+    pub submodule: bool,
+    /// Collapsed for exceeding the limit. Calling again with `force` expands it.
+    pub too_large: bool,
+    #[ts(type = "number")]
+    pub old_size: u64,
+    #[ts(type = "number")]
+    pub new_size: u64,
+    pub old_lines: u32,
+    pub new_lines: u32,
+    pub added: u32,
+    pub removed: u32,
+    pub hunks: Vec<DiffHunk>,
+    pub encoding: String,
+    /// Syntax highlighting is available (comes from calling `diff_tokens`).
+    pub language: Option<String>,
+    /// Only on working-change diffs. Sent back when staging selected lines —
+    /// if the file changed in the meantime the value differs and the request is rejected (so the wrong lines aren't staged).
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DiffTokens {
+    /// Per hunk, per line, `[length, kind, …]`. Lengths in UTF-16 units.
+    pub hunks: Vec<Vec<Vec<u32>>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileInfo {
+    pub path: String,
+    /// `text` · `binary` · `image` · `lfs` · `too-large`
+    pub kind: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    pub lines: u32,
+    pub encoding: String,
+    /// The encoding was guessed — it may be wrong, so it can be changed.
+    pub guessed: bool,
+    pub had_errors: bool,
+    pub language: Option<String>,
+    /// A `data:` URL for images.
+    pub image: Option<String>,
+    /// Real size the LFS pointer refers to.
+    #[ts(type = "number | null")]
+    pub lfs_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileLine {
+    pub t: String,
+    /// Characters (bytes) cut because the line was too long. 0 means all of it came.
+    pub cut: u32,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileLines {
+    pub start: u32,
+    pub lines: Vec<FileLine>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileSearch {
+    /// Matching line numbers (0-based).
+    pub lines: Vec<u32>,
+    pub truncated: bool,
+}
+
+/// Key identifying a file. Without `commit` it is a working-folder file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileKey {
+    pub commit: Option<String>,
+    pub path: String,
+    /// If given, read with this encoding instead of guessing.
+    pub encoding: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkEntry {
+    pub path: String,
+    pub old_path: Option<String>,
+    /// `A` added · `M` modified · `D` deleted · `R` renamed · `C` copied · `T` type changed · `?` untracked · `U` conflicted
+    pub code: String,
+}
+
+/// Whether the repository is in the middle of a merge or rebase.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RepoState {
+    /// `none` · `merge` · `rebase` · `cherry-pick` · `revert`
+    pub kind: String,
+    /// One line about what was in progress (the branch being merged, the branch and position being rebased).
+    pub label: String,
+    /// Which commit of the rebase. 0 if unknown.
+    pub step: u32,
+    pub total: u32,
+}
+
+/// Preview before a merge or rebase.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MergePreview {
+    pub name: String,
+    /// Number of commits to bring in (only on the other side).
+    pub incoming: u32,
+    /// Number of commits only on my side.
+    pub mine: u32,
+    /// Nothing to bring in.
+    pub up_to_date: bool,
+    /// No commits only on my side, so the branch just needs to move forward.
+    pub fast_forward: bool,
+    /// Files that look likely to conflict on merge. If `checked` is false, this could not be determined.
+    pub conflicts: Vec<String>,
+    pub checked: bool,
+}
+
+/// One segment of a conflicted file. Non-conflicting segments have only `text`.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConflictSegment {
+    pub conflict: bool,
+    pub text: String,
+    pub ours: String,
+    pub base: String,
+    pub theirs: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConflictFile {
+    pub path: String,
+    /// Sent back when resolving. Rejected if the file changed in the meantime.
+    pub token: String,
+    /// Can be resolved segment by segment. If false, only picking one side whole works (binary, too large, deleted on one side).
+    pub editable: bool,
+    pub binary: bool,
+    /// One side deleted the file — `ours` or `theirs`. None otherwise.
+    pub deleted_by: Option<String>,
+    pub segments: Vec<ConflictSegment>,
+    pub conflicts: u32,
+    pub encoding: String,
+}
+
+/// Working-folder status.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorkStatus {
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub staged: Vec<WorkEntry>,
+    /// Unstaged changes to tracked files.
+    pub unstaged: Vec<WorkEntry>,
+    pub untracked: Vec<WorkEntry>,
+    pub conflicted: Vec<WorkEntry>,
+    /// Each list only comes up to the limit. Totals are here.
+    pub staged_total: u32,
+    pub unstaged_total: u32,
+    pub untracked_total: u32,
+    pub read_ms: f64,
+    /// The state, if a merge or rebase is in progress.
+    pub state: RepoState,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CommitResult {
+    /// Id of the new commit.
+    pub id: String,
+    pub status: WorkStatus,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BranchInfo {
+    pub full_name: String,
+    pub name: String,
+    /// The upstream remote branch (`origin/main`). None if it has never been pushed.
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    /// The upstream remote branch is gone.
+    pub gone: bool,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RemoteInfo {
+    pub name: String,
+    /// URL with user info (password, token) masked.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BranchList {
+    pub branches: Vec<BranchInfo>,
+    pub remotes: Vec<RemoteInfo>,
+}
+
+/// Result of a command that changed the repository.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OpResult {
+    pub status: WorkStatus,
+    pub branches: BranchList,
+    /// Graph generation. If it differs from what the UI knows, fetch the summary again.
+    #[ts(type = "number")]
+    pub generation: u64,
+    /// What git said (summary of what was fetched or pushed). May be absent.
+    pub output: String,
+}
+
+/// One entry in a folder.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DirEntryDto {
+    pub name: String,
+    /// Path in the working folder, joined with `/`.
+    pub path: String,
+    pub dir: bool,
+    pub symlink: bool,
+    /// Ignored by git.
+    pub ignored: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MdHeading {
+    pub level: u8,
+    pub text: String,
+    pub id: String,
+}
+
+/// Markdown to render. `html` has been sanitized by the core, so it can be inserted as is.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MdRendered {
+    pub html: String,
+    pub headings: Vec<MdHeading>,
+    pub links: Vec<String>,
+    pub token: String,
+}
+
+/// A text file read for editing.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TextFile {
+    /// Text with line endings normalized to `\n`.
+    pub text: String,
+    pub encoding: String,
+    /// `lf` · `crlf`
+    pub eol: String,
+    pub bom: bool,
+    /// Stamp returned when saving, to check whether the file changed in the meantime.
+    pub token: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    /// Why it can't be edited. Empty if it can.
+    /// `too-large` · `binary` · `decode` · `mixed-eol` · `encoding`
+    pub reason: String,
+}
+
+/// One uncommitted line. `line` is the line number in the current text (1-based).
+/// `kind` — `add` added line · `mod` modified line · `del` something was deleted after this line (0 means at the top).
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LineMark {
+    pub line: u32,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LineMarks {
+    /// `tracked` compared · `new` never-committed new file · `binary` · `too-large`
+    pub state: String,
+    pub marks: Vec<LineMark>,
+}
+
+/// Result of replace in files — number of places replaced (to be replaced) per file.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ReplaceCount {
+    pub path: String,
+    pub count: u32,
+}
+
+/// A file skipped without replacing, and why (`binary` · `too-large` · `mixed-eol` · `decode` · `encoding` · `symlink` …).
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ReplaceSkip {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ReplaceResult {
+    pub files: Vec<ReplaceCount>,
+    pub skipped: Vec<ReplaceSkip>,
+    pub total: u32,
+}
+
+/// A commit that changed one file.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileCommit {
+    pub id: String,
+    pub author: String,
+    /// Unix seconds (author time).
+    #[ts(type = "number")]
+    pub time: i64,
+    pub subject: String,
+    /// `A` added · `M` modified · `R` renamed · `D` deleted
+    pub status: String,
+    /// Path in that commit. For a renamed file it may differ from the current path.
+    pub path: String,
+    /// For a renaming commit, the path before the rename.
+    pub old_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FileHistory {
+    /// Newest first.
+    pub commits: Vec<FileCommit>,
+    /// There is more.
+    pub more: bool,
+}
+
+/// Whole text read for wrapped or pretty viewing.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TextView {
+    pub text: String,
+    /// Kind that can be shown pretty — `json` · `yaml` · `xml`. Empty otherwise.
+    pub kind: String,
+    /// `text` is the indented version. Its lines differ from the original.
+    pub formatted: bool,
+    /// Why indenting failed (invalid syntax). `text` is then the original.
+    pub note: String,
+    /// Why the whole text can't be given — `too-large` · `binary`. `text` is then empty.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GrepHit {
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GrepResult {
+    pub hits: Vec<GrepHit>,
+    /// Too many, so only the first ones were returned.
+    pub truncated: bool,
+}
+
+/// What to show in the repository list. Read without opening a session.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RepoBadge {
+    pub path: String,
+    pub name: String,
+    /// False if the folder is missing or is not a git repository.
+    pub ok: bool,
+    /// Empty for a detached HEAD; `head` then holds the first 8 characters of the commit.
+    pub branch: String,
+    pub head: String,
+    /// Number of changed files (staged, unstaged, untracked, conflicted).
+    pub changes: u32,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+/// One line of the operation history.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OpEntry {
+    #[ts(type = "number")]
+    pub id: u64,
+    /// Unix seconds.
+    #[ts(type = "number")]
+    pub time: u64,
+    pub kind: String,
+    pub summary: String,
+    /// This operation has been undone.
+    pub undone: bool,
+    /// Why it can't be undone. Empty if it can.
+    /// `discard` · `pushed-out` · `nothing` · `in-progress` · `conflict` · `old-record` · `unsupported`
+    pub reason: String,
+}
+
+/// The next operation to undo (redo).
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OpNext {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub kind: String,
+    pub summary: String,
+    /// Warning to show first. `pushed` — the commit has already been pushed. Empty if none.
+    pub warning: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OpHistory {
+    /// Newest first.
+    pub entries: Vec<OpEntry>,
+    pub undo: Option<OpNext>,
+    pub redo: Option<OpNext>,
+}
+
+/// Result of undo or redo.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UndoResult {
+    pub status: WorkStatus,
+    pub branches: BranchList,
+    #[ts(type = "number")]
+    pub generation: u64,
+    /// The operation that was undone (redone).
+    pub kind: String,
+    pub summary: String,
+    pub history: OpHistory,
+}
+
+/// Credentials remembered until the app quits. No passwords are included.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RememberedAuth {
+    /// `username` · `password` · `passphrase`
+    pub kind: String,
+    /// URL, `user@host`, or key file path.
+    pub target: String,
+    pub user: Option<String>,
+}
+
+/// The git program the app runs, or why there is none.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GitInfo {
+    /// False if git was found nowhere. The UI then shows how to install it.
+    pub found: bool,
+    pub path: String,
+    /// The numeric part of `git version 2.47.1`.
+    pub version: String,
+    /// `custom` (the path set in settings) · `path` (found on `PATH`) · `common` (a usual install location). Empty if not found.
+    pub source: String,
+    /// Why the path set in settings couldn't be used. Empty if none was set or it works.
+    pub custom_error: String,
+    /// `macos` · `windows` · `linux` · … — which install instructions to show.
+    pub os: String,
+}
+
+/// Events the core sends to the UI.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase", tag = "type")]
+#[ts(export)]
+pub enum EventDto {
+    /// The repository changed externally and the graph was rebuilt.
+    #[serde(rename_all = "camelCase")]
+    RepoChanged {
+        session: u32,
+        #[ts(type = "number")]
+        generation: u64,
+    },
+    /// The index or HEAD changed. Time to reread the working-folder status.
+    #[serde(rename_all = "camelCase")]
+    WorkChanged { session: u32 },
+    /// git is asking for a password. Show a dialog, then reply with `auth_answer` or `auth_cancel`.
+    #[serde(rename_all = "camelCase")]
+    AuthPrompt {
+        id: u32,
+        /// `username` (password is collected too) · `password` · `passphrase` · `confirm` · `other`
+        kind: String,
+        /// Exactly what git or ssh said.
+        text: String,
+        target: String,
+        user: Option<String>,
+    },
+    /// Progress of fetch, pull, or push.
+    #[serde(rename_all = "camelCase")]
+    JobProgress {
+        session: u32,
+        /// Stage name such as `Receiving objects`. Verbatim from git.
+        phase: String,
+        /// 0–100. None if unknown.
+        percent: Option<u8>,
+    },
+}

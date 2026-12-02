@@ -1,0 +1,482 @@
+// diff viewer. Unified and side-by-side views are different layouts of the same data.
+//
+// Draws both commit diffs and working-change diffs. For working changes, buttons to stage, unstage, and discard
+// a hunk or selected lines are attached.
+
+import { createEffect, createMemo, createResource, createSignal, Match, on, Show, Switch } from "solid-js";
+import { api, type DiffLine, type FileDiffDto, isStale, workOwner, type WorkStatus } from "../api";
+import { formatBytes, type MessageKey, t } from "../i18n";
+import { setSettings, settings } from "../settings";
+import type { ConfirmRequest } from "./Confirm";
+import LineView, { LineText, type LineViewHandle } from "./LineView";
+import { stableKey } from "./stableKey";
+
+/// Steps for widening the context. The last value is "whole file".
+const CONTEXTS = [3, 10, 30, 1_000_000];
+
+export type DiffSource =
+  | { kind: "commit"; id: string }
+  /** `rev` is a number bumped on every state change. When it rises, the diff is reread. */
+  | { kind: "work"; staged: boolean; rev: number };
+
+export interface Cell {
+  line: DiffLine;
+  hunk: number;
+  index: number;
+  tokens?: number[];
+  mark?: [number, number];
+}
+
+export type RowItem =
+  | { type: "hunk"; text: string; hunk: number }
+  | { type: "line"; cell: Cell }
+  | { type: "pair"; left?: Cell; right?: Cell };
+
+/// When deleted and added lines pair up one to one, strip the common prefix and suffix and highlight only the middle.
+function wordMark(a: string, b: string): [[number, number], [number, number]] | undefined {
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  // Highlighting a line that changed almost entirely is meaningless.
+  if (head + tail < Math.min(a.length, b.length) * 0.3) return undefined;
+  return [
+    [head, a.length - tail],
+    [head, b.length - tail],
+  ];
+}
+
+export function build(diff: FileDiffDto, tokens: number[][][] | undefined, mode: "unified" | "split"): RowItem[] {
+  const rows: RowItem[] = [];
+  diff.hunks.forEach((hunk, h) => {
+    rows.push({ type: "hunk", hunk: h, text: `@@ -${hunk.oldStart},${hunk.oldLen} +${hunk.newStart},${hunk.newLen} @@` });
+    const cells: Cell[] = hunk.lines.map((line, i) => ({ line, hunk: h, index: i, tokens: tokens?.[h]?.[i] }));
+    let i = 0;
+    while (i < cells.length) {
+      if (cells[i].line.k === " ") {
+        rows.push(mode === "split" ? { type: "pair", left: cells[i], right: cells[i] } : { type: "line", cell: cells[i] });
+        i++;
+        continue;
+      }
+      // Treat a run of deleted lines and a run of added lines as one block.
+      let d = i;
+      while (d < cells.length && cells[d].line.k === "-") d++;
+      let a = d;
+      while (a < cells.length && cells[a].line.k === "+") a++;
+      const dels = cells.slice(i, d);
+      const adds = cells.slice(d, a);
+      if (dels.length === adds.length) {
+        dels.forEach((del, k) => {
+          const marks = wordMark(del.line.t, adds[k].line.t);
+          if (marks) [del.mark, adds[k].mark] = marks;
+        });
+      }
+      if (mode === "split") {
+        for (let k = 0; k < Math.max(dels.length, adds.length); k++) rows.push({ type: "pair", left: dels[k], right: adds[k] });
+      } else {
+        for (const cell of [...dels, ...adds]) rows.push({ type: "line", cell });
+      }
+      i = a;
+    }
+  });
+  return rows;
+}
+
+interface Props {
+  session: number;
+  source: DiffSource;
+  path: string;
+  /** Status letter and old path for the header. Passed in so they show even before the diff arrives. */
+  status: string;
+  oldPath?: string | null;
+  onOpenFile?: () => void;
+  /** Goes back to the whole-commit view. Only given for commit diffs. */
+  onBack?: () => void;
+  /** New status after changing working changes. */
+  onStatus?: (status: WorkStatus) => void;
+  onError?: (e: unknown) => void;
+  confirm?: (request: ConfirmRequest) => void;
+}
+
+export default function DiffView(props: Props) {
+  const [contextStep, setContextStep] = createSignal(0);
+  const [force, setForce] = createSignal(false);
+  const [tokens, setTokens] = createSignal<number[][][]>();
+  const [picked, setPicked] = createSignal<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = createSignal(false);
+  // Find within the diff. Searches only the received lines, so the core isn't called.
+  const [query, setQuery] = createSignal("");
+  const [hitAt, setHitAt] = createSignal(0);
+  let view: LineViewHandle | undefined;
+  let findBox: HTMLInputElement | undefined;
+  const context = () => CONTEXTS[contextStep()];
+  const owner = () => (props.source.kind === "commit" ? props.source.id : workOwner(props.source.staged));
+  const work = () => (props.source.kind === "work" ? props.source : undefined);
+
+  // Picking another file resets to the initial state.
+  createEffect(
+    on(
+      () => [owner(), props.path],
+      () => {
+        setContextStep(0);
+        setForce(false);
+      },
+    ),
+  );
+
+  const [diff] = createResource(
+    stableKey(() => ({
+      session: props.session,
+      owner: owner(),
+      path: props.path,
+      context: context(),
+      force: force(),
+      staged: work()?.staged,
+      rev: work()?.rev,
+    })),
+    async (key) => {
+      setTokens(undefined);
+      // Line numbers differ per diff. Clear the selection when rereading.
+      setPicked(new Set<string>());
+      const result =
+        key.staged === undefined
+          ? await api.fileDiff(key.session, key.owner, key.path, key.context, key.force)
+          : await api.workDiff(key.session, key.path, key.staged, key.context, key.force);
+      // Show the body first and apply colors after.
+      if (result.language) {
+        api
+          .diffTokens(key.session, key.owner, key.path, key.context)
+          .then((r) => setTokens(r.hunks))
+          .catch((e) => {
+            if (!isStale(e)) console.error("diff_tokens", e);
+          });
+      }
+      return result;
+    },
+  );
+
+  const rows = createMemo(() => {
+    const d = diff();
+    return d ? build(d, tokens(), settings.diffMode) : [];
+  });
+  const needle = () => query().trim().toLowerCase();
+  const holds = (cell: Cell | undefined) => !!cell && cell.line.t.toLowerCase().includes(needle());
+  /// Row indices (screen order) containing the search text.
+  const found = createMemo(() => {
+    if (!needle()) return [];
+    return rows().flatMap((row, i) => {
+      const hit = row.type === "line" ? holds(row.cell) : row.type === "pair" ? holds(row.left) || holds(row.right) : false;
+      return hit ? [i] : [];
+    });
+  });
+  function step(by: number) {
+    const all = found();
+    if (!all.length) return;
+    const next = (hitAt() + by + all.length) % all.length;
+    setHitAt(next);
+    view?.scrollToLine(all[next]);
+  }
+  function find(text: string) {
+    setQuery(text);
+    setHitAt(0);
+    queueMicrotask(() => found().length && view?.scrollToLine(found()[0]));
+  }
+  /// Position of the found text. Only the first one in a line is highlighted.
+  const foundMark = (cell: Cell): [number, number] | undefined => {
+    const at = needle() ? cell.line.t.toLowerCase().indexOf(needle()) : -1;
+    return at >= 0 ? [at, at + needle().length] : undefined;
+  };
+
+  const keyOf = (cell: Cell) => `${cell.hunk}:${cell.index}`;
+  function toggle(cell: Cell | undefined) {
+    if (!work() || !cell || cell.line.k === " ") return;
+    const next = new Set(picked());
+    if (!next.delete(keyOf(cell))) next.add(keyOf(cell));
+    setPicked(next);
+  }
+
+  /// Stages, unstages, or discards the selected lines (or a whole hunk).
+  async function apply(action: "stage" | "unstage" | "discard", lines: [number, number][]) {
+    const d = diff();
+    if (!d || busy() || lines.length === 0) return;
+    const run = async () => {
+      setBusy(true);
+      try {
+        props.onStatus?.(await api.applyLines(props.session, props.path, action, context(), d.token, lines));
+      } catch (e) {
+        props.onError?.(e);
+      } finally {
+        setBusy(false);
+      }
+    };
+    if (action !== "discard") return run();
+    // Discarding can't be undone. Confirm first.
+    props.confirm?.({
+      title: t("confirm.discardTitle"),
+      body: t("confirm.discardLines", { path: props.path, count: lines.length }),
+      run: () => void run(),
+    });
+  }
+
+  const hunkLines = (h: number): [number, number][] =>
+    (diff()?.hunks[h]?.lines ?? []).flatMap((line, i) => (line.k === " " ? [] : [[h, i] as [number, number]]));
+  const pickedLines = (): [number, number][] => [...picked()].map((k) => k.split(":").map(Number) as [number, number]);
+  /// Handling a deleted file line by line leaves an empty file. Only whole-file operations are allowed.
+  const lineActions = () => !!work() && props.status !== "D" && !diff()?.binary;
+
+  const Side = (p: { cell?: Cell; side: "old" | "new" | "both"; current?: boolean }) => {
+    const selectable = () => lineActions() && !!p.cell && p.cell.line.k !== " ";
+    return (
+      <DiffSide
+        cell={p.cell}
+        side={p.side}
+        picked={!!p.cell && picked().has(keyOf(p.cell))}
+        current={!!p.current && holds(p.cell)}
+        selectable={selectable()}
+        onGutter={() => selectable() && toggle(p.cell)}
+        mark={p.cell && foundMark(p.cell)}
+        markClass={p.cell && foundMark(p.cell) ? "found" : undefined}
+      />
+    );
+  };
+
+  const HunkHead = (p: { text: string; hunk: number }) => (
+    <div class="diff-hunk">
+      <span>{p.text}</span>
+      <Show when={lineActions() && work()}>
+        {(w) => (
+          <span class="hunk-actions">
+            <Show
+              when={w().staged}
+              fallback={
+                <>
+                  <button class="quiet" disabled={busy()} onClick={() => apply("stage", hunkLines(p.hunk))}>
+                    {t("work.stageHunk")}
+                  </button>
+                  <button class="quiet danger-text" disabled={busy()} onClick={() => apply("discard", hunkLines(p.hunk))}>
+                    {t("work.discardHunk")}
+                  </button>
+                </>
+              }
+            >
+              <button class="quiet" disabled={busy()} onClick={() => apply("unstage", hunkLines(p.hunk))}>
+                {t("work.unstageHunk")}
+              </button>
+            </Show>
+          </span>
+        )}
+      </Show>
+    </div>
+  );
+
+  return (
+    <div
+      class="viewer"
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+          findBox?.focus();
+          findBox?.select();
+          e.preventDefault();
+        }
+      }}
+    >
+      <header class="viewer-bar">
+        <Show when={props.onBack}>
+          <button class="quiet" title={t("diff.allFilesHint")} onClick={() => props.onBack?.()}>
+            {t("diff.allFiles")}
+          </button>
+        </Show>
+        <span class={`status status-${props.status === "?" ? "A" : props.status}`} title={t(`status.${props.status}` as MessageKey)}>
+          {props.status}
+        </span>
+        <span class="viewer-path" title={props.path}>
+          {props.path}
+        </span>
+        <Show when={props.oldPath}>{(old) => <span class="dim">{t("diff.renamedFrom", { path: old() })}</span>}</Show>
+        <Show when={diff()}>
+          {(d) => (
+            <span class="stat">
+              <span class="plus">+{d().added}</span> <span class="minus">−{d().removed}</span>
+            </span>
+          )}
+        </Show>
+        <span class="spacer" />
+        <Show when={lineActions() && work()}>
+          {(w) => (
+            <Show when={picked().size > 0} fallback={<span class="dim">{t("work.pickHint")}</span>}>
+              <Show
+                when={w().staged}
+                fallback={
+                  <>
+                    <button disabled={busy()} onClick={() => apply("stage", pickedLines())}>
+                      {t("work.stageLines", { count: picked().size })}
+                    </button>
+                    <button class="secondary" disabled={busy()} onClick={() => apply("discard", pickedLines())}>
+                      {t("work.discardLines", { count: picked().size })}
+                    </button>
+                  </>
+                }
+              >
+                <button disabled={busy()} onClick={() => apply("unstage", pickedLines())}>
+                  {t("work.unstageLines", { count: picked().size })}
+                </button>
+              </Show>
+            </Show>
+          )}
+        </Show>
+        <Show when={(diff()?.hunks.length ?? 0) > 0}>
+          <input
+            ref={findBox}
+            class="small"
+            type="search"
+            placeholder={t("find.placeholder")}
+            value={query()}
+            onInput={(e) => find(e.currentTarget.value)}
+            onKeyDown={(e) => e.key === "Enter" && step(e.shiftKey ? -1 : 1)}
+          />
+          <Show when={needle()}>
+            <span class="dim">{found().length ? t("search.count", { current: hitAt() + 1, total: found().length }) : t("search.none")}</span>
+            <span class="find">
+              <button class="quiet" title={t("search.prev")} disabled={found().length === 0} onClick={() => step(-1)}>
+                ↑
+              </button>
+              <button class="quiet" title={t("search.next")} disabled={found().length === 0} onClick={() => step(1)}>
+                ↓
+              </button>
+            </span>
+          </Show>
+        </Show>
+        <Show when={(diff()?.hunks.length ?? 0) > 0 && contextStep() < CONTEXTS.length - 1}>
+          <button class="quiet" onClick={() => setContextStep((s) => s + 1)}>
+            {t("diff.moreContext")}
+          </button>
+        </Show>
+        <div class="segmented" role="group">
+          <button classList={{ on: settings.diffMode === "unified" }} onClick={() => setSettings("diffMode", "unified")}>
+            {t("diff.unified")}
+          </button>
+          <button classList={{ on: settings.diffMode === "split" }} onClick={() => setSettings("diffMode", "split")}>
+            {t("diff.split")}
+          </button>
+        </div>
+        <Show when={props.onOpenFile && props.status !== "D"}>
+          <button class="quiet" onClick={() => props.onOpenFile?.()}>
+            {t("diff.wholeFile")}
+          </button>
+        </Show>
+      </header>
+      <Show when={diff.error}>
+        <div class="notice error">{String(diff.error?.message ?? diff.error)}</div>
+      </Show>
+      <Show when={diff()}>
+        {(d) => (
+          <Switch
+            fallback={
+              <LineView count={rows().length} class={settings.diffMode === "split" ? "diff split" : "diff"} handle={(h) => (view = h)}>
+                {(i) => {
+                  const row = () => rows()[i];
+                  const current = () => found()[hitAt()] === i;
+                  return (
+                    <Switch>
+                      <Match when={row()?.type === "hunk"}>
+                        <HunkHead text={(row() as { text: string }).text} hunk={(row() as { hunk: number }).hunk} />
+                      </Match>
+                      <Match when={row()?.type === "line"}>
+                        <Side cell={(row() as { cell: Cell }).cell} side="both" current={current()} />
+                      </Match>
+                      <Match when={row()?.type === "pair"}>
+                        <Side cell={(row() as { left?: Cell }).left} side="old" current={current()} />
+                        <Side cell={(row() as { right?: Cell }).right} side="new" current={current()} />
+                      </Match>
+                    </Switch>
+                  );
+                }}
+              </LineView>
+            }
+          >
+            <Match when={hasNotice(d())}>
+              <DiffNotice diff={d()} onExpand={() => setForce(true)} />
+            </Match>
+          </Switch>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+/// One side of a diff line: line numbers, sign, and text. `mark` overrides the changed-part highlight
+/// (for example with a search hit); without it, the changed part of the line is highlighted.
+export function DiffSide(p: {
+  cell?: Cell;
+  side: "old" | "new" | "both";
+  picked?: boolean;
+  current?: boolean;
+  selectable?: boolean;
+  onGutter?: () => void;
+  mark?: [number, number];
+  markClass?: string;
+}) {
+  const kind = () => p.cell?.line.k ?? "";
+  return (
+    <div
+      class="diff-side"
+      classList={{
+        add: kind() === "+",
+        del: kind() === "-",
+        blank: !p.cell,
+        picked: !!p.picked,
+        current: !!p.current,
+      }}
+    >
+      <span class="gutter" classList={{ selectable: !!p.selectable }} onClick={() => p.onGutter?.()}>
+        <Show when={p.side === "both"}>
+          <span class="ln">{p.cell?.line.o || ""}</span>
+        </Show>
+        <span class="ln">{p.side === "old" ? p.cell?.line.o || "" : p.cell?.line.n || ""}</span>
+        <span class="sign">{kind().trim()}</span>
+      </span>
+      <span class="code">
+        <Show when={p.cell}>
+          {(cell) => (
+            <>
+              <LineText text={cell().line.t} tokens={cell().tokens} mark={p.mark ?? cell().mark} markClass={p.mark ? p.markClass : undefined} />
+              <Show when={cell().line.noEol}>
+                <span class="no-eol" title={t("diff.noEol")}>
+                  ⏎̸
+                </span>
+              </Show>
+            </>
+          )}
+        </Show>
+      </span>
+    </div>
+  );
+}
+
+/// The diff has no lines to draw, only a message (submodule, binary, collapsed, or no content change).
+export const hasNotice = (d: FileDiffDto) => d.submodule || d.binary || d.tooLarge || d.hunks.length === 0;
+
+export function DiffNotice(p: { diff: FileDiffDto; onExpand: () => void }) {
+  const sizes = () => ({ old: formatBytes(p.diff.oldSize), new: formatBytes(p.diff.newSize) });
+  return (
+    <Switch>
+      <Match when={p.diff.submodule}>
+        <div class="notice">{t("diff.submodule")}</div>
+      </Match>
+      <Match when={p.diff.binary}>
+        <div class="notice">{t("diff.binary", sizes())}</div>
+      </Match>
+      <Match when={p.diff.tooLarge}>
+        <div class="notice">
+          {t("diff.tooLarge", sizes())}{" "}
+          <button class="quiet" onClick={() => p.onExpand()}>
+            {t("diff.expand")}
+          </button>
+        </div>
+      </Match>
+      <Match when={p.diff.hunks.length === 0}>
+        <div class="notice">{t("diff.noChanges")}</div>
+      </Match>
+    </Switch>
+  );
+}

@@ -1,0 +1,29 @@
+//! One session per open repository, and the entry point for commands the UI calls.
+//!
+//! The app shell (Tauri) and the dev bridge both call only `api::dispatch`. Command names,
+//! arguments, and results are gathered in `dto`, from which the TypeScript types are generated.
+
+pub mod api;
+pub mod dto;
+mod edit;
+mod files;
+mod merge;
+mod remote;
+mod repos;
+mod session;
+mod texts;
+mod undo;
+mod work;
+
+pub use api::{ApiError, dispatch};
+pub use session::{Event, MAX_SESSIONS, Manager};
+
+/// Unpacks the syntax set for highlighting ahead of time, so the first diff appears that much sooner.
+pub fn warm_up() {
+    std::thread::spawn(ctxcairn_read::highlight::warm_up);
+}
+
+/// If the app was invoked as git's password helper, does that job and exits. Called first thing in the app's `main`.
+pub fn run_askpass_helper() {
+    ctxcairn_write::askpass::maybe_run_helper();
+}

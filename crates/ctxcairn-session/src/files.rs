@@ -1,0 +1,69 @@
+//! Briefly holds opened files and diffs, so they aren't reread every time lines are requested while scrolling.
+
+use ctxcairn_read::blob::{self, Kind, Source};
+use ctxcairn_read::diff::FileDiff;
+use ctxcairn_read::highlight::{self, Highlighter};
+use ctxcairn_read::text::{self, LineIndex};
+
+use crate::dto::FileKey;
+
+pub struct OpenFile {
+    pub key: FileKey,
+    pub kind: Kind,
+    pub size: u64,
+    pub raw: Vec<u8>,
+    pub text: String,
+    pub index: LineIndex,
+    pub encoding: &'static str,
+    pub guessed: bool,
+    pub had_errors: bool,
+    pub highlighter: Option<Highlighter>,
+}
+
+impl OpenFile {
+    pub fn load(repo: &gix::Repository, key: &FileKey) -> ctxcairn_read::Result<Self> {
+        let source = match &key.commit {
+            Some(id) => Source::Commit(gix::ObjectId::from_hex(id.as_bytes())?),
+            None => Source::Worktree,
+        };
+        let blob = blob::read(repo, &source, &key.path)?;
+        let mut file = Self {
+            key: key.clone(),
+            kind: blob.kind.clone(),
+            size: blob.size,
+            raw: Vec::new(),
+            text: String::new(),
+            index: LineIndex::default(),
+            encoding: "",
+            guessed: false,
+            had_errors: false,
+            highlighter: None,
+        };
+        match blob.kind {
+            Kind::Text => {
+                let decoded = text::decode(&blob.data, key.encoding.as_deref());
+                file.index = LineIndex::new(&decoded.text);
+                if decoded.text.len() <= highlight::MAX_TEXT_BYTES && !file.index.is_empty() {
+                    file.highlighter = Highlighter::for_path(&key.path, file.index.line(&decoded.text, 0));
+                }
+                file.text = decoded.text;
+                file.encoding = decoded.encoding;
+                file.guessed = decoded.guessed;
+                file.had_errors = decoded.had_errors;
+            }
+            Kind::Image { .. } => file.raw = blob.data,
+            _ => {}
+        }
+        Ok(file)
+    }
+}
+
+/// The last diff viewed. Kept so a follow-up syntax highlighting request doesn't recompute it.
+pub struct OpenDiff {
+    pub commit: String,
+    pub path: String,
+    pub context: u32,
+    pub old: String,
+    pub new: String,
+    pub diff: FileDiff,
+}

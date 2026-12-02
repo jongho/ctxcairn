@@ -1,0 +1,1925 @@
+// Edit mode — pick files from the working-folder tree to view and edit.
+//
+// Left is the file tree (or find in folder), center is open files (tabs), right is the outline and the list of documents
+// pointing to this one. Markdown opens rendered first; the editor appears only after pressing "Edit".
+// The core does the computing — reading folders, Markdown → HTML (sanitized), reading and saving, search. This only displays it.
+
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { markdown } from "@codemirror/lang-markdown";
+import { foldGutter, foldKeymap, HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
+import { languages } from "@codemirror/language-data";
+import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
+import { EditorState, type Extension } from "@codemirror/state";
+import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
+import { ApiError, api, type DirEntryDto, type GrepResult, type LineMark, type MdRendered, type ReplaceResult, type TextFile, type TextView, type WorkStatus } from "../api";
+import { type MessageKey, t } from "../i18n";
+import { setSettings, settings } from "../settings";
+import { modKey } from "../zoom";
+import type { ConfirmRequest } from "./Confirm";
+import { copyText, type MenuItem } from "./ContextMenu";
+import { marksField, rulerBands, setMarks } from "./ChangeMarks";
+import FileHistory from "./FileHistory";
+import FileIcon from "./FileIcon";
+import FileView from "./FileView";
+import { createScrollSync } from "./ScrollSync";
+import { fuzzy } from "./Repos";
+
+const ROW_H = 22;
+const AUTOSAVE_MS = 1500;
+const PREVIEW_MS = 300;
+
+export interface EditHandle {
+  /** Opens a file in a tab. Given `line`, goes to that line (1-based). */
+  open: (path: string, line?: number) => void;
+  /** Saves all unsaved text. Called before leaving the repository. */
+  flush: () => Promise<void>;
+  quickOpen: () => void;
+  /** Find in the current file — opens the editor's find box when editing, the view's when viewing. Does nothing for files that can't be searched. */
+  findInFile: () => void;
+  /** Opens find in files. With `replace`, opens the replace box too. */
+  find: (replace?: boolean) => void;
+  save: () => void;
+  /** Goes to the next (previous) tab. */
+  cycle: (delta: number) => void;
+  /** Shows the explorer and focuses it. */
+  focusTree: () => void;
+  /** Closes the current tab (asks if there are edits). False if there's no tab to close. */
+  closeActive: () => boolean;
+}
+
+interface Props {
+  session: number;
+  repo: string;
+  /** Absolute path of the working folder. Used for "Copy Absolute Path". */
+  root: string;
+  work?: WorkStatus;
+  /** A number bumped whenever the working folder changes. Resyncs the tree and open files. */
+  rev: number;
+  /** Whether this mode is visible. While hidden, rereads are deferred. */
+  active: boolean;
+  onShowChanges: (path: string) => void;
+  /** Shows a commit in Git mode's graph. */
+  onShowCommit: (id: string) => void;
+  onError: (e: unknown) => void;
+  /** A notice shown briefly, then gone. */
+  onNotice: (text: string) => void;
+  confirm: (request: ConfirmRequest) => void;
+  menu: (event: MouseEvent, items: (MenuItem | null)[]) => void;
+  handle: (h: EditHandle) => void;
+}
+
+type ViewMode = "view" | "edit" | "split";
+
+// Kinds of git status colored onto names in the tree, in addition to the status letters.
+// A folder follows the highest-priority kind among its contents: conflict > modified (incl. deleted, renamed) > new.
+type GitKind = "conflict" | "modified" | "added";
+const KIND_RANK: Record<GitKind, number> = { added: 1, modified: 2, conflict: 3 };
+const gitKind = (code: string): GitKind => (code === "U" ? "conflict" : code === "?" || code === "A" ? "added" : "modified");
+
+// Markdown text width. Narrow is the original width (860px); wide is 100 where narrow counts as 80.
+const MD_WIDTHS: { id: "narrow" | "wide" | "full"; label: MessageKey; hint: MessageKey }[] = [
+  { id: "narrow", label: "edit.mdNarrow", hint: "edit.mdNarrowHint" },
+  { id: "wide", label: "edit.mdWide", hint: "edit.mdWideHint" },
+  { id: "full", label: "edit.mdFull", hint: "edit.mdFullHint" },
+];
+
+interface Tab {
+  path: string;
+  /** A pinned tab. Otherwise a preview tab — single-clicking another file replaces it in place (name in italics). */
+  pinned: boolean;
+  /** Markdown has a rendered view. */
+  md: boolean;
+  mode: ViewMode;
+  loading: boolean;
+  /** What was read for editing. None if not read yet. */
+  file?: TextFile;
+  /** The last saved (or read) text. If it differs from the current text, there's something to save. */
+  saved: string;
+  dirty: boolean;
+  saving: boolean;
+  /** The file changed externally while being edited. */
+  external: boolean;
+  /** Rendered view. */
+  rendered?: MdRendered;
+  backlinks?: GrepResult;
+  /** Line to go to right after opening. */
+  line?: number;
+  /** Uncommitted lines. None means not known yet. */
+  marks?: LineMark[];
+  /** Line count of the text the marks were computed for (used for scroll-area proportions). */
+  markLines?: number;
+}
+
+const REASONS: Record<string, MessageKey> = {
+  "too-large": "edit.reason.tooLarge",
+  binary: "edit.reason.binary",
+  decode: "edit.reason.decode",
+  "mixed-eol": "edit.reason.mixedEol",
+  encoding: "edit.reason.encoding",
+};
+
+/// Text colors for the editor and pretty view. Colors use the app's theme variables as is (same colors as the file viewer and diff).
+const HIGHLIGHT = syntaxHighlighting(
+  HighlightStyle.define([
+    { tag: [tags.comment, tags.meta, tags.processingInstruction, tags.documentMeta], color: "var(--tok-comment)", fontStyle: "italic" },
+    { tag: [tags.string, tags.special(tags.string), tags.attributeValue, tags.regexp, tags.escape, tags.character], color: "var(--tok-string)" },
+    { tag: [tags.number, tags.bool, tags.null, tags.atom], color: "var(--tok-number)" },
+    { tag: [tags.keyword, tags.operatorKeyword, tags.controlKeyword, tags.definitionKeyword, tags.moduleKeyword, tags.modifier, tags.self], color: "var(--tok-keyword)" },
+    { tag: [tags.typeName, tags.className, tags.namespace, tags.propertyName, tags.definition(tags.propertyName)], color: "var(--tok-type)" },
+    { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.macroName, tags.definition(tags.function(tags.variableName))], color: "var(--tok-function)" },
+    { tag: [tags.constant(tags.variableName), tags.standard(tags.variableName), tags.labelName, tags.unit, tags.color], color: "var(--tok-constant)" },
+    { tag: [tags.tagName, tags.angleBracket], color: "var(--tok-tag)" },
+    { tag: tags.attributeName, color: "var(--tok-attribute)" },
+    { tag: tags.heading, color: "var(--tok-keyword)", fontWeight: "600" },
+    { tag: tags.strong, fontWeight: "600" },
+    { tag: tags.emphasis, fontStyle: "italic" },
+    { tag: tags.strikethrough, textDecoration: "line-through" },
+    { tag: [tags.link, tags.url], color: "var(--accent)" },
+    { tag: tags.invalid, color: "var(--minus)" },
+  ]),
+);
+
+/// Kinds that can be shown pretty. Must match the core's `pretty::Kind::for_path` list —
+/// used here only to decide whether to show the button and to pick the editor syntax. The core does the indenting.
+export function prettyKind(path: string): "json" | "yaml" | "xml" | undefined {
+  const name = baseOf(path).toLowerCase();
+  const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
+  if (/^(json|jsonc|json5|geojson|webmanifest|ipynb|map|har|tfstate|jsonl|ndjson)$/.test(ext)) return "json";
+  if ([".babelrc", ".eslintrc", ".prettierrc", "composer.lock"].includes(name)) return "json";
+  if (ext === "yaml" || ext === "yml") return "yaml";
+  if (/^(xml|svg|plist|xsd|xsl|xslt|csproj|vbproj|props|targets|resx|xaml|nuspec|wsdl|rss|atom|kml|gpx|iml)$/.test(ext)) return "xml";
+  return undefined;
+}
+
+/// Picks the syntax by file name. Syntaxes from the bundle (`@codemirror/language-data`) are loaded only as needed —
+/// loading them all at startup would make the app heavy. Names the bundle doesn't know are looked up again by kind (`.jsonl` → JSON).
+function describe(path: string): LanguageDescription | null {
+  const name = baseOf(path);
+  const lower = name.toLowerCase();
+  const byKind = prettyKind(path);
+  return (
+    LanguageDescription.matchFilename(languages, name) ??
+    (byKind ? LanguageDescription.matchLanguageName(languages, byKind) : null) ??
+    // Common names the bundle doesn't know.
+    (/^(justfile|makefile)$|\.mk$/.test(lower) ? LanguageDescription.matchLanguageName(languages, "shell") : null) ??
+    (/^\.env|\.(conf|cfg|ini|properties|editorconfig)$|^\.(gitignore|gitattributes|npmrc)$/.test(lower)
+      ? LanguageDescription.matchLanguageName(languages, "properties files")
+      : null)
+  );
+}
+
+/// Loads a syntax. Only after this does `languageOf` return it.
+async function loadLanguage(path: string) {
+  const found = describe(path);
+  if (found && !found.support) await found.load().catch((e) => console.error("language", path, e));
+}
+
+/// An already loaded syntax. Empty if not yet (shown without colors).
+const languageOf = (path: string): Extension[] => {
+  const support = describe(path)?.support;
+  return support ? [support] : [];
+};
+
+/// Strings for the editor's find, replace, and fold UI. CodeMirror ships English strings, so each one is mapped
+/// to an i18n key (`cm.*`) and filled in with the UI language.
+const PHRASES: Record<string, MessageKey> = {
+  Find: "cm.find",
+  Replace: "cm.replace",
+  next: "cm.next",
+  previous: "cm.previous",
+  all: "cm.all",
+  "match case": "cm.matchCase",
+  regexp: "cm.regexp",
+  "by word": "cm.byWord",
+  replace: "cm.replaceOne",
+  "replace all": "cm.replaceAll",
+  close: "cm.close",
+  "current match": "cm.currentMatch",
+  "replaced $ matches": "cm.replacedMatches",
+  "replaced match on line $": "cm.replacedOnLine",
+  "on line": "cm.onLine",
+  "Go to line": "cm.goToLine",
+  go: "cm.go",
+  "Folded lines": "cm.foldedLines",
+  "Unfolded lines": "cm.unfoldedLines",
+  "Fold line": "cm.foldLine",
+  "Unfold line": "cm.unfoldLine",
+};
+const searchPhrases = () =>
+  EditorState.phrases.of(Object.fromEntries(Object.entries(PHRASES).map(([phrase, key]) => [phrase, t(key)])));
+
+/// Opens the find box and focuses the replace box. In view-only mode there's no replace box, so focus stays on find.
+function openReplace(view: EditorView): boolean {
+  openSearchPanel(view);
+  queueMicrotask(() => {
+    const field = view.dom.querySelector<HTMLInputElement>(".cm-search input[name=replace]");
+    if (field) {
+      field.focus();
+      field.select();
+    }
+  });
+  return true;
+}
+
+const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
+const dirOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+const baseOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/// Resolves a relative path seen from document `from` into a working-folder path. `undefined` if it leaves the folder.
+export function resolvePath(from: string, target: string): string | undefined {
+  const parts = target.startsWith("/") ? [] : dirOf(from).split("/").filter(Boolean);
+  for (const part of target.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (parts.length === 0) return undefined;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.join("/");
+}
+
+/// Reduces a heading so it can be compared with a URL `#anchor` (similar to what GitHub does).
+const slug = (text: string) =>
+  text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/\s+/g, "-");
+
+export default function EditMode(props: Props) {
+  // ── Tree ─────────────────────────────────────────
+  const [dirs, setDirs] = createStore<Record<string, DirEntryDto[]>>({});
+  const [expanded, setExpanded] = createStore<Record<string, boolean>>({});
+  const [treeTop, setTreeTop] = createSignal(0);
+  const [treeH, setTreeH] = createSignal(400);
+  const [picked, setPicked] = createSignal("");
+  let treeBox!: HTMLDivElement;
+
+  async function loadDir(path: string) {
+    try {
+      const listed = await api.dirList(props.session, path);
+      // Reread every time the window regains focus. Match by path and update only changed rows, so unchanged rows
+      // aren't redrawn and the tree doesn't flicker.
+      setDirs(path, reconcile(listed.entries, { key: "path" }));
+    } catch (e) {
+      // The folder was deleted in the meantime. Remove it from the list.
+      if (e instanceof ApiError && e.code === "not-found") {
+        setDirs(path, undefined!);
+        setExpanded(path, false);
+      } else props.onError(e);
+    }
+  }
+
+  /// Git status letter per file, and folders containing changes (with the highest-priority kind inside).
+  const marks = createMemo(() => {
+    const files = new Map<string, string>();
+    const folders = new Map<string, GitKind>();
+    const add = (path: string, code: string) => {
+      files.set(path, code);
+      const kind = gitKind(code);
+      let dir = dirOf(path);
+      while (dir) {
+        const now = folders.get(dir);
+        if (!now || KIND_RANK[kind] > KIND_RANK[now]) folders.set(dir, kind);
+        dir = dirOf(dir);
+      }
+    };
+    const w = props.work;
+    if (w) {
+      for (const e of w.staged) add(e.path, e.code[0] === "R" ? "R" : e.code[0]);
+      for (const e of w.unstaged) add(e.path, e.code[0]);
+      for (const e of w.untracked) add(e.path, "?");
+      for (const e of w.conflicted) add(e.path, "U");
+    }
+    return { files, folders };
+  });
+
+  /// Kind of color for a tree row's name. Empty if unchanged.
+  const treeKind = (entry: DirEntryDto): GitKind | undefined => {
+    if (entry.dir) return marks().folders.get(entry.path);
+    const code = marks().files.get(entry.path);
+    return code ? gitKind(code) : undefined;
+  };
+
+  /// Walks down expanded folders and flattens the visible rows in order.
+  const rows = createMemo(() => {
+    const out: { entry: DirEntryDto; depth: number }[] = [];
+    const walk = (path: string, depth: number) => {
+      for (const entry of dirs[path] ?? []) {
+        if (settings.hideIgnored && entry.ignored) continue;
+        out.push({ entry, depth });
+        if (entry.dir && expanded[entry.path]) walk(entry.path, depth + 1);
+      }
+    };
+    walk("", 0);
+    return out;
+  });
+  /// Draws only visible rows. Even expanding a folder with very many files draws only what fits on screen.
+  const slice = createMemo(() => {
+    const first = Math.max(0, Math.floor(treeTop() / ROW_H) - 4);
+    const count = Math.ceil(treeH() / ROW_H) + 8;
+    return { first, items: rows().slice(first, first + count) };
+  });
+
+  function toggle(entry: DirEntryDto) {
+    if (!entry.dir) return openTab(entry.path);
+    const open = !expanded[entry.path];
+    setExpanded(entry.path, open);
+    if (open && !dirs[entry.path]) void loadDir(entry.path);
+  }
+
+  /// Keyboard control of the explorer. Arrows move the selected row; left/right collapse and expand folders.
+  function treeKey(e: KeyboardEvent) {
+    const list = rows();
+    const index = list.findIndex((r) => r.entry.path === picked());
+    const now = list[index]?.entry;
+    const go = (to: number) => {
+      const next = list[Math.max(0, Math.min(list.length - 1, to))];
+      if (!next) return;
+      setPicked(next.entry.path);
+      // Keep the selected row within view.
+      const top = list.indexOf(next) * ROW_H;
+      if (top < treeBox.scrollTop) treeBox.scrollTop = top;
+      else if (top + ROW_H > treeBox.scrollTop + treeBox.clientHeight) treeBox.scrollTop = top + ROW_H - treeBox.clientHeight;
+    };
+    if (e.key === "ArrowDown") go(index + 1);
+    else if (e.key === "ArrowUp") go(index < 0 ? 0 : index - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(list.length - 1);
+    else if (e.key === "PageDown") go(index + Math.floor(treeBox.clientHeight / ROW_H));
+    else if (e.key === "PageUp") go(index - Math.floor(treeBox.clientHeight / ROW_H));
+    else if (!now) return;
+    else if (e.key === "ArrowRight") {
+      if (now.dir && !expanded[now.path]) toggle(now);
+      else if (now.dir) go(index + 1);
+    } else if (e.key === "ArrowLeft") {
+      if (now.dir && expanded[now.path]) toggle(now);
+      else {
+        // With nothing to collapse, go to the parent folder.
+        const parent = list.findIndex((r) => r.entry.path === dirOf(now.path));
+        if (parent >= 0) go(parent);
+      }
+    } else if (e.key === "Enter" || e.key === " ") toggle(now);
+    else if (e.key === "F2") rename(now);
+    else if (e.key === "Delete" || (e.key === "Backspace" && (e.metaKey || e.ctrlKey))) remove(now);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  /// Expands the folders containing the file so it shows in the tree.
+  function reveal(path: string) {
+    let dir = dirOf(path);
+    const chain: string[] = [];
+    while (dir) {
+      chain.unshift(dir);
+      dir = dirOf(dir);
+    }
+    for (const d of chain) {
+      setExpanded(d, true);
+      if (!dirs[d]) void loadDir(d);
+    }
+    setPicked(path);
+  }
+
+  // ── Tabs ─────────────────────────────────────────
+  const [tabs, setTabs] = createStore<Tab[]>([]);
+  const [at, setAt] = createSignal(-1);
+  const tab = () => tabs[at()];
+  const patch = (path: string, change: Partial<Tab>) => setTabs((x) => x.path === path, change);
+  /// Editor state per tab (text, cursor, undo history). Kept when switching tabs.
+  const states = new Map<string, EditorState>();
+  const timers = new Map<string, number>();
+  let editorBox!: HTMLDivElement;
+  let previewBox: HTMLDivElement | undefined;
+  let viewBox: HTMLDivElement | undefined;
+  let editor: EditorView | undefined;
+  // View-only editor — used for wrapped or pretty viewing. No editing.
+  let viewerBox!: HTMLDivElement;
+  let viewer: EditorView | undefined;
+  // File currently shown in the view-only editor. Kept to preserve scroll when the same file is shown again.
+  let viewerPath = "";
+  // Tab row. When overflowing, the scrollbar is hidden like VS Code and it scrolls sideways via wheel or a thin overlay bar.
+  let tabsBox: HTMLDivElement | undefined;
+  const [tabScroll, setTabScroll] = createSignal({ left: 0, width: 0, total: 0 });
+  const tabsObserver = new ResizeObserver(() => measureTabs());
+  function measureTabs() {
+    if (!tabsBox) return;
+    setTabScroll({ left: tabsBox.scrollLeft, width: tabsBox.clientWidth, total: tabsBox.scrollWidth });
+  }
+  // Vertical wheel scrolls sideways too. There's nothing to move vertically in the tab row.
+  function wheelTabs(e: WheelEvent) {
+    if (!tabsBox || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    tabsBox.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }
+  // Dragging the overlay bar or clicking an empty spot scrolls by that much.
+  function dragTabsBar(e: PointerEvent) {
+    const box = tabsBox;
+    const bar = e.currentTarget as HTMLElement;
+    if (!box) return;
+    const rect = bar.getBoundingClientRect();
+    const ratio = box.scrollWidth / rect.width;
+    const thumb = (box.clientWidth / box.scrollWidth) * rect.width;
+    // Clicking an empty spot centers the bar there, then drags.
+    if (!(e.target as HTMLElement).classList.contains("edit-tabs-thumb")) box.scrollLeft = (e.clientX - rect.left - thumb / 2) * ratio;
+    const startX = e.clientX;
+    const startLeft = box.scrollLeft;
+    bar.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      box.scrollLeft = startLeft + (ev.clientX - startX) * ratio;
+    };
+    const up = () => {
+      bar.removeEventListener("pointermove", move);
+      bar.removeEventListener("pointerup", up);
+    };
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("pointerup", up);
+    e.preventDefault();
+  }
+  // Sync source and preview scrolling in Markdown side-by-side view.
+  const sync = createScrollSync(
+    () => (tab()?.mode === "split" ? editor : undefined),
+    () => previewBox,
+  );
+  const [viewText, setViewText] = createSignal<{ path: string; data: TextView }>();
+  const [viewRev, setViewRev] = createSignal(0);
+  /// Whether the current tab must be read whole for display. Not applicable to Markdown, which has a rendered view.
+  const wantsWhole = () => {
+    const x = tab();
+    if (!x || x.md || x.mode !== "view") return undefined;
+    const pretty = settings.viewPretty && !!prettyKind(x.path);
+    // Text files in view state are shown with the same editor as when editing (view-only) — find box, folding, and colors match editing.
+    // For images, binaries, and files over 5 MB the core returns a reason, and the file viewer shows instead.
+    return { path: x.path, pretty };
+  };
+  /// The whole text is ready and can be shown. Otherwise (too large, still reading) the normal file viewer shows.
+  const whole = () => {
+    const want = wantsWhole();
+    const have = viewText();
+    return want && have && have.path === want.path && !have.data.reason ? have.data : undefined;
+  };
+  let shownPath = "";
+  let previewTimer = 0;
+  const [preview, setPreview] = createSignal<MdRendered>();
+
+  /// Recomputes uncommitted lines. If the editor has text, compare with it (including unsaved); otherwise with the file on disk.
+  const markTimers = new Map<string, number>();
+  function scheduleMarks(path: string) {
+    window.clearTimeout(markTimers.get(path));
+    markTimers.set(
+      path,
+      window.setTimeout(() => void refreshMarks(path), 400),
+    );
+  }
+  async function refreshMarks(path: string) {
+    const x = tabs.find((y) => y.path === path);
+    if (!x) return;
+    const live = path === shownPath && editor ? editor.state.doc.toString() : textOf(path);
+    try {
+      const got = await api.lineMarks(props.session, { path, text: live ?? null, encoding: x.file?.encoding ?? "" });
+      // A new file is all added lines. Instead of marking each line, show a single strip in the scroll area.
+      const lines = live != null ? live.split("\n").length - (live.endsWith("\n") ? 1 : 0) : (x.markLines ?? 0);
+      const list = got.state === "new" ? [{ line: 1, kind: "add" }, ...(lines > 1 ? [{ line: lines, kind: "add" }] : [])] : got.marks;
+      patch(path, { marks: got.state === "tracked" || got.state === "new" ? list : [], markLines: lines || x.markLines });
+      const state = path === shownPath && editor ? editor.state : states.get(path);
+      if (state) {
+        const apply = state.update({ effects: setMarks.of(got.state === "tracked" ? got.marks : []) });
+        if (path === shownPath && editor) editor.dispatch(apply);
+        else states.set(path, apply.state);
+      }
+    } catch {
+      // Marks are a bonus. Editing still works if they can't be computed.
+    }
+  }
+
+  /// Opens a file. Without `pin`, opens as a preview tab — an unpinned tab, if any, is replaced in place.
+  /// This keeps tabs from piling up when skimming by single-clicking in the explorer.
+  /// Double-click, editing, or double-clicking the tab pins it.
+  function openTab(path: string, line?: number, pin = false) {
+    const index = tabs.findIndex((x) => x.path === path);
+    if (index >= 0) {
+      if (pin && !tabs[index].pinned) patch(path, { pinned: true });
+      setAt(index);
+      // If arriving to find a line, that line must be visible. The rendered view has no lines, so switch to edit.
+      if (line) void beginEdit(path, true).then(() => goLine(path, line));
+    } else {
+      const fresh: Tab = { path, pinned: pin, md: isMarkdown(path), mode: "view", loading: true, saved: "", dirty: false, saving: false, external: false, line };
+      // If there's an unpinned tab, open in its place. A tab with unsaved text is already pinned.
+      const preview = tabs.findIndex((x) => !x.pinned && !x.dirty);
+      if (preview >= 0) {
+        const old = tabs[preview].path;
+        window.clearTimeout(timers.get(old));
+        states.delete(old);
+        if (shownPath === old) shownPath = "";
+        batch(() => {
+          setTabs(preview, fresh);
+          setAt(preview);
+        });
+      } else {
+        setTabs(tabs.length, fresh);
+        setAt(tabs.length - 1);
+      }
+      void loadTab(path);
+    }
+    reveal(path);
+  }
+
+  async function loadTab(path: string) {
+    const now = tabs.find((x) => x.path === path);
+    if (!now) return;
+    try {
+      if (now.md) {
+        const [rendered, backlinks] = await Promise.all([api.mdRender(props.session, path), api.backlinks(props.session, path).catch(() => undefined)]);
+        patch(path, { rendered, backlinks });
+      }
+      // If arriving to find a line, show that line right away — in the editor if the text is editable, otherwise in the view.
+      if (now.line) await beginEdit(path, true);
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      patch(path, { loading: false });
+    }
+    void refreshMarks(path);
+  }
+
+  /// Enters edit. Reads the text the first time. For files that can't be edited, shows the reason and stays in view.
+  async function beginEdit(path: string, quiet = false, mode: ViewMode = "edit") {
+    const now = tabs.find((x) => x.path === path);
+    if (!now) return;
+    try {
+      let file = now.file;
+      if (!file) {
+        file = await api.textRead(props.session, path);
+        patch(path, { file, saved: file.text });
+      }
+      if (file.reason) {
+        if (!quiet) props.onError(new Error(t(REASONS[file.reason] ?? "edit.reason.binary")));
+        return;
+      }
+      // Load the syntax before creating the editor. The editor starts with the syntax it was created with.
+      await loadLanguage(path);
+      patch(path, { mode });
+    } catch (e) {
+      props.onError(e);
+    }
+  }
+
+  const textOf = (path: string) => states.get(path)?.doc.toString();
+
+  function stateFor(x: Tab): EditorState {
+    const existing = states.get(x.path);
+    if (existing) return existing;
+    const path = x.path;
+    const made = EditorState.create({
+      doc: x.file?.text ?? "",
+      extensions: [
+        lineNumbers(),
+        history(),
+        drawSelection(),
+        highlightActiveLine(),
+        search({ top: true }),
+        EditorView.lineWrapping,
+        HIGHLIGHT,
+        foldGutter(),
+        searchPhrases(),
+        marksField,
+        // Markdown also colors inside code blocks in their language (syntaxes load when a block appears).
+        ...(x.md ? [markdown({ codeLanguages: languages })] : languageOf(path)),
+        keymap.of([
+          {
+            key: "Mod-s",
+            run: () => {
+              void save(path);
+              return true;
+            },
+          },
+          // Replace — ⌥⌘F on Mac, Ctrl+H elsewhere (the common combination). Opens the find box and focuses the replace box.
+          { key: "Ctrl-h", mac: "Mod-Alt-f", run: openReplace },
+          indentWithTab,
+          ...defaultKeymap,
+          ...historyKeymap,
+          ...searchKeymap,
+          ...foldKeymap,
+        ]),
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged) return;
+          const now = tabs.find((y) => y.path === path);
+          if (!now) return;
+          scheduleMarks(path);
+          // Don't compare the whole text. Different lengths mean changed; compare only when equal.
+          const doc = update.state.doc;
+          const dirty = doc.length !== now.saved.length || doc.toString() !== now.saved;
+          if (dirty !== now.dirty) patch(path, dirty && !now.pinned ? { dirty, pinned: true } : { dirty });
+          if (settings.autoSave) schedule(path);
+          if (now.mode === "split") {
+            window.clearTimeout(previewTimer);
+            previewTimer = window.setTimeout(() => void refreshPreview(path), PREVIEW_MS);
+          }
+        }),
+      ],
+    });
+    states.set(path, made);
+    return made;
+  }
+
+  function schedule(path: string) {
+    window.clearTimeout(timers.get(path));
+    timers.set(
+      path,
+      window.setTimeout(() => void save(path), AUTOSAVE_MS),
+    );
+  }
+
+  async function refreshPreview(path: string) {
+    const text = path === shownPath && editor ? editor.state.doc.toString() : textOf(path);
+    if (text == null) return;
+    try {
+      const rendered = await api.mdPreview(props.session, text);
+      if (tab()?.path === path) setPreview(rendered);
+    } catch (e) {
+      console.error("md_preview", e);
+    }
+  }
+
+  /// Attaches the current tab's state to the editor. The departing tab's state is saved.
+  function mount(x: Tab | undefined) {
+    if (!editor) return;
+    if (shownPath && tabs.some((y) => y.path === shownPath)) states.set(shownPath, editor.state);
+    if (!x || x.mode === "view" || !x.file || x.file.reason) {
+      shownPath = "";
+      return;
+    }
+    if (shownPath !== x.path) {
+      editor.setState(stateFor(x));
+      shownPath = x.path;
+      if (x.marks) editor.dispatch({ effects: setMarks.of(x.marks.filter(() => x.file && !x.file.reason)) });
+      void refreshMarks(x.path);
+    }
+    // When shown after being hidden, the size must be remeasured.
+    requestAnimationFrame(() => {
+      editor?.requestMeasure();
+      if (x.line) {
+        goLine(x.path, x.line);
+        patch(x.path, { line: undefined });
+      }
+    });
+  }
+
+  function goLine(path: string, line: number) {
+    if (!editor || shownPath !== path) return patch(path, { line });
+    const doc = editor.state.doc;
+    const target = doc.line(Math.max(1, Math.min(doc.lines, line)));
+    editor.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: "center" }) });
+    editor.focus();
+  }
+
+  async function save(path: string, force = false) {
+    window.clearTimeout(timers.get(path));
+    const now = tabs.find((x) => x.path === path);
+    if (!now?.file || now.saving) return;
+    if (path === shownPath && editor) states.set(path, editor.state);
+    const text = textOf(path);
+    if (text == null || (text === now.saved && !force)) return;
+    patch(path, { saving: true });
+    try {
+      const { file } = now;
+      const done = await api.textWrite(props.session, { path, text, encoding: file.encoding, eol: file.eol, bom: file.bom, token: file.token, force });
+      const latest = textOf(path) ?? text;
+      batch(() => {
+        patch(path, { saved: text, dirty: latest !== text, external: false });
+        setTabs((x) => x.path === path, "file", "token", done.token);
+      });
+      if (now.md) patch(path, { rendered: await api.mdRender(props.session, path) });
+      void refreshMarks(path);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "changed-on-disk") {
+        patch(path, { external: true });
+        props.confirm({
+          title: t("edit.changedTitle"),
+          body: t("edit.changedBody", { path }),
+          note: t("edit.changedNote"),
+          ok: t("edit.overwrite"),
+          run: () => void save(path, true),
+          alt: { label: t("edit.reload"), run: () => void reload(path) },
+        });
+      } else props.onError(e);
+    } finally {
+      patch(path, { saving: false });
+    }
+  }
+
+  /// Rereads from disk and replaces the editor content with it. Text being edited is discarded (undo can bring it back).
+  async function reload(path: string) {
+    try {
+      const file = await api.textRead(props.session, path);
+      patch(path, { file, saved: file.text, dirty: false, external: false });
+      const state = path === shownPath && editor ? editor.state : states.get(path);
+      if (state && !file.reason) {
+        const change = state.update({ changes: { from: 0, to: state.doc.length, insert: file.text } });
+        if (path === shownPath && editor) editor.dispatch(change);
+        else states.set(path, change.state);
+      }
+      const now = tabs.find((x) => x.path === path);
+      if (now?.md) patch(path, { rendered: await api.mdRender(props.session, path) });
+    } catch (e) {
+      props.onError(e);
+    }
+  }
+
+  function closeTab(index: number, confirmed = false) {
+    const x = tabs[index];
+    if (!x) return;
+    if (x.dirty && !confirmed) {
+      // If saving failed (changed externally, unwritable characters), don't close. Closing would lose the edits.
+      if (settings.autoSave) {
+        return void save(x.path).then(() => {
+          const now = tabs.findIndex((y) => y.path === x.path);
+          if (now >= 0 && !tabs[now].dirty) closeTab(now, true);
+        });
+      }
+      return props.confirm({
+        title: t("edit.unsavedTitle"),
+        body: t("edit.unsavedBody", { path: x.path }),
+        ok: t("edit.discard"),
+        run: () => closeTab(tabs.findIndex((y) => y.path === x.path), true),
+        alt: { label: t("edit.saveAndClose"), run: () => void save(x.path).then(() => closeTab(tabs.findIndex((y) => y.path === x.path), true)) },
+      });
+    }
+    window.clearTimeout(timers.get(x.path));
+    states.delete(x.path);
+    if (shownPath === x.path) shownPath = "";
+    batch(() => {
+      setTabs((list) => list.filter((_, i) => i !== index));
+      setAt((i) => Math.min(tabs.length - 1, i > index ? i - 1 : i));
+    });
+  }
+
+  /// Path in the working folder and full path on the PC. On Windows, separators are converted to its own.
+  const absolute = (path: string) => {
+    const root = props.root.replace(/[\\/]+$/, "");
+    return root.includes("\\") ? `${root}\\${path.replace(/\//g, "\\")}` : `${root}/${path}`;
+  };
+  const copyItems = (path: string): MenuItem[] => [
+    { label: t("edit.copyRelative"), run: () => copyText(path) },
+    { label: t("edit.copyAbsolute"), run: () => copyText(absolute(path)) },
+  ];
+
+  /// Closes several tabs. Unsaved text is saved if autosave is on; if off, asks once for all.
+  /// `how` — `ask` on the first call, `saved` after saving finished (anything still left isn't closed), `discard` after choosing to discard.
+  async function closeMany(paths: string[], how: "ask" | "saved" | "discard" = "ask", focus?: string) {
+    const dirty = paths.filter((p) => tabs.find((x) => x.path === p)?.dirty);
+    if (dirty.length > 0 && how === "ask") {
+      if (!settings.autoSave) {
+        return props.confirm({
+          title: t("edit.unsavedTitle"),
+          body: t("edit.unsavedMany", { count: dirty.length }),
+          items: dirty,
+          ok: t("edit.discard"),
+          run: () => void closeMany(paths, "discard", focus),
+          alt: {
+            label: t("edit.saveAndClose"),
+            run: () => void (async () => {
+              for (const p of dirty) await save(p);
+              await closeMany(paths, "saved", focus);
+            })(),
+          },
+        });
+      }
+      for (const p of dirty) await save(p);
+      how = "saved";
+    }
+    const keep = focus ?? tab()?.path;
+    for (const p of paths) {
+      const index = tabs.findIndex((x) => x.path === p);
+      if (index < 0) continue;
+      // Tabs whose save failed are kept (changed externally, etc.). That tab's prompt is showing.
+      if (tabs[index].dirty && how !== "discard") continue;
+      closeTab(index, true);
+    }
+    const kept = tabs.findIndex((x) => x.path === keep);
+    if (kept >= 0) setAt(kept);
+  }
+
+  /// Tab context menu. Names and order follow VS Code's.
+  function tabMenu(event: MouseEvent, index: number) {
+    event.preventDefault();
+    const x = tabs[index];
+    if (!x) return;
+    const paths = tabs.map((y) => y.path);
+    const others = paths.filter((p) => p !== x.path);
+    const right = paths.slice(index + 1);
+    const saved = tabs.filter((y) => !y.dirty).map((y) => y.path);
+    props.menu(event, [
+      ...(x.pinned ? [] : [{ label: t("edit.keepOpen"), run: () => patch(x.path, { pinned: true }) }]),
+      { label: t("edit.closeTab"), run: () => closeTab(tabs.findIndex((y) => y.path === x.path)) },
+      { label: t("edit.closeOthers"), disabled: others.length === 0, run: () => void closeMany(others, "ask", x.path) },
+      { label: t("edit.closeRight"), disabled: right.length === 0, run: () => void closeMany(right) },
+      { label: t("edit.closeSaved"), disabled: saved.length === 0, run: () => void closeMany(saved) },
+      { label: t("edit.closeAll"), run: () => void closeMany(paths) },
+      null,
+      { label: t("fh.title"), run: () => setHistoryOf(x.path) },
+      ...copyItems(x.path),
+      { label: t("edit.revealInTree"), run: () => (setSide("tree"), reveal(x.path)) },
+    ]);
+  }
+
+  function setMode(mode: ViewMode) {
+    const x = tab();
+    if (!x) return;
+    if (mode === "view") return patch(x.path, { mode });
+    // A file about to be edited is pinned — clicking another file must not replace the tab being edited.
+    if (!x.pinned) patch(x.path, { pinned: true });
+    void beginEdit(x.path, false, mode).then(() => {
+      if (mode === "split") void refreshPreview(x.path);
+    });
+  }
+
+  // ── Rendered view: filling images and links ─────────────────────────────────────────
+  const [names, setNames] = createSignal<string[]>([]);
+  let namesFor = -1;
+  async function loadNames(force = false) {
+    if (!force && namesFor === props.session && names().length) return names();
+    try {
+      const listed = await api.fileNames(props.session);
+      namesFor = props.session;
+      setNames(listed.names);
+    } catch (e) {
+      props.onError(e);
+    }
+    return names();
+  }
+
+  // ── Find in rendered Markdown ─────────────────────────────────────────
+  // The rendered view is HTML, not the editor, so the editor's find box can't be used. A separate box with the same look and keys is provided.
+  // Matches are marked by wrapping text pieces in <mark> — the document HTML is sanitized by the core, so only text pieces are handled.
+  const [mdFindOpen, setMdFindOpen] = createSignal(false);
+  const [mdQuery, setMdQuery] = createSignal("");
+  const [mdCase, setMdCase] = createSignal(false);
+  const [mdCount, setMdCount] = createSignal(0);
+  const [mdAt, setMdAt] = createSignal(0);
+  let mdFindBox: HTMLInputElement | undefined;
+
+  function clearMdMarks() {
+    if (!viewBox) return;
+    for (const mark of [...viewBox.querySelectorAll("mark.md-hit")]) {
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      parent.replaceChild(document.createTextNode(mark.textContent ?? ""), mark);
+      parent.normalize();
+    }
+  }
+
+  function runMdFind(reset = true) {
+    clearMdMarks();
+    const query = mdQuery();
+    if (!viewBox || !query) return void (setMdCount(0), setMdAt(0));
+    const needle = mdCase() ? query : query.toLowerCase();
+    const walker = document.createTreeWalker(viewBox, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+    let count = 0;
+    for (const node of nodes) {
+      const text = node.data;
+      const hay = mdCase() ? text : text.toLowerCase();
+      let from = 0;
+      let at = hay.indexOf(needle, from);
+      if (at < 0) continue;
+      const pieces = document.createDocumentFragment();
+      while (at >= 0) {
+        pieces.append(text.slice(from, at));
+        const mark = document.createElement("mark");
+        mark.className = "md-hit";
+        mark.textContent = text.slice(at, at + needle.length);
+        pieces.append(mark);
+        count++;
+        from = at + needle.length;
+        at = hay.indexOf(needle, from);
+      }
+      pieces.append(text.slice(from));
+      node.replaceWith(pieces);
+    }
+    setMdCount(count);
+    const next = reset ? 0 : Math.min(mdAt(), Math.max(0, count - 1));
+    setMdAt(next);
+    showMdHit(next);
+  }
+
+  function showMdHit(index: number) {
+    if (!viewBox) return;
+    const marks = [...viewBox.querySelectorAll<HTMLElement>("mark.md-hit")];
+    marks.forEach((m, i) => m.classList.toggle("current", i === index));
+    marks[index]?.scrollIntoView({ block: "center" });
+  }
+
+  function moveMd(delta: number) {
+    const count = mdCount();
+    if (count === 0) return;
+    const next = (mdAt() + delta + count) % count;
+    setMdAt(next);
+    showMdHit(next);
+  }
+
+  function openMdFind() {
+    setMdFindOpen(true);
+    queueMicrotask(() => {
+      mdFindBox?.focus();
+      mdFindBox?.select();
+      if (mdQuery()) runMdFind(false);
+    });
+  }
+
+  function closeMdFind() {
+    clearMdMarks();
+    setMdFindOpen(false);
+  }
+
+  /// Opens the find box that fits the current screen.
+  function findInFile() {
+    const x = tab();
+    if (!x) return;
+    if (x.mode !== "view" && editor && shownPath === x.path) return void openSearchPanel(editor);
+    if (x.mode === "view" && x.md) return openMdFind();
+    if (x.mode === "view" && whole() && viewer) return void openSearchPanel(viewer);
+    // Text over 5 MB shows in the file viewer — go to that viewer's find box. Images and binaries have no box.
+    const box = editorBox?.parentElement?.querySelector<HTMLInputElement>(".viewer input[type=search], .viewer .find input, .viewer input");
+    box?.focus();
+  }
+
+  /// Inserts the rendered HTML and fills in images from the repository. The core has already turned internet images into text.
+  function fill(box: HTMLDivElement | undefined, html: string | undefined, from: string) {
+    if (!box) return;
+    box.innerHTML = html ?? "";
+    if (box === previewBox) sync.invalidate();
+    // Inserting new text removes match marks. If the find box is open, search again.
+    if (box === viewBox && mdFindOpen()) queueMicrotask(() => runMdFind(false));
+    const session = props.session;
+    for (const img of box.querySelectorAll<HTMLImageElement>("img.md-image")) {
+      const path = resolvePath(from, decodeURI(img.dataset.path ?? "").split("#")[0]);
+      if (!path) continue;
+      void api
+        .fileOpen(session, { commit: null, path, encoding: null })
+        .then((info) => {
+          // When an image loads, blocks below shift. Remeasure the scroll-sync positions.
+          if (box === previewBox) img.addEventListener("load", sync.invalidate, { once: true });
+          if (info.image) img.src = info.image;
+          else img.replaceWith(document.createTextNode(`[${img.alt || path}]`));
+        })
+        .catch(() => img.replaceWith(document.createTextNode(`[${img.alt || path}]`)));
+    }
+  }
+
+  async function follow(from: string, target: string) {
+    const [raw, fragment] = target.split("#");
+    if (!raw) return jump(fragment ?? "");
+    const all = await loadNames();
+    const decoded = decodeURI(raw);
+    const direct = resolvePath(from, decoded);
+    // As written, then with `.md` appended, and failing that, a document with the same name anywhere (wiki link).
+    const candidates = [direct, direct && `${direct}.md`].filter((p): p is string => !!p);
+    let found = candidates.find((p) => all.includes(p));
+    if (!found) {
+      const wanted = baseOf(decoded).toLowerCase();
+      found = all.find((p) => {
+        const base = baseOf(p).toLowerCase();
+        return base === wanted || base === `${wanted}.md` || base === `${wanted}.markdown`;
+      });
+    }
+    if (!found) return props.onError(new Error(t("edit.linkMissing", { target: decoded })));
+    openTab(found);
+    if (fragment) setTimeout(() => jump(fragment), 300);
+  }
+
+  /// Goes to a spot in the document. Either a heading number (`h-3`) or a name made from the heading text.
+  function jump(fragment: string) {
+    const x = tab();
+    const box = x?.mode === "split" ? previewBox : viewBox;
+    if (!x || !box || !fragment) return;
+    const headings = (x.mode === "split" ? preview() : x.rendered)?.headings ?? [];
+    const wanted = slug(decodeURIComponent(fragment));
+    const id = headings.find((h) => h.id === fragment)?.id ?? headings.find((h) => slug(h.text) === wanted)?.id;
+    if (id) box.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView({ block: "start" });
+  }
+
+  function onDocClick(e: MouseEvent) {
+    const link = (e.target as HTMLElement).closest<HTMLElement>("a.md-link");
+    const x = tab();
+    if (!link || !x) return;
+    e.preventDefault();
+    const outside = link.dataset.href;
+    if (outside) {
+      // Don't open right away as the document says. Show where it goes and ask.
+      return props.confirm({
+        title: t("edit.openOutsideTitle"),
+        body: outside,
+        safe: true,
+        ok: t("edit.openOutside"),
+        run: () => void api.openExternal(props.session, outside).catch(props.onError),
+      });
+    }
+    if (link.dataset.path) void follow(x.path, link.dataset.path);
+  }
+
+  // ── Quick open and find in folder ─────────────────────────────────────────
+  const [quick, setQuick] = createSignal(false);
+  const [quickText, setQuickText] = createSignal("");
+  const [quickAt, setQuickAt] = createSignal(0);
+  const quickHits = createMemo(() => {
+    const q = quickText().trim();
+    if (!quick()) return [];
+    if (!q) return names().slice(0, 50);
+    const scored: { path: string; score: number }[] = [];
+    for (const path of names()) {
+      // Rank higher for name matches, lower for path-only matches.
+      const score = fuzzy(baseOf(path), q) * 2 || fuzzy(path, q);
+      if (score > 0) scored.push({ path, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.path.length - b.path.length);
+    return scored.slice(0, 50).map((s) => s.path);
+  });
+
+  const [side, setSide] = createSignal<"tree" | "find">("tree");
+  const [findText, setFindText] = createSignal("");
+  const [findCase, setFindCase] = createSignal(false);
+  const [found, setFound] = createSignal<GrepResult>();
+  const [finding, setFinding] = createSignal(false);
+  let findBox: HTMLInputElement | undefined;
+  let replaceBox: HTMLInputElement | undefined;
+  const [showReplace, setShowReplace] = createSignal(false);
+  const [replaceText, setReplaceText] = createSignal("");
+  const [replacing, setReplacing] = createSignal(false);
+  let findTimer = 0;
+  let findSeq = 0;
+  /// Replace in files. First counts the places and asks for confirmation, then replaces.
+  /// Text being edited is saved first — files on disk are changed, so unsaved text would diverge from them.
+  async function replaceIn(paths: string[]) {
+    const query = findText();
+    if (!query || paths.length === 0 || replacing()) return;
+    const replacement = replaceText();
+    try {
+      for (const x of [...tabs]) if (x.dirty) await save(x.path);
+      const counted = await api.replaceInFiles(props.session, { query, replacement, caseSensitive: findCase(), paths, dryRun: true });
+      if (counted.total === 0) return props.onNotice(t("edit.replaceNone"));
+      props.confirm({
+        title: t("edit.replaceTitle"),
+        body: t("edit.replaceBody", { count: counted.total, files: counted.files.length, query, replacement }),
+        items: counted.files.map((f) => `${f.path} (${f.count})`),
+        note: t("edit.replaceNote"),
+        ok: t("edit.replaceAll"),
+        run: () => void runReplace(paths, query, replacement),
+      });
+    } catch (e) {
+      props.onError(e);
+    }
+  }
+
+  async function runReplace(paths: string[], query: string, replacement: string) {
+    setReplacing(true);
+    try {
+      const done: ReplaceResult = await api.replaceInFiles(props.session, { query, replacement, caseSensitive: findCase(), paths, dryRun: false });
+      const skipped = done.skipped.length ? t("edit.replaceSkipped", { count: done.skipped.length }) : "";
+      props.onNotice(`${t("edit.replaceDone", { count: done.total, files: done.files.length })} ${skipped}`.trim());
+      // Open tabs are resynced with the new content on disk. The result list is searched again too.
+      await resync();
+      runFind();
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setReplacing(false);
+    }
+  }
+
+  function runFind() {
+    window.clearTimeout(findTimer);
+    const query = findText();
+    if (!query) return setFound(undefined);
+    findTimer = window.setTimeout(async () => {
+      // Keep an earlier result from overwriting when a later query returns first.
+      const seq = ++findSeq;
+      setFinding(true);
+      try {
+        const result = await api.findInFiles(props.session, query, findCase());
+        if (seq === findSeq) setFound(result);
+      } catch (e) {
+        if (seq === findSeq) props.onError(e);
+      } finally {
+        if (seq === findSeq) setFinding(false);
+      }
+    }, 250);
+  }
+  const foundGroups = createMemo(() => {
+    const groups = new Map<string, { line: number; text: string }[]>();
+    for (const hit of found()?.hits ?? []) {
+      const list = groups.get(hit.path) ?? [];
+      list.push(hit);
+      groups.set(hit.path, list);
+    }
+    return [...groups];
+  });
+
+  // ── File operations ─────────────────────────────────────────
+  /// The file whose change history window is open.
+  const [historyOf, setHistoryOf] = createSignal<string>();
+  const [naming, setNaming] = createSignal<{ title: string; value: string; run: (name: string) => Promise<void> }>();
+
+  async function afterFileChange(dir: string) {
+    await loadDir(dir);
+    void loadNames(true);
+  }
+
+  function create(inDir: string, folder: boolean) {
+    setNaming({
+      title: t(folder ? "edit.newFolder" : "edit.newFile"),
+      value: inDir ? `${inDir}/` : "",
+      run: async (name) => {
+        await api.fileCreate(props.session, name, folder);
+        setExpanded(dirOf(name), true);
+        await afterFileChange(dirOf(name));
+        if (dirOf(name) !== inDir) await loadDir(inDir);
+        if (!folder) openTab(name, undefined, true);
+      },
+    });
+  }
+
+  function rename(entry: DirEntryDto) {
+    setNaming({
+      title: t("edit.rename"),
+      value: entry.path,
+      run: async (name) => {
+        if (name === entry.path) return;
+        // Save any text being edited first. Otherwise it would be saved under the old name, leaving two files.
+        for (const x of tabs) if (x.dirty && (x.path === entry.path || x.path.startsWith(`${entry.path}/`))) await save(x.path);
+        await api.fileRename(props.session, entry.path, name);
+        // An open tab follows to the new name.
+        for (const x of [...tabs]) {
+          if (x.path !== entry.path && !x.path.startsWith(`${entry.path}/`)) continue;
+          const moved = name + x.path.slice(entry.path.length);
+          const state = states.get(x.path);
+          states.delete(x.path);
+          const index = tabs.findIndex((y) => y.path === x.path);
+          closeTab(index, true);
+          if (state) states.delete(moved);
+          openTab(moved, undefined, true);
+        }
+        await afterFileChange(dirOf(entry.path));
+        if (dirOf(name) !== dirOf(entry.path)) {
+          setExpanded(dirOf(name), true);
+          await loadDir(dirOf(name));
+        }
+      },
+    });
+  }
+
+  function remove(entry: DirEntryDto) {
+    props.confirm({
+      title: t("edit.deleteTitle"),
+      body: t(entry.dir ? "edit.deleteFolderBody" : "edit.deleteBody", { path: entry.path }),
+      note: t("edit.deleteNote"),
+      ok: t("edit.delete"),
+      run: () =>
+        void (async () => {
+          try {
+            await api.fileDelete(props.session, entry.path);
+            for (const x of [...tabs]) {
+              if (x.path === entry.path || x.path.startsWith(`${entry.path}/`)) closeTab(tabs.findIndex((y) => y.path === x.path), true);
+            }
+            await afterFileChange(dirOf(entry.path));
+          } catch (e) {
+            props.onError(e);
+          }
+        })(),
+    });
+  }
+
+  function treeMenu(event: MouseEvent, entry?: DirEntryDto) {
+    event.preventDefault();
+    const inDir = entry ? (entry.dir ? entry.path : dirOf(entry.path)) : "";
+    const items: (MenuItem | null)[] = [];
+    if (entry && !entry.dir) {
+      items.push({ label: t("edit.open"), run: () => openTab(entry.path, undefined, true) });
+      items.push({ label: t("edit.showChanges"), disabled: !marks().files.has(entry.path), run: () => props.onShowChanges(entry.path) });
+      items.push({ label: t("fh.title"), run: () => setHistoryOf(entry.path) });
+      items.push(null);
+    }
+    items.push({ label: t("edit.newFile"), run: () => create(inDir, false) });
+    items.push({ label: t("edit.newFolder"), run: () => create(inDir, true) });
+    if (entry) {
+      items.push(null);
+      items.push({ label: t("edit.rename"), run: () => rename(entry) });
+      items.push({ label: t("edit.delete"), danger: true, run: () => remove(entry) });
+      items.push(null);
+      items.push(...copyItems(entry.path));
+    }
+    if (entry) setPicked(entry.path);
+    props.menu(event, items);
+  }
+
+  // ── Following changes ─────────────────────────────────────────
+  /// The working folder changed. Rereads expanded folders and checks whether open files changed externally.
+  async function resync() {
+    const session = props.session;
+    await Promise.all(["", ...Object.keys(dirs).filter((d) => d && expanded[d])].map((d) => loadDir(d)));
+    for (const x of [...tabs]) {
+      if (session !== props.session) return;
+      try {
+        if (x.file) {
+          const file = await api.textRead(session, x.path);
+          if (file.token === x.file.token) continue;
+          // With no text being edited, quietly follow. Otherwise just flag it and ask when saving.
+          if (x.dirty) patch(x.path, { external: true });
+          else await reload(x.path);
+        } else if (x.md) {
+          const rendered = await api.mdRender(session, x.path);
+          if (rendered.token !== x.rendered?.token) patch(x.path, { rendered });
+        } else if (x.path === tab()?.path) setViewRev((n) => n + 1);
+        if (x.path === tab()?.path) void refreshMarks(x.path);
+      } catch (e) {
+        // The file was deleted. Close the tab if there's no text being edited.
+        if (e instanceof ApiError && e.code === "not-found" && !x.dirty) closeTab(tabs.findIndex((y) => y.path === x.path), true);
+      }
+    }
+  }
+
+  // A repository change starts from scratch. Saving before leaving is triggered by the parent via `flush`.
+  createEffect(
+    on(
+      () => props.session,
+      () => {
+        for (const timer of timers.values()) window.clearTimeout(timer);
+        timers.clear();
+        states.clear();
+        shownPath = "";
+        batch(() => {
+          setTabs([]);
+          setAt(-1);
+          setDirs({});
+          for (const key of Object.keys(expanded)) setExpanded(key, undefined!);
+          setFound(undefined);
+          setFindText("");
+          setNames([]);
+          setPicked("");
+        });
+        namesFor = -1;
+        void restore(props.root);
+      },
+    ),
+  );
+
+  /// Remembers the edit-mode screen (open tabs, selected tab, expanded folders) per repository.
+  /// It survives visiting other repositories and restarting the app. Stored in settings keyed by repository path.
+  let stateRoot = "";
+  let restoring = false;
+  async function restore(root: string) {
+    restoring = true;
+    stateRoot = "";
+    const saved = settings.editState[root];
+    try {
+      await loadDir("");
+      if (saved) {
+        // Expand from the outermost folder. Folders deleted in the meantime are collapsed by loadDir.
+        for (const dir of [...saved.expanded].sort((a, b) => a.split("/").length - b.split("/").length)) {
+          setExpanded(dir, true);
+          await loadDir(dir);
+        }
+        if (saved.tabs.length) {
+          setTabs(saved.tabs.map((x) => ({ path: x.path, pinned: x.pinned, md: isMarkdown(x.path), mode: "view" as ViewMode, loading: true, saved: "", dirty: false, saving: false, external: false })));
+          const active = saved.tabs.findIndex((x) => x.path === saved.active);
+          setAt(active >= 0 ? active : 0);
+          setPicked(saved.active);
+          // Read only the selected tab first. The rest are read when opened.
+          const first = tabs[active >= 0 ? active : 0];
+          if (first) void loadTab(first.path);
+        }
+      }
+    } finally {
+      stateRoot = root;
+      restoring = false;
+    }
+  }
+  // Selecting a tab reads it if not yet read (restored tabs read only the initially selected one).
+  createEffect(() => {
+    const x = tab();
+    if (x?.loading && !x.rendered && !x.file && !restoring) void loadTab(x.path);
+  });
+  createEffect(() => {
+    const snapshot = {
+      tabs: tabs.map((x) => ({ path: x.path, pinned: x.pinned })),
+      active: tab()?.path ?? "",
+      expanded: Object.keys(expanded).filter((k) => expanded[k]),
+    };
+    if (restoring || !stateRoot) return;
+    setSettings("editState", stateRoot, snapshot);
+  });
+  // Deferred while hidden, then synced all at once when shown.
+  let stale = false;
+  createEffect(
+    on(
+      () => [props.rev, props.active] as const,
+      ([, active], before) => {
+        if (before && before[0] !== props.rev) stale = true;
+        if (active && stale) {
+          stale = false;
+          void resync();
+        }
+      },
+      { defer: true },
+    ),
+  );
+  createEffect(() => mount(tab()));
+  createEffect(on(() => tab()?.path, () => mdFindOpen() && closeMdFind(), { defer: true }));
+  createEffect(() => {
+    const x = tab();
+    fill(viewBox, x?.mode === "view" ? x.rendered?.html : undefined, x?.path ?? "");
+  });
+  createEffect(() => {
+    const x = tab();
+    fill(previewBox, x?.mode === "split" ? preview()?.html : undefined, x?.path ?? "");
+  });
+
+  // With wrap or pretty on, fetch the whole text. Refetched whenever the tab, settings, or file changes.
+  createEffect(() => {
+    const want = wantsWhole();
+    viewRev();
+    if (!want) return;
+    const session = props.session;
+    void api
+      .textView(session, want.path, want.pretty)
+      .then((data) => {
+        const now = wantsWhole();
+        if (session !== props.session || now?.path !== want.path || now.pretty !== want.pretty) return;
+        // Refetched every time the window regains focus. If the text is unchanged the view isn't rebuilt, so the scroll position
+        // is kept and the screen doesn't flicker.
+        const old = viewText();
+        if (
+          old?.path === want.path &&
+          old.data.text === data.text &&
+          old.data.formatted === data.formatted &&
+          old.data.note === data.note &&
+          old.data.reason === data.reason &&
+          old.data.kind === data.kind
+        )
+          return;
+        setViewText({ path: want.path, data });
+      })
+      .catch(props.onError);
+  });
+  createEffect(() => {
+    const data = whole();
+    const x = tab();
+    if (!viewer || !data || !x) return;
+    const path = x.path;
+    const wrap = settings.viewWrap;
+    // Shown after the syntax loads. If another tab was selected in the meantime, stop.
+    void loadLanguage(path).then(() => {
+      if (!viewer || tab()?.path !== path || whole() !== data) return;
+      // If rereading the same file to replace it (edited externally), keep the viewing position.
+      const keep = viewerPath === path ? viewer.scrollDOM.scrollTop : 0;
+      viewerPath = path;
+      viewer.setState(
+        EditorState.create({
+          doc: data.text,
+          extensions: [
+            lineNumbers(),
+            foldGutter(),
+            drawSelection(),
+            search({ top: true }),
+            HIGHLIGHT,
+            searchPhrases(),
+            marksField,
+            ...languageOf(path),
+            ...(wrap ? [EditorView.lineWrapping] : []),
+            // Keep the cursor — selecting and finding text must work. Only editing is blocked.
+            EditorState.readOnly.of(true),
+            keymap.of([...defaultKeymap, ...searchKeymap, ...foldKeymap]),
+          ],
+        }),
+      );
+      if (!data.formatted) viewer.dispatch({ effects: setMarks.of(tab()?.marks ?? []) });
+      requestAnimationFrame(() => {
+        viewer?.requestMeasure();
+        if (viewer && keep) viewer.scrollDOM.scrollTop = keep;
+      });
+    });
+  });
+
+  // Remeasure when tabs are added or removed or the selection changes, and scroll a hidden selected tab into view.
+  createEffect(
+    on([() => tabs.length, at], () =>
+      requestAnimationFrame(() => {
+        if (!tabsBox) return;
+        // Window or left panel resizes change the tab row width. The tab row disappears at 0 tabs and reappears, so reattach each time.
+        tabsObserver.disconnect();
+        tabsObserver.observe(tabsBox);
+        tabsBox.querySelector<HTMLElement>(".edit-tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        measureTabs();
+      }),
+    ),
+  );
+
+  onMount(() => {
+    onCleanup(() => tabsObserver.disconnect());
+    editor = new EditorView({ parent: editorBox, state: EditorState.create({ doc: "" }) });
+    viewer = new EditorView({ parent: viewerBox, state: EditorState.create({ doc: "" }) });
+    editor.scrollDOM.addEventListener("scroll", sync.fromEditor, { passive: true });
+    const observer = new ResizeObserver(() => setTreeH(treeBox.clientHeight));
+    observer.observe(treeBox);
+    onCleanup(() => {
+      observer.disconnect();
+      editor?.destroy();
+      viewer?.destroy();
+      for (const timer of timers.values()) window.clearTimeout(timer);
+    });
+    props.handle({
+      closeActive: () => {
+        if (!tabs[at()]) return false;
+        closeTab(at());
+        return true;
+      },
+      open: openTab,
+      flush: async () => {
+        for (const x of [...tabs]) if (x.dirty) await save(x.path);
+      },
+      findInFile,
+      quickOpen: () => {
+        void loadNames(true);
+        batch(() => (setQuickText(""), setQuickAt(0), setQuick(true)));
+      },
+      find: (replace = false) => {
+        setSettings("showEditSide", true);
+        setSide("find");
+        if (replace) setShowReplace(true);
+        queueMicrotask(() => (replace && findText() ? replaceBox : findBox)?.select());
+      },
+      save: () => {
+        const x = tab();
+        if (x) void save(x.path);
+      },
+      cycle: (delta) => {
+        if (tabs.length > 1) setAt((i) => (i + delta + tabs.length) % tabs.length);
+      },
+      focusTree: () => {
+        setSettings("showEditSide", true);
+        setSide("tree");
+        queueMicrotask(() => treeBox.focus());
+      },
+    });
+  });
+
+  const status = (x: Tab) =>
+    x.saving ? t("edit.saving") : x.external ? t("edit.external") : x.dirty ? t("edit.unsaved") : x.file ? t("edit.saved") : "";
+  const outline = () => (tab()?.mode === "split" ? preview() : tab()?.rendered)?.headings ?? [];
+  const startDrag = (e: PointerEvent) => {
+    const start = e.clientX;
+    const size = settings.editTreeWidth;
+    const move = (m: PointerEvent) => setSettings("editTreeWidth", Math.max(160, Math.min(640, size + m.clientX - start)));
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    e.preventDefault();
+  };
+
+  return (
+    <div class="edit-mode">
+      <aside class="edit-side" classList={{ hidden: !settings.showEditSide }} style={{ width: `${settings.editTreeWidth}px` }}>
+        <div class="segmented edit-side-tabs" role="group">
+          <button type="button" classList={{ on: side() === "tree" }} onClick={() => setSide("tree")}>
+            {t("edit.files")}
+          </button>
+          <button type="button" classList={{ on: side() === "find" }} title={`${modKey}⇧F`} onClick={() => (setSide("find"), queueMicrotask(() => findBox?.focus()))}>
+            {t("edit.find")}
+          </button>
+          <button type="button" title={`${t("edit.quickOpen")} (${modKey}P)`} onClick={() => (void loadNames(true), setQuickText(""), setQuickAt(0), setQuick(true))}>
+            {t("edit.quickOpenShort")}
+          </button>
+        </div>
+        <div class="edit-tree" classList={{ hidden: side() !== "tree" }} ref={treeBox} tabIndex={0} onKeyDown={treeKey} onScroll={(e) => setTreeTop(e.currentTarget.scrollTop)} onContextMenu={(e) => treeMenu(e)}>
+          <div style={{ height: `${rows().length * ROW_H}px`, position: "relative" }}>
+            <For each={slice().items}>
+              {(row, i) => (
+                <div
+                  class={`tree-row${treeKind(row.entry) ? ` g-${treeKind(row.entry)}` : ""}`}
+                  classList={{ on: picked() === row.entry.path, ignored: row.entry.ignored, open: tab()?.path === row.entry.path }}
+                  style={{ top: `${(slice().first + i()) * ROW_H}px`, "padding-left": `${6 + row.depth * 14}px` }}
+                  title={row.entry.path}
+                  onClick={() => (setPicked(row.entry.path), toggle(row.entry))}
+                  onDblClick={() => !row.entry.dir && openTab(row.entry.path, undefined, true)}
+                  onContextMenu={(e) => (e.stopPropagation(), treeMenu(e, row.entry))}
+                >
+                  <span class="tree-twist">{row.entry.dir ? (expanded[row.entry.path] ? "▾" : "▸") : ""}</span>
+                  <FileIcon name={row.entry.name} dir={row.entry.dir} open={!!expanded[row.entry.path]} />
+                  <span class="tree-name" classList={{ dir: row.entry.dir }}>
+                    {row.entry.name}
+                    {row.entry.symlink ? " ↗" : ""}
+                  </span>
+                  <Show when={row.entry.dir ? marks().folders.has(row.entry.path) : marks().files.get(row.entry.path)}>
+                    {(mark) => <span class={`tree-mark m-${mark() === true ? "dir" : mark() === "?" ? "new" : mark()}`}>{mark() === true ? "●" : mark()}</span>}
+                  </Show>
+                </div>
+              )}
+            </For>
+          </div>
+        </div>
+        <div class="edit-find" classList={{ hidden: side() !== "find" }}>
+          <div class="find-inputs">
+            <button
+              type="button"
+              class="find-toggle"
+              classList={{ on: showReplace() }}
+              title={t("edit.toggleReplace")}
+              onClick={() => (setShowReplace((v) => !v), queueMicrotask(() => showReplace() && replaceBox?.focus()))}
+            >
+              {showReplace() ? "▾" : "▸"}
+            </button>
+            <div class="find-fields">
+              <input
+                ref={findBox}
+                type="text"
+                placeholder={t("edit.findPlaceholder")}
+                value={findText()}
+                onInput={(e) => (setFindText(e.currentTarget.value), runFind())}
+                spellcheck={false}
+              />
+              <Show when={showReplace()}>
+                <div class="row find-replace-row">
+                  <input
+                    ref={replaceBox}
+                    type="text"
+                    placeholder={t("edit.replacePlaceholder")}
+                    value={replaceText()}
+                    onInput={(e) => setReplaceText(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) void replaceIn(foundGroups().map(([p]) => p));
+                    }}
+                    spellcheck={false}
+                  />
+                  <button
+                    type="button"
+                    class="secondary small-button"
+                    disabled={replacing() || !findText() || foundGroups().length === 0}
+                    title={t("edit.replaceAllHint")}
+                    onClick={() => void replaceIn(foundGroups().map(([p]) => p))}
+                  >
+                    {t("edit.replaceAll")}
+                  </button>
+                </div>
+              </Show>
+            </div>
+          </div>
+          <label class="check small-check">
+            <input type="checkbox" checked={findCase()} onChange={(e) => (setFindCase(e.currentTarget.checked), runFind())} />
+            {t("edit.findCase")}
+          </label>
+          <p class="dim edit-find-count">
+            {finding()
+              ? t("edit.finding")
+              : found()
+                ? t(found()!.truncated ? "edit.findCountMore" : "edit.findCount", { count: found()!.hits.length, files: foundGroups().length })
+                : ""}
+          </p>
+          <div class="edit-find-list">
+            <For each={foundGroups()}>
+              {([path, hits]) => (
+                <>
+                  <div class="find-file" title={path} onClick={() => openTab(path)}>
+                    <FileIcon name={baseOf(path)} /> <span class="find-file-name">{path}</span>
+                    <Show when={showReplace()}>
+                      <button
+                        type="button"
+                        class="find-file-replace"
+                        title={t("edit.replaceFile")}
+                        disabled={replacing()}
+                        onClick={(e) => (e.stopPropagation(), void replaceIn([path]))}
+                      >
+                        ⇄
+                      </button>
+                    </Show>
+                  </div>
+                  <For each={hits}>
+                    {(hit) => (
+                      <div class="find-hit" onClick={() => openTab(path, hit.line)}>
+                        <span class="find-line">{hit.line}</span>
+                        <span class="find-text">{hit.text.trim()}</span>
+                      </div>
+                    )}
+                  </For>
+                </>
+              )}
+            </For>
+          </div>
+        </div>
+      </aside>
+      <Show when={settings.showEditSide}>
+        <div class="splitter v" onPointerDown={startDrag} />
+      </Show>
+      <section class="edit-main">
+        <Show when={tabs.length > 0}>
+          <div class="edit-tabs-wrap" classList={{ "scrolled-left": tabScroll().left > 0, overflow: tabScroll().width < tabScroll().total }}>
+          <div class="edit-tabs" role="tablist" ref={tabsBox} onScroll={measureTabs} onWheel={wheelTabs}>
+            <For each={tabs}>
+              {(x, i) => (
+                <div
+                  class="edit-tab"
+                  classList={{ on: at() === i(), preview: !x.pinned }}
+                  role="tab"
+                  title={x.pinned ? x.path : `${x.path}\n${t("edit.previewHint")}`}
+                  onClick={() => setAt(i())}
+                  onDblClick={() => patch(x.path, { pinned: true })} onAuxClick={(e) => e.button === 1 && closeTab(i())} onContextMenu={(e) => tabMenu(e, i())}>
+                  <FileIcon name={baseOf(x.path)} />
+                  <span class="edit-tab-name">
+                    {x.dirty ? "● " : ""}
+                    {baseOf(x.path)}
+                  </span>
+                  <button type="button" class="edit-tab-close" title={t("edit.closeTab")} onClick={(e) => (e.stopPropagation(), closeTab(i()))}>
+                    ×
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
+          {/* Only when tabs overflow, a thin bar overlays the tabs on hover. It takes no space. */}
+          <Show when={tabScroll().width < tabScroll().total}>
+            <div class="edit-tabs-bar" onPointerDown={dragTabsBar}>
+              <span
+                class="edit-tabs-thumb"
+                style={{
+                  left: `${(tabScroll().left / tabScroll().total) * 100}%`,
+                  width: `${(tabScroll().width / tabScroll().total) * 100}%`,
+                }}
+              />
+            </div>
+          </Show>
+          </div>
+        </Show>
+        <Show
+          when={tab()}
+          fallback={
+            <div class="empty">
+              <p>{t("edit.emptyTitle")}</p>
+              <p class="dim">{t("edit.emptyHint", { key: modKey })}</p>
+            </div>
+          }
+        >
+          {(x) => (
+            <div class="edit-bar">
+              <span class="edit-path" title={x().path}>
+                {x().path}
+              </span>
+              <div class="segmented" role="group">
+                <button type="button" classList={{ on: x().mode === "view" }} onClick={() => setMode("view")}>
+                  {t("edit.view")}
+                </button>
+                <button type="button" classList={{ on: x().mode === "edit" }} onClick={() => setMode("edit")}>
+                  {t("edit.edit")}
+                </button>
+                <Show when={x().md}>
+                  <button type="button" classList={{ on: x().mode === "split" }} onClick={() => setMode("split")}>
+                    {t("edit.split")}
+                  </button>
+                </Show>
+              </div>
+              {/* Text width for rendered Markdown. Only on the document reading screen. */}
+              <Show when={x().md && x().mode !== "edit"}>
+                <div class="segmented" role="group" aria-label={t("edit.mdWidth")} title={t("edit.mdWidth")}>
+                  <For each={MD_WIDTHS}>
+                    {(w) => (
+                      <button type="button" classList={{ on: settings.mdWidth === w.id }} title={t(w.hint)} onClick={() => setSettings("mdWidth", w.id)}>
+                        {t(w.label)}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={x().file?.reason}>{(reason) => <span class="edit-readonly">{t(REASONS[reason()] ?? "edit.reason.binary")}</span>}</Show>
+              {/* Wrap and pretty view are meaningless for images and binaries. The buttons aren't offered. */}
+              <Show when={x().mode === "view" && !x().md && !(viewText()?.path === x().path && viewText()!.data.reason === "binary")}>
+                <button type="button" class="secondary small-button" classList={{ on: settings.viewWrap }} title={t("edit.wrapHint")} onClick={() => setSettings("viewWrap", (v) => !v)}>
+                  {t("edit.wrap")}
+                </button>
+                <Show when={prettyKind(x().path)}>
+                  <button type="button" class="secondary small-button" classList={{ on: settings.viewPretty }} title={t("edit.prettyHint")} onClick={() => setSettings("viewPretty", (v) => !v)}>
+                    {t("edit.pretty")}
+                  </button>
+                </Show>
+                {/* If turned on but the normal view remains, say why — too large, or invalid syntax prevented indenting. */}
+                <Show when={wantsWhole() && viewText()?.path === x().path ? viewText()!.data : undefined}>
+                  {(data) => (
+                    <Show when={data().reason === "too-large" || data().note}>
+                      <span class="edit-readonly" title={data().note}>
+                        {data().reason === "too-large" ? t("edit.wholeTooLarge") : t("edit.prettyFailed", { why: data().note })}
+                      </span>
+                    </Show>
+                  )}
+                </Show>
+              </Show>
+              <span class="spacer" />
+              <Show when={x().mode !== "view" && x().file}>
+                <span class="dim edit-status" classList={{ warn: x().external }}>
+                  {status(x())}
+                </span>
+                <span class="dim edit-encoding">
+                  {x().file!.encoding}
+                  {x().file!.bom ? " BOM" : ""} · {x().file!.eol.toUpperCase()}
+                </span>
+                <button type="button" class="secondary small-button" disabled={!x().dirty || x().saving} title={`${modKey}S`} onClick={() => void save(x().path)}>
+                  {t("edit.save")}
+                </button>
+              </Show>
+              <Show when={marks().files.has(x().path)}>
+                <button type="button" class="secondary small-button" onClick={() => props.onShowChanges(x().path)}>
+                  {t("edit.showChanges")}
+                </button>
+              </Show>
+              <button type="button" class="secondary small-button" title={t("fh.hint")} onClick={() => setHistoryOf(x().path)}>
+                {t("fh.button")}
+              </button>
+              <Show when={x().md}>
+                <button type="button" class="secondary small-button" classList={{ on: settings.showOutline }} onClick={() => setSettings("showOutline", (v) => !v)}>
+                  {t("edit.outline")}
+                </button>
+              </Show>
+            </div>
+          )}
+        </Show>
+        <div class="edit-body">
+          <div class={`edit-stage md-w-${settings.mdWidth}`} classList={{ split: tab()?.mode === "split" }}>
+            {/* Strip for uncommitted lines. Hidden on screens where lines don't map, like rendered Markdown and pretty view. */}
+            <Show when={tab() && (tab()!.marks?.length ?? 0) > 0 && !(tab()!.mode === "view" && (tab()!.md || whole()?.formatted)) ? tab() : undefined}>
+              {(x) => (
+                <div class="change-ruler" aria-hidden="true">
+                  <For each={rulerBands(x().marks ?? [], x().markLines ?? 1)}>
+                    {(band) => (
+                      <span
+                        class={`change-band k-${band.kind}`}
+                        style={{ top: `${band.top * 100}%`, height: band.kind === "del" ? "2px" : `max(3px, ${band.height * 100}%)` }}
+                        onClick={() => x().mode !== "view" && goLine(x().path, Math.round(band.top * (x().markLines ?? 1)) + 1)}
+                      />
+                    )}
+                  </For>
+                </div>
+              )}
+            </Show>
+            {/* The editor is created once and reused. Hidden while viewing. */}
+            <div class="edit-editor" classList={{ hidden: !tab() || tab()!.mode === "view" }} ref={editorBox} />
+            <div class="edit-editor edit-viewer" classList={{ hidden: !whole() }} ref={viewerBox} />
+            <Show when={tab()?.mode === "split"}>
+              <div class="md-body" ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} />
+            </Show>
+            <Show when={tab()?.mode === "view" && !whole() ? tab() : undefined}>
+              {(x) => (
+                <Show when={x().md} fallback={<FileView session={props.session} commit={null} path={x().path} marks={x().marks} />}>
+                  <Show when={mdFindOpen()}>
+                    <div class="view-find" role="search">
+                      <input
+                        ref={mdFindBox}
+                        type="text"
+                        placeholder={t("viewFind.placeholder")}
+                        value={mdQuery()}
+                        onInput={(e) => (setMdQuery(e.currentTarget.value), runMdFind())}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.isComposing) moveMd(e.shiftKey ? -1 : 1);
+                          else if (e.key === "Escape") closeMdFind();
+                          else return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                        spellcheck={false}
+                      />
+                      <span class="dim view-find-count">{mdQuery() ? (mdCount() ? `${mdAt() + 1} / ${mdCount()}` : t("search.none")) : ""}</span>
+                      <button type="button" disabled={mdCount() === 0} onClick={() => moveMd(1)}>
+                        {t("viewFind.next")}
+                      </button>
+                      <button type="button" disabled={mdCount() === 0} onClick={() => moveMd(-1)}>
+                        {t("viewFind.prev")}
+                      </button>
+                      <label>
+                        <input type="checkbox" checked={mdCase()} onChange={(e) => (setMdCase(e.currentTarget.checked), runMdFind())} />
+                        {t("viewFind.case")}
+                      </label>
+                      <button type="button" class="view-find-close" title={t("settings.close")} onClick={closeMdFind}>
+                        ×
+                      </button>
+                    </div>
+                  </Show>
+                  <div class="md-body" ref={viewBox} onClick={onDocClick} onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (openMdFind(), e.preventDefault())} tabIndex={-1} />
+                </Show>
+              )}
+            </Show>
+          </div>
+          <Show when={settings.showOutline && tab()?.md}>
+            <aside class="edit-outline">
+              <h3>{t("edit.outline")}</h3>
+              <Show when={outline().length > 0} fallback={<p class="dim">{t("edit.noHeadings")}</p>}>
+                <For each={outline()}>
+                  {(h) => (
+                    <div class="outline-row" style={{ "padding-left": `${(h.level - 1) * 10}px` }} title={h.text} onClick={() => jump(h.id)}>
+                      {h.text}
+                    </div>
+                  )}
+                </For>
+              </Show>
+              <h3>{t("edit.backlinks")}</h3>
+              <Show when={(tab()?.backlinks?.hits.length ?? 0) > 0} fallback={<p class="dim">{t("edit.noBacklinks")}</p>}>
+                <For each={tab()?.backlinks?.hits}>
+                  {(hit) => (
+                    <div class="outline-row" title={`${hit.path}:${hit.line}\n${hit.text}`} onClick={() => openTab(hit.path, hit.line)}>
+                      {hit.path}
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </aside>
+          </Show>
+        </div>
+      </section>
+
+      <Show when={quick()}>
+        <div class="overlay" onClick={() => setQuick(false)}>
+          <div class="dialog palette quick-open" role="dialog" aria-label={t("edit.quickOpen")} onClick={(e) => e.stopPropagation()}>
+            <input
+              type="text"
+              placeholder={t("edit.quickOpenPlaceholder")}
+              value={quickText()}
+              ref={(el) => queueMicrotask(() => el.focus())}
+              onInput={(e) => (setQuickText(e.currentTarget.value), setQuickAt(0))}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") setQuickAt((i) => Math.min(quickHits().length - 1, i + 1));
+                else if (e.key === "ArrowUp") setQuickAt((i) => Math.max(0, i - 1));
+                else if (e.key === "Enter" && !e.isComposing) {
+                  const pick = quickHits()[quickAt()];
+                  if (pick) {
+                    openTab(pick);
+                    setQuick(false);
+                  }
+                } else if (e.key === "Escape") setQuick(false);
+                else return;
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              spellcheck={false}
+            />
+            <ul>
+              <For each={quickHits()}>
+                {(path, i) => (
+                  <li classList={{ on: quickAt() === i() }} onMouseEnter={() => setQuickAt(i())} onClick={() => (openTab(path), setQuick(false))}>
+                    <FileIcon name={baseOf(path)} />
+                    <span>{baseOf(path)}</span>
+                    <span class="dim quick-dir">{dirOf(path)}</span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={historyOf()}>
+        {(path) => (
+          <FileHistory
+            session={props.session}
+            path={path()}
+            onClose={() => setHistoryOf(undefined)}
+            onShowCommit={(id) => (setHistoryOf(undefined), props.onShowCommit(id))}
+            onError={props.onError}
+          />
+        )}
+      </Show>
+
+      <Show when={naming()}>
+        {(request) => (
+          <div class="overlay" onClick={() => setNaming(undefined)}>
+            <form
+              class="dialog naming"
+              role="dialog"
+              aria-label={request().title}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const name = new FormData(e.currentTarget).get("name")?.toString().trim().replace(/^\/+|\/+$/g, "") ?? "";
+                if (!name) return;
+                const run = request().run;
+                setNaming(undefined);
+                void run(name).catch(props.onError);
+              }}
+            >
+              <h2>{request().title}</h2>
+              <input name="name" type="text" value={request().value} ref={(el) => queueMicrotask(() => (el.focus(), el.setSelectionRange(el.value.lastIndexOf("/") + 1, el.value.length)))} spellcheck={false} />
+              <p class="dim">{t("edit.nameHint")}</p>
+              <div class="row end">
+                <button type="button" class="secondary" onClick={() => setNaming(undefined)}>
+                  {t("confirm.cancel")}
+                </button>
+                <button type="submit">{t("edit.ok")}</button>
+              </div>
+            </form>
+          </div>
+        )}
+      </Show>
+    </div>
+  );
+}

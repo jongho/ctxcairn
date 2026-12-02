@@ -1,0 +1,248 @@
+// Everything exchanged with the core lives only in this file. The screen doesn't know whether it's the app (Tauri) or a browser.
+//
+// The app calls the command dispatch via the `rpc` command, the browser via the dev bridge (`just bridge`) —
+// the same entry point. Types are the ones generated from Rust (`bindings/`), used as is.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { CommitDto } from "./bindings/CommitDto";
+import type { CommitFiles } from "./bindings/CommitFiles";
+import type { DiffTokens } from "./bindings/DiffTokens";
+import type { EventDto } from "./bindings/EventDto";
+import type { FileDiffDto } from "./bindings/FileDiffDto";
+import type { FileInfo } from "./bindings/FileInfo";
+import type { FileKey } from "./bindings/FileKey";
+import type { FileLines } from "./bindings/FileLines";
+import type { FileSearch } from "./bindings/FileSearch";
+import type { Filter } from "./bindings/Filter";
+import type { Rows } from "./bindings/Rows";
+import type { SearchResult } from "./bindings/SearchResult";
+import type { Summary } from "./bindings/Summary";
+import type { BranchList } from "./bindings/BranchList";
+import type { CommitResult } from "./bindings/CommitResult";
+import type { ConflictFile } from "./bindings/ConflictFile";
+import type { MergePreview } from "./bindings/MergePreview";
+import type { OpHistory } from "./bindings/OpHistory";
+import type { DirEntryDto } from "./bindings/DirEntryDto";
+import type { FileCommit } from "./bindings/FileCommit";
+import type { FileHistory } from "./bindings/FileHistory";
+import type { GrepResult } from "./bindings/GrepResult";
+import type { MdRendered } from "./bindings/MdRendered";
+import type { TextFile } from "./bindings/TextFile";
+import type { TextView } from "./bindings/TextView";
+import type { OpResult } from "./bindings/OpResult";
+import type { RepoBadge } from "./bindings/RepoBadge";
+import type { ReplaceResult } from "./bindings/ReplaceResult";
+import type { LineMark } from "./bindings/LineMark";
+import type { LineMarks } from "./bindings/LineMarks";
+import type { UndoResult } from "./bindings/UndoResult";
+import type { RememberedAuth } from "./bindings/RememberedAuth";
+import type { WorkStatus } from "./bindings/WorkStatus";
+import type { GitInfo } from "./bindings/GitInfo";
+
+export type { CommitDto, CommitFiles, DiffTokens, EventDto, FileDiffDto, FileInfo, FileKey, FileLines, FileSearch, Filter, Rows, SearchResult, Summary };
+export type { DiffHunk } from "./bindings/DiffHunk";
+export type { DiffLine } from "./bindings/DiffLine";
+export type { FileChangeDto } from "./bindings/FileChangeDto";
+export type { RefDto } from "./bindings/RefDto";
+export type { Row } from "./bindings/Row";
+export type { WorkEntry } from "./bindings/WorkEntry";
+export type { BranchInfo } from "./bindings/BranchInfo";
+export type { ConflictSegment } from "./bindings/ConflictSegment";
+export type { RepoState } from "./bindings/RepoState";
+export type { GitInfo };
+export type { BranchList, CommitResult, ConflictFile, MergePreview, DirEntryDto, FileCommit, FileHistory, GrepResult, MdRendered, OpHistory, OpResult, RememberedAuth, LineMark, LineMarks, RepoBadge, ReplaceResult, TextFile, TextView, UndoResult, WorkStatus };
+
+export type ConflictPick = "ours" | "theirs" | "both" | "both-theirs-first" | "base" | "text";
+
+/** Identifies whose diff a working-change diff is. Matches the core's name (`work.rs`). */
+export const workOwner = (staged: boolean) => (staged ? "work:staged" : "work:unstaged");
+
+export const isTauri = "__TAURI_INTERNALS__" in window;
+
+export class ApiError extends Error {
+  constructor(
+    /** `bad-request` · `not-found` · `stale` · `git` · `bridge` */
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Whether a response can be dropped because the graph changed in the meantime. */
+export const isStale = (e: unknown) => e instanceof ApiError && e.code === "stale";
+
+async function rpc<T>(command: string, args: Record<string, unknown>): Promise<T> {
+  if (isTauri) {
+    try {
+      return await invoke<T>("rpc", { command, args });
+    } catch (e) {
+      const err = e as { code?: string; message?: string };
+      throw new ApiError(err.code ?? "git", err.message ?? String(e));
+    }
+  }
+  let response: Response;
+  try {
+    response = await fetch(`/rpc/${command}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ctxcairn-dev": "1" },
+      body: JSON.stringify(args),
+    });
+  } catch {
+    throw new ApiError("bridge", "Cannot reach the dev bridge. Is `just bridge` running?");
+  }
+  const body = await response.json().catch(() => null);
+  if (!body) throw new ApiError("bridge", `The dev bridge answered ${response.status}. Is \`just bridge\` running?`);
+  if (body.error) throw new ApiError(body.error.code, body.error.message);
+  return body.ok as T;
+}
+
+export const api = {
+  gitLocate: (path: string) => rpc<GitInfo>("git_locate", { path }),
+  initialRepo: () => (isTauri ? invoke<string | null>("initial_repo") : Promise.resolve(null)),
+  openRepo: (path: string) => rpc<Summary>("open_repo", { path }),
+  repoBadges: (paths: string[]) => rpc<RepoBadge[]>("repo_badges", { paths }),
+  repoScan: (dir: string) => rpc<string[]>("repo_scan", { dir }),
+  repoClone: (url: string, dir: string) => rpc<string>("repo_clone", { url, dir }),
+  repoCloneCancel: () => rpc<boolean>("repo_clone_cancel", {}),
+  closeRepo: (session: number) => rpc<null>("close_repo", { session }),
+  summary: (session: number) => rpc<Summary>("summary", { session }),
+  setView: (session: number, hidden: string[], filter: Filter) => rpc<Summary>("set_view", { session, hidden, filter }),
+  graphRows: (session: number, generation: number, offset: number, limit: number) =>
+    rpc<Rows>("graph_rows", { session, generation, offset, limit }),
+  search: (session: number, generation: number, query: string) => rpc<SearchResult>("search", { session, generation, query }),
+  locate: (session: number, ids: string[]) => rpc<{ generation: number; rows: (number | null)[] }>("locate", { session, ids }),
+  commitDetail: (session: number, id: string) => rpc<CommitDto>("commit_detail", { session, id }),
+  commitFiles: (session: number, id: string) => rpc<CommitFiles>("commit_files", { session, id }),
+  fileDiff: (session: number, id: string, path: string, context: number, force: boolean) =>
+    rpc<FileDiffDto>("file_diff", { session, id, path, context, force }),
+  diffTokens: (session: number, id: string, path: string, context: number) =>
+    rpc<DiffTokens>("diff_tokens", { session, id, path, context }),
+  fileOpen: (session: number, file: FileKey) => rpc<FileInfo>("file_open", { session, file }),
+  fileLines: (session: number, file: FileKey, start: number, count: number) =>
+    rpc<FileLines>("file_lines", { session, file, start, count }),
+  fileTokens: (session: number, file: FileKey, start: number, count: number) =>
+    rpc<{ start: number; tokens: number[][] }>("file_tokens", { session, file, start, count }),
+  fileSearch: (session: number, file: FileKey, query: string) => rpc<FileSearch>("file_search", { session, file, query }),
+  status: (session: number) => rpc<WorkStatus>("status", { session }),
+  setWorkWatch: (session: number, enabled: boolean) => rpc<boolean>("set_work_watch", { session, enabled }),
+  workDiff: (session: number, path: string, staged: boolean, context: number, force: boolean) =>
+    rpc<FileDiffDto>("work_diff", { session, path, staged, context, force }),
+  stage: (session: number, paths: string[]) => rpc<WorkStatus>("stage", { session, paths }),
+  unstage: (session: number, paths: string[]) => rpc<WorkStatus>("unstage", { session, paths }),
+  discard: (session: number, paths: string[]) => rpc<WorkStatus>("discard", { session, paths }),
+  applyLines: (
+    session: number,
+    path: string,
+    action: "stage" | "unstage" | "discard",
+    context: number,
+    token: string,
+    lines: [number, number][],
+  ) => rpc<WorkStatus>("apply_lines", { session, path, action, context, token, lines }),
+  commit: (session: number, message: string, amend: boolean) => rpc<CommitResult>("commit", { session, message, amend }),
+  branches: (session: number) => rpc<BranchList>("branches", { session }),
+  branchCreate: (session: number, name: string, at: string | null, doSwitch: boolean) =>
+    rpc<OpResult>("branch_create", { session, name, at, switch: doSwitch }),
+  branchSwitch: (session: number, name: string) => rpc<OpResult>("branch_switch", { session, name }),
+  branchDelete: (session: number, name: string, force: boolean) => rpc<OpResult>("branch_delete", { session, name, force }),
+  branchRename: (session: number, name: string, to: string) => rpc<OpResult>("branch_rename", { session, name, to }),
+  fetch: (session: number) => rpc<OpResult>("fetch", { session, remote: null, prune: true }),
+  pull: (session: number, mode: "merge" | "rebase" | null) => rpc<OpResult>("pull", { session, mode }),
+  push: (session: number, remote: string | null) => rpc<OpResult>("push", { session, remote }),
+  cancelJob: (session: number) => rpc<boolean>("cancel_job", { session }),
+  authAnswer: (id: number, value: string, password: string | null, remember: boolean) =>
+    rpc<boolean>("auth_answer", { id, value, password, remember }),
+  authCancel: (id: number) => rpc<boolean>("auth_cancel", { id }),
+  authList: () => rpc<RememberedAuth[]>("auth_list", {}),
+  authForget: (target: string | null) => rpc<null>("auth_forget", { target }),
+  authResetRemote: (session: number, remote: string) => rpc<boolean>("auth_reset_remote", { session, remote }),
+  mergePreview: (session: number, name: string) => rpc<MergePreview>("merge_preview", { session, name }),
+  merge: (session: number, name: string) => rpc<OpResult>("merge", { session, name }),
+  rebase: (session: number, name: string) => rpc<OpResult>("rebase", { session, name }),
+  dirList: (session: number, path: string) => rpc<{ entries: DirEntryDto[]; truncated: boolean }>("dir_list", { session, path }),
+  mdRender: (session: number, path: string) => rpc<MdRendered>("md_render", { session, path }),
+  mdPreview: (session: number, text: string) => rpc<MdRendered>("md_preview", { session, text }),
+  textView: (session: number, path: string, pretty: boolean) => rpc<TextView>("text_view", { session, path, pretty }),
+  textRead: (session: number, path: string) => rpc<TextFile>("text_read", { session, path }),
+  textWrite: (session: number, input: { path: string; text: string; encoding: string; eol: string; bom: boolean; token: string; force?: boolean }) =>
+    rpc<{ token: string; size: number }>("text_write", { session, ...input }),
+  fileNames: (session: number) => rpc<{ names: string[]; truncated: boolean }>("file_names", { session }),
+  findInFiles: (session: number, query: string, caseSensitive: boolean) => rpc<GrepResult>("find_in_files", { session, query, caseSensitive }),
+  fileHistory: (session: number, path: string, skip: number) => rpc<FileHistory>("file_history", { session, path, skip }),
+  lineMarks: (session: number, input: { path: string; text: string | null; encoding: string }) => rpc<LineMarks>("line_marks", { session, ...input }),
+  replaceInFiles: (session: number, input: { query: string; replacement: string; caseSensitive: boolean; paths: string[]; dryRun: boolean }) =>
+    rpc<ReplaceResult>("replace_in_files", { session, ...input }),
+  backlinks: (session: number, path: string) => rpc<GrepResult>("backlinks", { session, path }),
+  fileCreate: (session: number, path: string, dir: boolean) => rpc<null>("file_create", { session, path, dir }),
+  fileRename: (session: number, from: string, to: string) => rpc<null>("file_rename", { session, from, to }),
+  fileDelete: (session: number, path: string) => rpc<null>("file_delete", { session, path }),
+  openExternal: (session: number, url: string) => rpc<null>("open_external", { session, url }),
+  opHistory: (session: number) => rpc<OpHistory>("op_history", { session }),
+  opUndo: (session: number) => rpc<UndoResult>("op_undo", { session }),
+  opRedo: (session: number) => rpc<UndoResult>("op_redo", { session }),
+  opContinue: (session: number) => rpc<OpResult>("op_continue", { session }),
+  opSkip: (session: number) => rpc<OpResult>("op_skip", { session }),
+  opAbort: (session: number) => rpc<OpResult>("op_abort", { session }),
+  conflictFile: (session: number, path: string) => rpc<ConflictFile>("conflict_file", { session, path }),
+  conflictResolve: (session: number, path: string, token: string, choices: { pick: ConflictPick; text: string }[]) =>
+    rpc<OpResult>("conflict_resolve", { session, path, token, choices }),
+  conflictSide: (session: number, path: string, side: "ours" | "theirs") => rpc<OpResult>("conflict_side", { session, path, side }),
+};
+
+/** Folder picker dialog. Browsers don't have one, so the path is typed in. */
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ directory: true, multiple: false });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** File picker dialog. Browsers don't have one, so the path is typed in. */
+export async function pickFile(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ directory: false, multiple: false });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** "Close Tab" in the Mac app menu was clicked, or its shortcut (⌘W) pressed. */
+export function onCloseTab(handler: () => void): () => void {
+  if (!isTauri) return () => {};
+  const unlisten = listen("close-tab", () => handler());
+  return () => void unlisten.then((stop) => stop());
+}
+
+/** "Settings…" in the Mac app menu was clicked, or its shortcut (⌘,) pressed. Browsers have no menu. */
+export function onOpenSettings(handler: () => void): () => void {
+  if (!isTauri) return () => {};
+  const unlisten = listen("open-settings", () => handler());
+  return () => void unlisten.then((stop) => stop());
+}
+
+/** Localizes the text of items we added to the app menu to the UI language. Keys are menu item ids. */
+export function setMenuText(texts: Record<string, string>) {
+  if (isTauri) void invoke("set_menu_text", { texts }).catch(() => {});
+}
+
+/** Listens for events from the core. Calling the returned function stops listening. */
+export function onEvent(handler: (event: EventDto) => void): () => void {
+  if (isTauri) {
+    const unlisten = listen<EventDto>("ctxcairn-event", (e) => handler(e.payload));
+    return () => void unlisten.then((stop) => stop());
+  }
+  // The bridge has no push channel, so it polls every second.
+  let next = -1;
+  const timer = window.setInterval(async () => {
+    try {
+      const response = await fetch(`/events?after=${Math.max(next, 0)}`, { headers: { "x-ctxcairn-dev": "1" } });
+      const body = await response.json();
+      // The first time only syncs the number — events from before this screen appeared belong to someone else.
+      if (next >= 0) for (const event of body.events as EventDto[]) handler(event);
+      next = body.next;
+    } catch {
+      // If the bridge is down, quietly retry.
+    }
+  }, 1000);
+  return () => window.clearInterval(timer);
+}

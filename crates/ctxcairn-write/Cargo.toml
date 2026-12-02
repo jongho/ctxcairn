@@ -1,0 +1,11 @@
+[package]
+name = "ctxcairn-write"
+description = "Changing the repository — git CLI runner, status reading, operation log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

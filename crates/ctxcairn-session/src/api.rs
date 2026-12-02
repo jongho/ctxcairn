@@ -1,0 +1,825 @@
+//! Entry point for commands the UI calls. Dispatches by command name to the session and returns the result as JSON.
+//!
+//! Conventions
+//! - Every list is requested by range (`offset`, `limit`). No command returns "everything".
+//! - Commands that deal with graph rows take a generation number. A mismatch is a `stale` error.
+//! - An error is a kind (`code`) plus a human-readable sentence (`message`).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use ctxcairn_graph::{History, RefKind};
+use ctxcairn_read::blob::Kind;
+use ctxcairn_read::changes::{self, FileChange, Status};
+use ctxcairn_read::diff::{self, LineKind};
+use ctxcairn_read::highlight::Highlighter;
+use ctxcairn_read::text::{self, LineIndex};
+use ctxcairn_read::{blob, commit};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::dto::*;
+use crate::files::{OpenDiff, OpenFile};
+use crate::session::{Manager, Session, Snapshot};
+
+/// Rows/lines returned at once. Even if the UI asks for everything by mistake, it stops here.
+const MAX_PAGE: usize = 1000;
+const MAX_SEARCH_HITS: usize = 20_000;
+const MAX_FILES: usize = 3000;
+/// Time allowed for counting +/- lines of changed files. Past it, the rest are returned uncounted.
+const STATS_BUDGET: Duration = Duration::from_millis(60);
+const STATS_MAX_BYTES: usize = 1024 * 1024;
+/// Diffs larger than this are collapsed.
+const DIFF_MAX_BYTES: usize = 2 * 1024 * 1024;
+const DIFF_MAX_LINES: u32 = 20_000;
+/// Diffs of files larger than this are not syntax highlighted. Parsing from the top takes too long.
+const DIFF_HIGHLIGHT_MAX_BYTES: usize = 1024 * 1024;
+const MAX_LINE_BYTES: usize = 5000;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ApiError {
+    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes`
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ApiError {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+}
+
+pub(crate) type Api<T> = Result<T, ApiError>;
+
+pub(crate) fn git<E: std::fmt::Display>(e: E) -> ApiError {
+    ApiError::new("git", e.to_string())
+}
+
+fn args<T: DeserializeOwned>(value: Value) -> Api<T> {
+    serde_json::from_value(value).map_err(|e| ApiError::new("bad-request", format!("invalid arguments: {e}")))
+}
+
+pub(crate) fn json<T: Serialize>(value: T) -> Api<Value> {
+    serde_json::to_value(value).map_err(|e| ApiError::new("bad-request", e.to_string()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InSession {
+    session: u32,
+}
+
+pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
+    if command == "open_repo" {
+        #[derive(Deserialize)]
+        struct In {
+            path: String,
+        }
+        let input: In = args(input)?;
+        let session = manager.open(&input.path).map_err(|e| ApiError::new("git", format!("{}: {e}", input.path)))?;
+        return json(summary(&session, &session.snapshot()));
+    }
+    if command == "git_locate" {
+        return json(git_locate(args(input)?));
+    }
+    if let Some(result) = auth(manager, command, &input) {
+        return result;
+    }
+    if let Some(result) = crate::repos::handle(manager, command, &input) {
+        return result;
+    }
+    let InSession { session } = args(input.clone())?;
+    if command == "close_repo" {
+        manager.close(session);
+        return Ok(Value::Null);
+    }
+    if command == "set_work_watch" {
+        #[derive(Deserialize)]
+        struct In {
+            enabled: bool,
+        }
+        let input: In = args(input)?;
+        let on = manager
+            .set_work_watch(session, input.enabled)
+            .ok_or_else(|| ApiError::new("not-found", "the repository session is closed or does not exist"))?;
+        return Ok(Value::Bool(on));
+    }
+    let session =
+        manager.get(session).ok_or_else(|| ApiError::new("not-found", "the repository session is closed or does not exist"))?;
+    let s = session.as_ref();
+    match command {
+        "summary" => json(summary(s, &s.snapshot())),
+        "set_view" => set_view(s, args(input)?),
+        "graph_rows" => graph_rows(s, args(input)?),
+        "search" => search(s, args(input)?),
+        "locate" => locate(s, args(input)?),
+        "commit_detail" => commit_detail(s, args(input)?),
+        "commit_files" => commit_files(s, args(input)?),
+        "file_diff" => file_diff(s, args(input)?),
+        "diff_tokens" => diff_tokens(s, args(input)?),
+        "file_open" => file_open(s, args(input)?),
+        "file_lines" => file_lines(s, args(input)?),
+        "file_tokens" => file_tokens(s, args(input)?),
+        "file_search" => file_search(s, args(input)?),
+        "status" => crate::work::status(s),
+        "work_diff" => crate::work::work_diff(s, args(input)?),
+        "stage" => crate::work::stage(s, args(input)?),
+        "unstage" => crate::work::unstage(s, args(input)?),
+        "discard" => crate::work::discard(s, args(input)?),
+        "apply_lines" => crate::work::apply_lines(s, args(input)?),
+        "commit" => crate::work::commit(s, args(input)?),
+        "branches" => json(crate::remote::branch_list(s)?),
+        "branch_create" => crate::remote::branch_create(s, args(input)?),
+        "branch_switch" => crate::remote::branch_switch(s, args(input)?),
+        "branch_delete" => crate::remote::branch_delete(s, args(input)?),
+        "branch_rename" => crate::remote::branch_rename(s, args(input)?),
+        "fetch" => crate::remote::fetch(s, args(input)?),
+        "pull" => crate::remote::pull(s, args(input)?),
+        "push" => crate::remote::push(s, args(input)?),
+        "cancel_job" => crate::remote::cancel_job(s),
+        "auth_reset_remote" => crate::remote::auth_reset_remote(s, args(input)?),
+        "dir_list" => crate::edit::dir_list(s, args(input)?),
+        "md_render" => crate::edit::md_render(s, args(input)?),
+        "md_preview" => crate::edit::md_preview(args(input)?),
+        "text_view" => crate::edit::text_view(s, args(input)?),
+        "text_read" => crate::edit::text_read(s, args(input)?),
+        "text_write" => crate::edit::text_write(s, args(input)?),
+        "file_names" => crate::edit::file_names(s),
+        "find_in_files" => crate::edit::find(s, args(input)?),
+        "file_history" => crate::edit::file_history(s, args(input)?),
+        "line_marks" => crate::edit::line_marks(s, args(input)?),
+        "replace_in_files" => crate::edit::replace_in_files(s, args(input)?),
+        "backlinks" => crate::edit::backlinks(s, args(input)?),
+        "file_create" => crate::edit::file_create(s, args(input)?),
+        "file_rename" => crate::edit::file_rename(s, args(input)?),
+        "file_delete" => crate::edit::file_delete(s, args(input)?),
+        "open_external" => crate::edit::open_external(args(input)?),
+        "op_history" => crate::undo::history(s),
+        "op_undo" => crate::undo::undo(s),
+        "op_redo" => crate::undo::redo(s),
+        "merge_preview" => crate::merge::preview(s, args(input)?),
+        "merge" => crate::merge::merge(s, args(input)?),
+        "rebase" => crate::merge::rebase(s, args(input)?),
+        "op_continue" => crate::merge::continue_op(s),
+        "op_skip" => crate::merge::skip(s),
+        "op_abort" => crate::merge::abort(s),
+        "conflict_file" => crate::merge::conflict_file(s, args(input)?),
+        "conflict_resolve" => crate::merge::conflict_resolve(s, args(input)?),
+        "conflict_side" => crate::merge::conflict_side(s, args(input)?),
+        other => Err(ApiError::new("bad-request", format!("unknown command: {other}"))),
+    }
+}
+
+/// Answers to the auth dialog and management of remembered credentials. These commands are repository-independent, so they take no session.
+#[derive(Deserialize)]
+struct GitLocate {
+    /// The path from settings. Empty means not set.
+    #[serde(default)]
+    path: String,
+}
+
+/// Finds git (settings path → `PATH` → usual install locations) and makes it the program every later git command runs.
+/// Repositories already open keep the git they started with until they are opened again.
+fn git_locate(input: GitLocate) -> GitInfo {
+    use ctxcairn_write::locate::{self, Source};
+    let located = locate::locate(&input.path);
+    let mut info = GitInfo {
+        custom_error: located.custom_error.unwrap_or_default(),
+        os: std::env::consts::OS.to_owned(),
+        ..Default::default()
+    };
+    if let Some(found) = located.found {
+        locate::use_program(found.path.clone());
+        info.found = true;
+        info.path = found.path.to_string_lossy().into_owned();
+        info.version = found.version;
+        info.source = match found.source {
+            Source::Custom => "custom",
+            Source::Path => "path",
+            Source::Common => "common",
+        }
+        .to_owned();
+    }
+    info
+}
+
+fn auth(manager: &Manager, command: &str, input: &Value) -> Option<Api<Value>> {
+    if !command.starts_with("auth_") || command == "auth_reset_remote" {
+        return None;
+    }
+    let Some(broker) = manager.broker.as_ref() else {
+        return Some(Err(ApiError::new("git", "could not start the credential broker")));
+    };
+    #[derive(Deserialize)]
+    struct Answer {
+        id: u32,
+        #[serde(default)]
+        value: String,
+        password: Option<String>,
+        #[serde(default)]
+        remember: bool,
+    }
+    #[derive(Deserialize)]
+    struct Id {
+        id: u32,
+    }
+    #[derive(Deserialize)]
+    struct Target {
+        target: Option<String>,
+    }
+    Some(match command {
+        "auth_answer" => args::<Answer>(input.clone()).map(|a| {
+            let answer = ctxcairn_write::askpass::Answer { value: a.value, password: a.password, remember: a.remember };
+            Value::Bool(broker.answer(a.id, answer))
+        }),
+        "auth_cancel" => args::<Id>(input.clone()).map(|i| Value::Bool(broker.cancel(i.id))),
+        "auth_list" => json(
+            broker
+                .remembered()
+                .into_iter()
+                .map(|r| RememberedAuth { kind: r.kind.name().to_owned(), target: r.target, user: r.user })
+                .collect::<Vec<_>>(),
+        ),
+        "auth_forget" => args::<Target>(input.clone()).map(|t| {
+            broker.forget(t.target.as_deref());
+            Value::Null
+        }),
+        other => Err(ApiError::new("bad-request", format!("unknown command: {other}"))),
+    })
+}
+
+fn kind_name(kind: RefKind) -> &'static str {
+    match kind {
+        RefKind::Branch => "branch",
+        RefKind::Remote => "remote",
+        RefKind::Tag => "tag",
+    }
+}
+
+fn summary(session: &Session, snapshot: &Snapshot) -> Summary {
+    let history = &snapshot.pack.history;
+    let t = history.timings;
+    Summary {
+        session: session.id,
+        generation: snapshot.generation,
+        path: session.path.display().to_string(),
+        name: session.name.clone(),
+        commits: history.len() as u32,
+        loading: snapshot.loading,
+        rows: snapshot.view.len() as u32,
+        max_lanes: snapshot.view.layout.max_lanes as u32,
+        refs: history
+            .refs
+            .iter()
+            .map(|r| RefDto {
+                head: history.head_ref.as_deref() == Some(&r.full_name),
+                full_name: r.full_name.clone(),
+                name: r.name.clone(),
+                kind: kind_name(r.kind).to_owned(),
+                target: r.target.to_string(),
+                hidden: r.hidden,
+            })
+            .collect(),
+        filter: snapshot.filter.clone(),
+        refs_ms: t.refs_ms,
+        walk_ms: t.walk_ms,
+        topo_ms: t.topo_ms,
+        layout_ms: snapshot.layout_ms,
+        filter_ms: snapshot.filter_ms,
+        total_ms: snapshot.total_ms,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetView {
+    #[serde(default)]
+    hidden: Vec<String>,
+    #[serde(default)]
+    filter: Filter,
+}
+
+fn set_view(session: &Session, input: SetView) -> Api<Value> {
+    let hidden: HashSet<String> = input.hidden.into_iter().collect();
+    let snapshot = session.set_view(hidden, input.filter).map_err(git)?;
+    json(summary(session, &snapshot))
+}
+
+fn current(session: &Session, generation: u64) -> Api<Arc<Snapshot>> {
+    let snapshot = session.snapshot();
+    if snapshot.generation == generation {
+        Ok(snapshot)
+    } else {
+        Err(ApiError::new("stale", "the graph changed in the meantime"))
+    }
+}
+
+fn row_refs(history: &History, index: u32) -> Vec<RowRef> {
+    history.labels.get(&index).map_or_else(Vec::new, |labels| {
+        labels
+            .iter()
+            .map(|&k| {
+                let r = &history.refs[k as usize];
+                RowRef {
+                    name: r.name.clone(),
+                    kind: kind_name(r.kind).to_owned(),
+                    head: history.head_ref.as_deref() == Some(&r.full_name),
+                }
+            })
+            .collect()
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphRows {
+    generation: u64,
+    offset: usize,
+    limit: usize,
+}
+
+fn graph_rows(session: &Session, input: GraphRows) -> Api<Value> {
+    let snapshot = current(session, input.generation)?;
+    let history = &snapshot.pack.history;
+    let view = &snapshot.view;
+    let end = input.offset.saturating_add(input.limit.min(MAX_PAGE)).min(view.len());
+    let start = input.offset.min(end);
+    let repo = session.repo.to_thread_local();
+    let rows = (start..end)
+        .map(|r| {
+            let h = view.rows[r];
+            let id = history.ids[h as usize];
+            // Even if one commit can't be read, the rest of the rows on screen must be drawn.
+            let (subject, author) = commit::summary(&repo, id).unwrap_or_default();
+            Row {
+                idx: r as u32,
+                id: id.to_string(),
+                lane: view.layout.lane(r) as u32,
+                through: view.layout.through(r),
+                ins: view.layout.ins(r).to_vec(),
+                outs: view.layout.outs(r).to_vec(),
+                parents: history.parent_count(h as usize) as u32,
+                refs: row_refs(history, h),
+                head: history.head == Some(h),
+                subject,
+                author,
+                time: history.time[h as usize],
+            }
+        })
+        .collect();
+    json(Rows { generation: snapshot.generation, rows })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Search {
+    generation: u64,
+    query: String,
+}
+
+fn search(session: &Session, input: Search) -> Api<Value> {
+    let snapshot = current(session, input.generation)?;
+    let query = input.query.trim().to_lowercase();
+    if query.is_empty() {
+        return json(SearchResult { rows: Vec::new(), truncated: false });
+    }
+    let history = &snapshot.pack.history;
+    let texts = session.texts(&snapshot.pack);
+    let mut rows = Vec::new();
+    let mut truncated = false;
+    for (r, &h) in snapshot.view.rows.iter().enumerate() {
+        // Also match by a commit id prefix.
+        if texts.matches(h as usize, &query, "") || history.ids[h as usize].to_string().starts_with(&query) {
+            if rows.len() == MAX_SEARCH_HITS {
+                truncated = true;
+                break;
+            }
+            rows.push(r as u32);
+        }
+    }
+    json(SearchResult { rows, truncated })
+}
+
+#[derive(Deserialize)]
+struct Locate {
+    ids: Vec<String>,
+}
+
+/// Which row on screen a commit id is on now. Used to restore selection and scroll after the graph changes.
+fn locate(session: &Session, input: Locate) -> Api<Value> {
+    let snapshot = session.snapshot();
+    let rows: Vec<Option<u32>> = input
+        .ids
+        .iter()
+        .map(|id| {
+            let id = gix::ObjectId::from_hex(id.as_bytes()).ok()?;
+            snapshot.view.row_of(snapshot.pack.history.position(&id)?)
+        })
+        .collect();
+    json(serde_json::json!({ "generation": snapshot.generation, "rows": rows }))
+}
+
+fn object_id(hex: &str) -> Api<gix::ObjectId> {
+    gix::ObjectId::from_hex(hex.as_bytes()).map_err(|_| ApiError::new("bad-request", format!("not a commit id: {hex}")))
+}
+
+#[derive(Deserialize)]
+struct ById {
+    id: String,
+}
+
+fn commit_detail(session: &Session, input: ById) -> Api<Value> {
+    let id = object_id(&input.id)?;
+    let repo = session.repo.to_thread_local();
+    let d = commit::detail(&repo, id).map_err(git)?;
+    let person = |p: commit::Person| PersonDto { name: p.name, email: p.email, time: p.time, offset: p.offset };
+    let history = &session.snapshot().pack.history;
+    json(CommitDto {
+        id: d.id,
+        message: d.message,
+        author: person(d.author),
+        committer: person(d.committer),
+        parents: d.parents,
+        refs: history.position(&id).map_or_else(Vec::new, |h| row_refs(history, h)),
+    })
+}
+
+fn status_letter(status: Status) -> &'static str {
+    match status {
+        Status::Added => "A",
+        Status::Modified => "M",
+        Status::Deleted => "D",
+        Status::Renamed => "R",
+        Status::Copied => "C",
+    }
+}
+
+fn changes_of(session: &Session, repo: &gix::Repository, commit: &str) -> Api<Arc<Vec<FileChange>>> {
+    let mut cache = session.changes.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((id, list)) = cache.as_ref()
+        && id == commit
+    {
+        return Ok(list.clone());
+    }
+    let list = Arc::new(changes::changed_files(repo, object_id(commit)?).map_err(git)?);
+    *cache = Some((commit.to_owned(), list.clone()));
+    Ok(list)
+}
+
+fn blob_data(repo: &gix::Repository, id: Option<gix::ObjectId>) -> Api<Vec<u8>> {
+    match id {
+        Some(id) => Ok(repo.find_object(id).map_err(git)?.detach().data),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn blob_size(repo: &gix::Repository, id: Option<gix::ObjectId>) -> usize {
+    id.and_then(|id| repo.find_header(id).ok()).map_or(0, |h| h.size() as usize)
+}
+
+fn commit_files(session: &Session, input: ById) -> Api<Value> {
+    let repo = session.repo.to_thread_local();
+    let list = changes_of(session, &repo, &input.id)?;
+    let started = Instant::now();
+    let files = list
+        .iter()
+        .take(MAX_FILES)
+        .map(|c| {
+            let mut dto = FileChangeDto {
+                path: c.path.clone(),
+                old_path: c.old_path.clone(),
+                status: status_letter(c.status).to_owned(),
+                added: None,
+                removed: None,
+                binary: false,
+                submodule: c.submodule,
+            };
+            // Line counts are only computed within a set time, so the list stays fast for commits with thousands of files.
+            let small = blob_size(&repo, c.old_id) <= STATS_MAX_BYTES && blob_size(&repo, c.new_id) <= STATS_MAX_BYTES;
+            if !c.submodule
+                && small
+                && started.elapsed() < STATS_BUDGET
+                && let (Ok(old), Ok(new)) = (blob_data(&repo, c.old_id), blob_data(&repo, c.new_id))
+            {
+                if diff::is_binary(&old) || diff::is_binary(&new) {
+                    dto.binary = true;
+                } else {
+                    let d = diff::diff_lines(&old, &new, 0);
+                    dto.added = Some(d.added);
+                    dto.removed = Some(d.removed);
+                }
+            }
+            dto
+        })
+        .collect();
+    json(CommitFiles { files, total: list.len() as u32 })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiffIn {
+    id: String,
+    path: String,
+    #[serde(default = "default_context")]
+    context: u32,
+    #[serde(default)]
+    force: bool,
+}
+
+fn default_context() -> u32 {
+    3
+}
+
+fn file_diff(session: &Session, input: DiffIn) -> Api<Value> {
+    let repo = session.repo.to_thread_local();
+    let list = changes_of(session, &repo, &input.id)?;
+    let change = list
+        .iter()
+        .find(|c| c.path == input.path)
+        .ok_or_else(|| ApiError::new("not-found", format!("{}: not changed in this commit", input.path)))?;
+    let mut dto = FileDiffDto {
+        path: change.path.clone(),
+        old_path: change.old_path.clone(),
+        status: status_letter(change.status).to_owned(),
+        submodule: change.submodule,
+        old_size: blob_size(&repo, change.old_id) as u64,
+        new_size: blob_size(&repo, change.new_id) as u64,
+        ..Default::default()
+    };
+    if change.submodule {
+        return json(dto);
+    }
+    let old_raw = if !input.force && (dto.old_size + dto.new_size) as usize > DIFF_MAX_BYTES {
+        dto.too_large = true;
+        return json(dto);
+    } else {
+        blob_data(&repo, change.old_id)?
+    };
+    let new_raw = blob_data(&repo, change.new_id)?;
+    let path = change.path.clone();
+    fill_diff(session, &mut dto, &old_raw, &new_raw, &input.id, &path, input.context, input.force);
+    json(dto)
+}
+
+/// Fills `dto` with the diff of two contents and remembers it so syntax highlighting can follow.
+/// Shared by commit diffs and working-change diffs. `owner` is a name identifying whose diff it is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fill_diff(
+    session: &Session,
+    dto: &mut FileDiffDto,
+    old_raw: &[u8],
+    new_raw: &[u8],
+    owner: &str,
+    path: &str,
+    context: u32,
+    force: bool,
+) -> Option<diff::FileDiff> {
+    dto.old_size = old_raw.len() as u64;
+    dto.new_size = new_raw.len() as u64;
+    if !force && old_raw.len() + new_raw.len() > DIFF_MAX_BYTES {
+        dto.too_large = true;
+        return None;
+    }
+    if diff::is_binary(old_raw) || diff::is_binary(new_raw) {
+        dto.binary = true;
+        return None;
+    }
+    let d = diff::diff_lines(old_raw, new_raw, context);
+    dto.old_lines = d.old_lines;
+    dto.new_lines = d.new_lines;
+    dto.added = d.added;
+    dto.removed = d.removed;
+    if !force && d.hunks.iter().map(|h| h.lines.len() as u32).sum::<u32>() > DIFF_MAX_LINES {
+        dto.too_large = true;
+        return None;
+    }
+    // Text for display. Fetched by line number, so it is kept separate from the original byte ranges.
+    let old = text::decode(old_raw, None);
+    let new = text::decode(new_raw, None);
+    let old_index = LineIndex::new(&old.text);
+    let new_index = LineIndex::new(&new.text);
+    dto.encoding = if new_raw.is_empty() { old.encoding } else { new.encoding }.to_owned();
+    dto.hunks = d
+        .hunks
+        .iter()
+        .map(|h| DiffHunk {
+            old_start: h.old_start,
+            old_len: h.old_len,
+            new_start: h.new_start,
+            new_len: h.new_len,
+            lines: h
+                .lines
+                .iter()
+                .map(|l| {
+                    let (k, raw, line) = match l.kind {
+                        LineKind::Context => (" ", old_raw, line_text(&old.text, &old_index, l.old_no)),
+                        LineKind::Del => ("-", old_raw, line_text(&old.text, &old_index, l.old_no)),
+                        LineKind::Add => ("+", new_raw, line_text(&new.text, &new_index, l.new_no)),
+                    };
+                    DiffLine {
+                        k: k.to_owned(),
+                        o: l.old_no,
+                        n: l.new_no,
+                        t: line,
+                        no_eol: raw[l.range.clone()].last() != Some(&b'\n'),
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    let highlightable = old.text.len().max(new.text.len()) <= DIFF_HIGHLIGHT_MAX_BYTES;
+    dto.language = highlightable
+        .then(|| Highlighter::for_path(path, first_line(&new.text, &new_index)))
+        .flatten()
+        .map(|h| h.language().to_owned());
+    *session.open_diff.lock().unwrap_or_else(|e| e.into_inner()) = Some(OpenDiff {
+        commit: owner.to_owned(),
+        path: path.to_owned(),
+        context,
+        old: old.text,
+        new: new.text,
+        diff: d.clone(),
+    });
+    Some(d)
+}
+
+fn first_line<'a>(text: &'a str, index: &LineIndex) -> &'a str {
+    if index.is_empty() { "" } else { index.line(text, 0) }
+}
+
+/// Content of a 1-based line number. Overlong lines are truncated.
+pub(crate) fn line_text(text: &str, index: &LineIndex, number: u32) -> String {
+    let i = number as usize;
+    if i == 0 || i > index.len() {
+        return String::new();
+    }
+    cut(index.line(text, i - 1)).0.to_owned()
+}
+
+/// Truncates at a character boundary. Also returns the number of bytes cut.
+fn cut(line: &str) -> (&str, u32) {
+    if line.len() <= MAX_LINE_BYTES {
+        return (line, 0);
+    }
+    let mut end = MAX_LINE_BYTES;
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&line[..end], (line.len() - end) as u32)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiffTokensIn {
+    id: String,
+    path: String,
+    #[serde(default = "default_context")]
+    context: u32,
+}
+
+/// Syntax highlighting for the diff just viewed. The diff body is shown first and colors follow.
+fn diff_tokens(session: &Session, input: DiffTokensIn) -> Api<Value> {
+    let guard = session.open_diff.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(open) = guard.as_ref().filter(|o| o.commit == input.id && o.path == input.path && o.context == input.context)
+    else {
+        return Err(ApiError::new("stale", "a different diff is open"));
+    };
+    let side = |text: &str, pick: fn(&diff::Line) -> u32| -> (Vec<Vec<u32>>, u32) {
+        let index = LineIndex::new(text);
+        let numbers = open.diff.hunks.iter().flat_map(|h| h.lines.iter().map(pick)).filter(|&n| n > 0);
+        let (Some(min), Some(max)) = (numbers.clone().min(), numbers.max()) else { return (Vec::new(), 0) };
+        match Highlighter::for_path(&input.path, first_line(text, &index)) {
+            Some(mut h) => (h.tokens(text, &index, (min - 1) as usize..max as usize), min),
+            None => (Vec::new(), 0),
+        }
+    };
+    let (old_tokens, old_min) = side(&open.old, |l| if l.kind == LineKind::Add { 0 } else { l.old_no });
+    let (new_tokens, new_min) = side(&open.new, |l| if l.kind == LineKind::Add { l.new_no } else { 0 });
+    let take = |tokens: &[Vec<u32>], min: u32, number: u32| -> Vec<u32> {
+        tokens.get(number.wrapping_sub(min) as usize).cloned().unwrap_or_default()
+    };
+    let hunks = open
+        .diff
+        .hunks
+        .iter()
+        .map(|h| {
+            h.lines
+                .iter()
+                .map(|l| match l.kind {
+                    LineKind::Add => take(&new_tokens, new_min, l.new_no),
+                    _ => take(&old_tokens, old_min, l.old_no),
+                })
+                .collect()
+        })
+        .collect();
+    json(DiffTokens { hunks })
+}
+
+/// Passes the open file with the same key to `f`, or reads it fresh if none is open.
+fn with_file<T>(session: &Session, key: &FileKey, f: impl FnOnce(&mut OpenFile) -> Api<T>) -> Api<T> {
+    let mut guard = session.open_file.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_none_or(|open| open.key != *key) {
+        *guard = Some(OpenFile::load(&session.repo.to_thread_local(), key).map_err(git)?);
+    }
+    f(guard.as_mut().expect("filled just above"))
+}
+
+#[derive(Deserialize)]
+struct FileIn {
+    file: FileKey,
+}
+
+fn file_open(session: &Session, input: FileIn) -> Api<Value> {
+    // Working-folder files are read fresh on every open. Reusing a held copy would hide content saved in the
+    // meantime (edit mode). Follow-up line requests (`file_lines`) use what was read this time.
+    if input.file.commit.is_none() {
+        *session.open_file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    with_file(session, &input.file, |open| {
+        let (kind, image, lfs_size) = match &open.kind {
+            Kind::Text => ("text", None, None),
+            Kind::Binary => ("binary", None, None),
+            Kind::TooLarge => ("too-large", None, None),
+            Kind::LfsPointer { size } => ("lfs", None, Some(*size)),
+            Kind::Image { mime } if open.raw.len() <= blob::MAX_IMAGE_BYTES => {
+                let data = base64::engine::general_purpose::STANDARD.encode(&open.raw);
+                ("image", Some(format!("data:{mime};base64,{data}")), None)
+            }
+            Kind::Image { .. } => ("binary", None, None),
+        };
+        json(FileInfo {
+            path: open.key.path.clone(),
+            kind: kind.to_owned(),
+            size: open.size,
+            lines: open.index.len() as u32,
+            encoding: open.encoding.to_owned(),
+            guessed: open.guessed,
+            had_errors: open.had_errors,
+            language: open.highlighter.as_ref().map(|h| h.language().to_owned()),
+            image,
+            lfs_size,
+        })
+    })
+}
+
+#[derive(Deserialize)]
+struct FileRange {
+    file: FileKey,
+    start: usize,
+    count: usize,
+}
+
+fn file_lines(session: &Session, input: FileRange) -> Api<Value> {
+    with_file(session, &input.file, |open| {
+        let end = input.start.saturating_add(input.count.min(MAX_PAGE)).min(open.index.len());
+        let start = input.start.min(end);
+        let lines = (start..end)
+            .map(|i| {
+                let (t, cut) = cut(open.index.line(&open.text, i));
+                FileLine { t: t.to_owned(), cut }
+            })
+            .collect();
+        json(FileLines { start: start as u32, lines })
+    })
+}
+
+fn file_tokens(session: &Session, input: FileRange) -> Api<Value> {
+    with_file(session, &input.file, |open| {
+        let end = input.start.saturating_add(input.count.min(MAX_PAGE)).min(open.index.len());
+        let start = input.start.min(end);
+        let tokens = match open.highlighter.as_mut() {
+            Some(h) => h.tokens(&open.text, &open.index, start..end),
+            None => Vec::new(),
+        };
+        json(serde_json::json!({ "start": start, "tokens": tokens }))
+    })
+}
+
+#[derive(Deserialize)]
+struct FileSearchIn {
+    file: FileKey,
+    query: String,
+}
+
+fn file_search(session: &Session, input: FileSearchIn) -> Api<Value> {
+    with_file(session, &input.file, |open| {
+        let query = input.query.to_lowercase();
+        let mut lines = Vec::new();
+        let mut truncated = false;
+        if !query.is_empty() {
+            for i in 0..open.index.len() {
+                if open.index.line(&open.text, i).to_lowercase().contains(&query) {
+                    if lines.len() == MAX_SEARCH_HITS {
+                        truncated = true;
+                        break;
+                    }
+                    lines.push(i as u32);
+                }
+            }
+        }
+        json(FileSearch { lines, truncated })
+    })
+}

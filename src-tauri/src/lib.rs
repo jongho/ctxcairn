@@ -1,0 +1,146 @@
+//! App shell. A thin bridge between the UI and the core, with no logic.
+//!
+//! There is a single command, `rpc`. It passes the name and arguments straight to `ctxcairn_session::dispatch` —
+//! the same entry point as the dev bridge, so the UI runs identically in the app and in a browser.
+
+mod window_state;
+
+use ctxcairn_session::{ApiError, Manager};
+use serde_json::Value;
+use tauri::{Emitter, Manager as _, State};
+
+/// Marked `async` so it runs on the thread pool. Otherwise it runs on the main thread
+/// and the window freezes while a repository opens.
+#[tauri::command(async)]
+fn rpc(command: String, args: Value, manager: State<'_, Manager>) -> Result<Value, ApiError> {
+    let started = std::time::Instant::now();
+    let result = ctxcairn_session::dispatch(&manager, &command, args);
+    // During benchmarks, records which command took how long without looking at the window.
+    if std::env::var_os("CTXCAIRN_TRACE").is_some() {
+        let outcome = result.as_ref().map_or_else(|e| e.code, |_| "ok");
+        // Record the time too — to match up what was going on if the app goes down.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let (h, m, s) = ((now / 3600) % 24, (now / 60) % 60, now % 60);
+        eprintln!("rpc {command} {outcome} {:.1}ms @{h:02}:{m:02}:{s:02}Z", started.elapsed().as_secs_f64() * 1000.0);
+    }
+    result
+}
+
+/// Reports the repository given via `CTXCAIRN_REPO` or the first argument, so benchmarks don't need picking by hand.
+#[tauri::command]
+fn initial_repo() -> Option<String> {
+    std::env::var("CTXCAIRN_REPO").ok().or_else(|| std::env::args().nth(1)).filter(|s| !s.is_empty())
+}
+
+/// Localizes the text of items we added to the app menu to the UI language. The menu is built on the Rust side and doesn't know the UI's language setting.
+/// `texts` maps item id → text.
+#[tauri::command]
+fn set_menu_text(app: tauri::AppHandle, texts: std::collections::HashMap<String, String>) {
+    #[cfg(target_os = "macos")]
+    if let Some(menu) = app.menu()
+        && let Ok(subs) = menu.items()
+    {
+        for sub in subs.iter().filter_map(|item| item.as_submenu()) {
+            for (id, text) in &texts {
+                if let Some(item) = sub.get(id.as_str())
+                    && let Some(item) = item.as_menuitem()
+                {
+                    let _ = item.set_text(text);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, texts);
+}
+
+#[cfg(target_os = "macos")]
+const SETTINGS_ID: &str = "settings";
+#[cfg(target_os = "macos")]
+const CLOSE_TAB_ID: &str = "close-tab";
+#[cfg(target_os = "macos")]
+const CLOSE_WINDOW_ID: &str = "close-window";
+
+/// Builds the macOS menu bar. Changes two things from Tauri's default menu.
+///
+/// - Adds "Settings… ⌘," to the app menu (the app-name menu). Mac apps conventionally put settings there.
+///   With the shortcut on a menu item, the menu receives `⌘,` first, so when pressed it tells the UI to open settings.
+/// - `⌘W` closes the current tab, not the window. The default menu binds `⌘W` to "Close Window"
+///   in the File and Window menus, so the window would close before the UI sees the key. Both "Close Window" items are removed and the File menu gets "Close Tab ⌘W" and
+///   "Close Window ⇧⌘W" — the layout of tabbed editors (VS Code, etc.).
+///
+/// Windows and Linux have no menu bar; the UI receives `Ctrl+,` and `Ctrl+W` directly.
+#[cfg(target_os = "macos")]
+fn app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let menu = Menu::default(app)?;
+    let subs: Vec<_> = menu.items()?.into_iter().filter_map(|item| item.as_submenu().cloned()).collect();
+    // The default app menu is [About, ─, Services, …]. Settings and a separator go after About and the separator (Mac app layout).
+    if let Some(sub) = subs.first() {
+        let settings = MenuItem::with_id(app, SETTINGS_ID, "Settings…", true, Some("CmdOrCtrl+,"))?;
+        sub.insert(&settings, 2)?;
+        sub.insert(&PredefinedMenuItem::separator(app)?, 3)?;
+    }
+    // Remove the default "Close Window" (fixed to ⌘W) from every menu. Identified by text — the default menu is built in English.
+    for sub in &subs {
+        for item in sub.items()? {
+            if let Some(predefined) = item.as_predefined_menuitem()
+                && predefined.text().is_ok_and(|text| text == "Close Window")
+            {
+                sub.remove(predefined)?;
+            }
+        }
+    }
+    // The second item of the default menu is the File menu.
+    if let Some(file) = subs.get(1) {
+        let close_tab = MenuItem::with_id(app, CLOSE_TAB_ID, "Close Tab", true, Some("CmdOrCtrl+W"))?;
+        let close_window = MenuItem::with_id(app, CLOSE_WINDOW_ID, "Close Window", true, Some("CmdOrCtrl+Shift+W"))?;
+        file.insert(&close_tab, 0)?;
+        file.insert(&close_window, 1)?;
+    }
+    Ok(menu)
+}
+
+pub use ctxcairn_session::run_askpass_helper;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu).on_menu_event(|app, event| {
+        if event.id() == SETTINGS_ID {
+            let _ = app.emit("open-settings", ());
+        } else if event.id() == CLOSE_TAB_ID {
+            // The screen decides what to close (the current tab in edit mode).
+            let _ = app.emit("close-tab", ());
+        } else if event.id() == CLOSE_WINDOW_ID
+            && let Some(window) = app.get_webview_window("main")
+        {
+            let _ = window.close();
+        }
+    });
+    builder
+        .setup(|app| {
+            let handle = app.handle().clone();
+            // Pass core events (repository changed externally, etc.) straight to the UI.
+            let manager = Manager::new(move |event| {
+                let _ = handle.emit("ctxcairn-event", event);
+            });
+            // Commit data of large repositories is cached here between runs, never inside the repository.
+            if let Ok(dir) = app.path().app_cache_dir() {
+                manager.set_cache_dir(dir.join("commits"));
+            }
+            app.manage(manager);
+            ctxcairn_session::warm_up();
+            // The window is created hidden (`tauri.conf.json`). It is shown after being set to last time's size and position.
+            app.manage(window_state::Remembered::default());
+            if let Some(window) = app.get_webview_window("main") {
+                window_state::restore(&window);
+            }
+            Ok(())
+        })
+        .on_window_event(window_state::on_event)
+        .invoke_handler(tauri::generate_handler![rpc, initial_repo, set_menu_text])
+        .run(tauri::generate_context!())
+        .expect("failed to start the Tauri app");
+}

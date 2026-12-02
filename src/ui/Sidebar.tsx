@@ -1,0 +1,304 @@
+// Branch, remote, and tag lists. Clicking a name goes to that commit; checkboxes toggle it in the graph.
+// Branches are created, switched, renamed, and deleted here.
+
+import { createMemo, createSignal, For, Show } from "solid-js";
+import type { BranchInfo, BranchList, RefDto, Summary } from "../api";
+import { type MessageKey, t } from "../i18n";
+import { copyText, type MenuItem } from "./ContextMenu";
+
+export interface BranchActions {
+  create: (name: string, doSwitch: boolean) => void;
+  switchTo: (name: string) => void;
+  rename: (name: string, to: string) => void;
+  remove: (name: string) => void;
+  /** Merges this branch into the current branch (opens the dialog to choose merge or rebase). */
+  combine: (name: string) => void;
+}
+
+interface Props {
+  summary: Summary;
+  branches: BranchList | undefined;
+  /** Text indicating where a new branch starts (short id of the selected commit). Current position if absent. */
+  newAt: string | undefined;
+  busy: boolean;
+  /** The commit selected in the graph. Refs pointing to it are highlighted. */
+  selectedCommit: string | undefined;
+  actions: BranchActions;
+  /** Replaces the whole set of hidden refs (full names). */
+  onHidden: (hidden: string[]) => void;
+  onJump: (commit: string) => void;
+  /** Opens the context menu. */
+  menu: (event: MouseEvent, items: (MenuItem | null)[]) => void;
+  /** Provides a handle so the "new branch" input can be opened from outside (used by the graph's menu). */
+  handle?: (h: { beginCreate: () => void }) => void;
+}
+
+const GROUPS: { kind: string; title: MessageKey }[] = [
+  { kind: "branch", title: "refs.branches" },
+  { kind: "remote", title: "refs.remotes" },
+  { kind: "tag", title: "refs.tags" },
+];
+
+export default function Sidebar(props: Props) {
+  const [pattern, setPattern] = createSignal("");
+  // One small name input is shared by new branch and rename.
+  const [editing, setEditing] = createSignal<{ rename?: string }>();
+  const [name, setName] = createSignal("");
+  // The last clicked ref. When several refs point to the same commit, the clicked one is shown strongest.
+  const [picked, setPicked] = createSignal("");
+  // The branch being dragged. Dropping it on the current branch merges.
+  const [dragging, setDragging] = createSignal("");
+  const [dropOver, setDropOver] = createSignal(false);
+  const matches = (r: RefDto) => r.name.toLowerCase().includes(pattern().trim().toLowerCase());
+  const shown = createMemo(() => props.summary.refs.filter(matches));
+  const hidden = () => props.summary.refs.filter((r) => r.hidden).map((r) => r.fullName);
+  const info = (ref: RefDto): BranchInfo | undefined => props.branches?.branches.find((b) => b.fullName === ref.fullName);
+
+  function toggle(ref: RefDto) {
+    const now = new Set(hidden());
+    if (ref.hidden) now.delete(ref.fullName);
+    else now.add(ref.fullName);
+    props.onHidden([...now]);
+  }
+
+  function begin(rename?: string) {
+    setName(rename ?? "");
+    setEditing({ rename });
+  }
+
+  props.handle?.({ beginCreate: () => begin() });
+
+  /// Context menu for one ref row. Same actions as the buttons shown on hover, plus copy and hide.
+  function refMenu(event: MouseEvent, ref: RefDto) {
+    const can = !!props.branches && !props.busy;
+    const items: (MenuItem | null)[] = [];
+    if (ref.kind === "branch") {
+      items.push({ label: t("branch.switch"), disabled: !can || ref.head, run: () => props.actions.switchTo(ref.name) });
+    } else if (ref.kind === "remote") {
+      items.push({ label: t("menu.trackAndSwitch"), disabled: !can, run: () => props.actions.switchTo(ref.name) });
+    }
+    if (ref.kind !== "tag") {
+      items.push({ label: t("menu.combine"), disabled: !can || ref.head, run: () => props.actions.combine(ref.name) });
+    }
+    items.push({ label: t("menu.jump"), disabled: ref.hidden, run: () => props.onJump(ref.target) });
+    if (ref.kind === "branch") {
+      items.push(null);
+      items.push({ label: t("branch.rename"), disabled: !can, run: () => begin(ref.name) });
+      items.push({ label: t("branch.delete"), disabled: !can || ref.head, danger: true, run: () => props.actions.remove(ref.name) });
+    }
+    items.push(null);
+    items.push({ label: ref.hidden ? t("menu.show") : t("menu.hide"), run: () => toggle(ref) });
+    // Hide everything except this one. To undo, use "Show all" at the top.
+    items.push({
+      label: t(ref.kind === "tag" ? "menu.onlyTag" : "menu.onlyBranch"),
+      run: () => props.onHidden(props.summary.refs.filter((r) => r.fullName !== ref.fullName).map((r) => r.fullName)),
+    });
+    items.push({ label: t("menu.copyName"), run: () => copyText(ref.name) });
+    props.menu(event, items);
+  }
+
+  function submit(doSwitch: boolean) {
+    const value = name().trim();
+    const mode = editing();
+    if (!value || !mode) return;
+    if (mode.rename) props.actions.rename(mode.rename, value);
+    else props.actions.create(value, doSwitch);
+    setEditing(undefined);
+  }
+
+  return (
+    <aside class="sidebar">
+      <div class="sidebar-tools">
+        <input
+          class="small"
+          type="search"
+          placeholder={t("refs.pattern")}
+          value={pattern()}
+          onInput={(e) => setPattern(e.currentTarget.value)}
+        />
+        <div class="row">
+          <button
+            class="quiet"
+            disabled={!pattern().trim()}
+            onClick={() => props.onHidden(props.summary.refs.filter((r) => !matches(r)).map((r) => r.fullName))}
+          >
+            {t("refs.showOnly")}
+          </button>
+          <button class="quiet" disabled={hidden().length === 0} onClick={() => props.onHidden([])}>
+            {t("refs.showAll")}
+          </button>
+        </div>
+        <Show when={props.branches}>
+          <Show
+            when={editing()}
+            fallback={
+              <button class="secondary small-button" disabled={props.busy} onClick={() => begin()}>
+                + {props.newAt ? t("branch.newAt", { at: props.newAt }) : t("branch.newHead")}
+              </button>
+            }
+          >
+            {(mode) => (
+              <form
+                class="name-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submit(!mode().rename);
+                }}
+              >
+                <input
+                  class="small"
+                  type="text"
+                  placeholder={mode().rename ? `${mode().rename} →` : t("branch.name")}
+                  value={name()}
+                  onInput={(e) => setName(e.currentTarget.value)}
+                  onKeyDown={(e) => e.key === "Escape" && setEditing(undefined)}
+                  ref={(el) => queueMicrotask(() => el.focus())}
+                  spellcheck={false}
+                />
+                <div class="row">
+                  <Show
+                    when={mode().rename}
+                    fallback={
+                      <>
+                        <button type="submit" class="quiet" disabled={!name().trim()}>
+                          {t("branch.createSwitch")}
+                        </button>
+                        <button type="button" class="quiet" disabled={!name().trim()} onClick={() => submit(false)}>
+                          {t("branch.create")}
+                        </button>
+                      </>
+                    }
+                  >
+                    <button type="submit" class="quiet" disabled={!name().trim()}>
+                      {t("branch.rename")}
+                    </button>
+                  </Show>
+                  <button type="button" class="quiet" onClick={() => setEditing(undefined)}>
+                    {t("confirm.cancel")}
+                  </button>
+                </div>
+              </form>
+            )}
+          </Show>
+        </Show>
+      </div>
+      <div class="sidebar-list">
+        <For each={GROUPS}>
+          {(group) => {
+            const refs = () => shown().filter((r) => r.kind === group.kind);
+            return (
+              <Show when={refs().length > 0}>
+                <section>
+                  <h3>
+                    {t(group.title)} <span class="dim">{refs().length}</span>
+                  </h3>
+                  <ul>
+                    <For each={refs()}>
+                      {(ref) => (
+                        <li
+                          classList={{
+                            off: ref.hidden,
+                            head: ref.head,
+                            // While dragging, indicate where it can be dropped (the current branch).
+                            target: ref.head && !!dragging(),
+                            over: ref.head && dropOver(),
+                            // Refs pointing to the selected commit are light; the one clicked directly is strong.
+                            same: !ref.hidden && ref.target === props.selectedCommit,
+                            on: !ref.hidden && ref.target === props.selectedCommit && picked() === ref.fullName,
+                          }}
+                          aria-current={ref.head ? "true" : undefined}
+                          // Dragging a branch onto the current branch merges it.
+                          draggable={group.kind !== "tag" && !ref.head && !ref.hidden && !!props.branches}
+                          onDragStart={(e) => {
+                            setDragging(ref.name);
+                            e.dataTransfer?.setData("text/plain", ref.name);
+                            if (e.dataTransfer) e.dataTransfer.effectAllowed = "link";
+                          }}
+                          onDragEnd={() => (setDragging(""), setDropOver(false))}
+                          onDragOver={(e) => {
+                            if (!ref.head || !dragging()) return;
+                            e.preventDefault();
+                            setDropOver(true);
+                          }}
+                          onDragLeave={() => ref.head && setDropOver(false)}
+                          onDrop={(e) => {
+                            if (!ref.head || !dragging()) return;
+                            e.preventDefault();
+                            const name = dragging();
+                            setDragging("");
+                            setDropOver(false);
+                            props.actions.combine(name);
+                          }}
+                          title={ref.head && dragging() ? t("combine.dropHint") : undefined}
+                          onContextMenu={(e) => {
+                            setPicked(ref.fullName);
+                            refMenu(e, ref);
+                          }}
+                        >
+                          <input type="checkbox" checked={!ref.hidden} onChange={() => toggle(ref)} title={t("refs.toggle")} />
+                          <button
+                            class="ref-name"
+                            title={ref.head ? `${ref.name} — ${t("branch.current")}` : ref.name}
+                            disabled={ref.hidden}
+                            onClick={() => {
+                              setPicked(ref.fullName);
+                              props.onJump(ref.target);
+                            }}
+                            onDblClick={() => group.kind !== "tag" && !ref.head && props.actions.switchTo(ref.name)}
+                          >
+                            <Show when={ref.head}>
+                              <span class="head-mark" aria-hidden="true">
+                                ●
+                              </span>
+                            </Show>
+                            {ref.name}
+                          </button>
+                          <Show when={info(ref)}>
+                            {(b) => (
+                              <span class="track">
+                                <Show when={b().ahead > 0}>
+                                  <span class="plus">↑{b().ahead}</span>
+                                </Show>
+                                <Show when={b().behind > 0}>
+                                  <span class="minus">↓{b().behind}</span>
+                                </Show>
+                                <Show when={b().gone}>
+                                  <span class="dim" title={t("branch.gone")}>
+                                    ⌀
+                                  </span>
+                                </Show>
+                              </span>
+                            )}
+                          </Show>
+                          <Show when={props.branches && group.kind !== "tag"}>
+                            <span class="ref-actions">
+                              <Show when={!ref.head}>
+                                <button class="icon" title={t("branch.switch")} disabled={props.busy} onClick={() => props.actions.switchTo(ref.name)}>
+                                  ⇄
+                                </button>
+                              </Show>
+                              <Show when={group.kind === "branch"}>
+                                <button class="icon" title={t("branch.rename")} disabled={props.busy} onClick={() => begin(ref.name)}>
+                                  ✎
+                                </button>
+                                <Show when={!ref.head}>
+                                  <button class="icon" title={t("branch.delete")} disabled={props.busy} onClick={() => props.actions.remove(ref.name)}>
+                                    ✕
+                                  </button>
+                                </Show>
+                              </Show>
+                            </span>
+                          </Show>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </section>
+              </Show>
+            );
+          }}
+        </For>
+      </div>
+    </aside>
+  );
+}

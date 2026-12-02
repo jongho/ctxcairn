@@ -1,0 +1,134 @@
+//! Working-folder status — what is staged and what isn't.
+//!
+//! Reads `git status --porcelain=v2 -z`. The design calls for reading via gitoxide, but
+//! status alone is left to git: ignore rules, submodules, line-ending conversion, and fsmonitor are intertwined, and
+//! if it differs from git by even one character the whole staging screen becomes untrustworthy.
+
+use crate::git::{Git, GitError};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub path: String,
+    /// Old path if renamed.
+    pub old_path: Option<String>,
+    /// `A` added · `M` modified · `D` deleted · `R` renamed · `C` copied · `T` type changed · `?` untracked · `U` conflicted
+    pub code: char,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Status {
+    /// Branch name. None for a detached HEAD.
+    pub branch: Option<String>,
+    /// HEAD commit. None if there are no commits.
+    pub head: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub staged: Vec<Entry>,
+    pub unstaged: Vec<Entry>,
+    pub untracked: Vec<Entry>,
+    pub conflicted: Vec<Entry>,
+}
+
+pub fn read(git: &Git) -> Result<Status, GitError> {
+    // Keep merely viewing status from rewriting the index — no lock fights with other git commands.
+    let out = git.run(
+        &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
+        None,
+    )?;
+    Ok(parse(&out.stdout))
+}
+
+pub fn parse(raw: &[u8]) -> Status {
+    let mut status = Status::default();
+    let mut records = raw.split(|&b| b == 0).map(|r| String::from_utf8_lossy(r).into_owned());
+    while let Some(record) = records.next() {
+        if let Some(header) = record.strip_prefix("# ") {
+            let (key, value) = header.split_once(' ').unwrap_or((header, ""));
+            match key {
+                "branch.oid" => status.head = (value != "(initial)").then(|| value.to_owned()),
+                "branch.head" => status.branch = (value != "(detached)").then(|| value.to_owned()),
+                "branch.upstream" => status.upstream = Some(value.to_owned()),
+                "branch.ab" => {
+                    let mut parts = value.split(' ');
+                    status.ahead = parts.next().and_then(|a| a.trim_start_matches('+').parse().ok()).unwrap_or(0);
+                    status.behind = parts.next().and_then(|b| b.trim_start_matches('-').parse().ok()).unwrap_or(0);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let kind = record.chars().next();
+        match kind {
+            // "1 XY sub mH mI mW hH hI path" — the path may contain spaces, so split off only the first 8 fields.
+            Some('1') => {
+                let fields: Vec<&str> = record.splitn(9, ' ').collect();
+                if fields.len() == 9 {
+                    push(&mut status, fields[1], fields[8].to_owned(), None);
+                }
+            }
+            // "2 XY sub mH mI mW hH hI score path" is followed by the old path separately.
+            Some('2') => {
+                let fields: Vec<&str> = record.splitn(10, ' ').collect();
+                let old = records.next();
+                if fields.len() == 10 {
+                    push(&mut status, fields[1], fields[9].to_owned(), old);
+                }
+            }
+            Some('u') => {
+                let fields: Vec<&str> = record.splitn(11, ' ').collect();
+                if fields.len() == 11 {
+                    status.conflicted.push(Entry { path: fields[10].to_owned(), old_path: None, code: 'U' });
+                }
+            }
+            Some('?') => status.untracked.push(Entry { path: record[2..].to_owned(), old_path: None, code: '?' }),
+            _ => {}
+        }
+    }
+    status
+}
+
+/// In `XY`, X is the staged change and Y the working-folder change. `.` means unchanged.
+fn push(status: &mut Status, xy: &str, path: String, old_path: Option<String>) {
+    let mut codes = xy.chars();
+    let (x, y) = (codes.next().unwrap_or('.'), codes.next().unwrap_or('.'));
+    if x != '.' {
+        // The old path of a rename concerns the staged side.
+        status.staged.push(Entry { path: path.clone(), old_path: old_path.clone().filter(|_| x == 'R' || x == 'C'), code: x });
+    }
+    if y != '.' {
+        status.unstaged.push(Entry { path, old_path: old_path.filter(|_| y == 'R' || y == 'C'), code: y });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_headers_and_every_record_kind() {
+        let raw = b"# branch.oid 1234abcd\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0\
+1 M. N... 100644 100644 100644 aaa bbb staged.txt\0\
+1 .M N... 100644 100644 100644 aaa aaa with space.txt\0\
+1 MM N... 100644 100644 100644 aaa bbb both.txt\0\
+2 R. N... 100644 100644 100644 aaa aaa R100 new name.txt\0old name.txt\0\
+1 .D N... 100644 100644 000000 aaa aaa gone.txt\0\
+u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
+? \xed\x95\x9c\xea\xb8\x80.txt\0";
+        let s = parse(raw);
+        assert_eq!((s.branch.as_deref(), s.head.as_deref()), (Some("main"), Some("1234abcd")));
+        assert_eq!((s.upstream.as_deref(), s.ahead, s.behind), (Some("origin/main"), 2, 1));
+        let names = |list: &[Entry]| list.iter().map(|e| format!("{}{}", e.code, e.path)).collect::<Vec<_>>();
+        assert_eq!(names(&s.staged), ["Mstaged.txt", "Mboth.txt", "Rnew name.txt"]);
+        assert_eq!(names(&s.unstaged), ["Mwith space.txt", "Mboth.txt", "Dgone.txt"]);
+        assert_eq!(s.staged[2].old_path.as_deref(), Some("old name.txt"));
+        assert_eq!(names(&s.conflicted), ["Ufight.txt"]);
+        assert_eq!(names(&s.untracked), ["?한글.txt"]);
+    }
+
+    #[test]
+    fn repository_without_commits_or_branch() {
+        let s = parse(b"# branch.oid (initial)\0# branch.head (detached)\0");
+        assert_eq!((s.head, s.branch), (None, None));
+    }
+}

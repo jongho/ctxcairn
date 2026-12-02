@@ -1,0 +1,14 @@
+[package]
+name = "ctxcairn-read"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+chardetng = "1.0.0"
+encoding_rs = "0.8.44"
+gix.workspace = true
+memchr = "2.8.3"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }

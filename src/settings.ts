@@ -1,0 +1,158 @@
+// User settings, kept in browser storage (localStorage).
+
+import { createEffect, createRoot } from "solid-js";
+import { createStore } from "solid-js/store";
+import type { Language } from "./i18n";
+
+export interface Settings {
+  language: Language;
+  /** The three fonts. Empty means the default font. Names are written exactly as the font is named on the OS. */
+  /** UI font — tree, menus, buttons, lists. */
+  fontUi: string;
+  /** Body font — text for reading, like rendered documents and commit messages. */
+  fontText: string;
+  /** Code font — editor, diff, file view, commit ids. */
+  fontCode: string;
+  /** Screen colors. `system` follows the OS light/dark setting. */
+  theme: Theme;
+  diffMode: "unified" | "split";
+  filesView: "list" | "tree";
+  sidebarWidth: number;
+  detailWidth: number;
+  bottomHeight: number;
+  /** Graph column width. 0 sizes it automatically to the lane count. */
+  graphWidth: number;
+  showSidebar: boolean;
+  showDetail: boolean;
+  showBottom: boolean;
+  lastRepo: string;
+  /** The git program, or the folder holding it. Empty finds git automatically (PATH, then usual install locations). */
+  gitPath: string;
+  /** Notice working-folder file changes immediately. When off, reread only when returning to the app window. */
+  watchWorktree: boolean;
+  /** Current screen mode. */
+  mode: Mode;
+  /** Mode at app launch. `last` opens in the last mode. */
+  startMode: Mode | "last";
+  /** Zoom. 1 is 100%. */
+  zoom: number;
+  /** Edit mode — save when typing pauses. When off, save only with Ctrl/⌘ S. */
+  autoSave: boolean;
+  /** Edit mode — hide files git ignores in the tree. */
+  hideIgnored: boolean;
+  /** Edit mode — show the outline and the list of documents pointing to this one. */
+  showOutline: boolean;
+  editTreeWidth: number;
+  /** Show edit mode's left panel (explorer, search). */
+  showEditSide: boolean;
+  /** Edit mode view — wrap long lines at the screen width. */
+  viewWrap: boolean;
+  /** Edit mode view — show JSON, YAML, and XML prettified (indented and foldable). */
+  viewPretty: boolean;
+  /** Edit mode — text width of rendered Markdown. Narrow (readable line length), wide, or window width. */
+  mdWidth: "narrow" | "wide" | "full";
+  /** Edit-mode screen per repository — open tabs, selected tab, expanded folders. Keyed by repository path. */
+  editState: Record<string, EditState>;
+  /** Registered repositories. List order is display order. */
+  repos: RepoEntry[];
+  /** Paths of recently opened repositories (most recent first). Used for quick switch order. */
+  recentRepos: string[];
+}
+
+export interface EditState {
+  tabs: { path: string; pinned: boolean }[];
+  active: string;
+  expanded: string[];
+}
+
+export interface RepoEntry {
+  path: string;
+  name: string;
+  /** Group name. Empty string if none. */
+  group: string;
+  favorite: boolean;
+}
+
+export type Theme = "system" | "light" | "dark";
+
+/** Screen modes. When adding a mode, add it here and to the mode list in `App.tsx`. */
+export type Mode = "git" | "edit";
+
+const KEY = "ctxcairn.settings.v1";
+
+function load(): Settings {
+  const defaults: Settings = {
+    // Initially follows the OS language. If unknown or unsupported, i18n shows English.
+    language: (navigator.language ?? "").slice(0, 2).toLowerCase() as Language,
+    fontUi: "",
+    fontText: "",
+    fontCode: "",
+    theme: "system",
+    diffMode: "unified",
+    filesView: "list",
+    sidebarWidth: 220,
+    detailWidth: 380,
+    bottomHeight: 340,
+    graphWidth: 0,
+    showSidebar: true,
+    showDetail: true,
+    showBottom: true,
+    lastRepo: "",
+    gitPath: "",
+    watchWorktree: true,
+    mode: "git",
+    startMode: "last",
+    zoom: 1,
+    autoSave: true,
+    hideIgnored: false,
+    showOutline: true,
+    editTreeWidth: 260,
+    showEditSide: true,
+    viewWrap: false,
+    viewPretty: false,
+    mdWidth: "narrow",
+    editState: {},
+    repos: [],
+    recentRepos: [],
+  };
+  try {
+    // Even if the stored value is corrupt or storage is unavailable, it starts with defaults.
+    const saved: Settings = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    // If a start mode is set, open in that mode regardless of the last mode.
+    if (saved.startMode !== "last") saved.mode = saved.startMode;
+    return saved;
+  } catch {
+    return defaults;
+  }
+}
+
+/// Removes characters from a font name that would break CSS. The name is wrapped in quotes as one unit.
+export const cleanFont = (name: string) => name.replace(/["'\\;{}<>]/g, "").trim().slice(0, 80);
+
+export const [settings, setSettings] = createStore<Settings>(load());
+
+createRoot(() => {
+  createEffect(() => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(settings));
+    } catch {
+      // Failing to save doesn't stop this run.
+    }
+    document.documentElement.lang = settings.language;
+    // Fonts override the CSS variables. The default fonts are appended after the chosen one so characters missing from that
+    // font (Hangul, etc.) still render, as they do on PCs without the font installed.
+    const root = document.documentElement.style;
+    for (const [name, value] of [
+      ["--font", settings.fontUi],
+      ["--text", settings.fontText],
+      ["--mono", settings.fontCode],
+    ] as const) {
+      const family = cleanFont(value);
+      if (family) root.setProperty(name, `"${family}", var(${name}-default)`);
+      else root.removeProperty(name);
+    }
+    // CSS picks colors from this attribute. When following the system, the attribute is removed and @media takes over.
+    if (settings.theme === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = settings.theme;
+  });
+});

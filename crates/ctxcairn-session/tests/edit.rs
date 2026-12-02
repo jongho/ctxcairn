@@ -1,0 +1,567 @@
+//! Edit mode — reading folders, Markdown preview, reading and saving text, search, file operations.
+
+#[path = "../../../fixtures/support.rs"]
+mod support;
+
+use ctxcairn_session::{ApiError, Manager, dispatch};
+use serde_json::{Value, json};
+
+struct Repo {
+    fixture: support::Fixture,
+    manager: Manager,
+    session: u64,
+}
+
+fn open(tag: &str) -> Repo {
+    let fixture = support::Fixture::new(tag);
+    let manager = Manager::new(|_| {});
+    let summary = dispatch(&manager, "open_repo", json!({ "path": fixture.dir })).unwrap();
+    Repo { session: summary["session"].as_u64().unwrap(), fixture, manager }
+}
+
+impl Repo {
+    fn call(&self, command: &str, mut input: Value) -> Result<Value, ApiError> {
+        input["session"] = json!(self.session);
+        dispatch(&self.manager, command, input)
+    }
+
+    fn bytes(&self, path: &str) -> Vec<u8> {
+        std::fs::read(self.fixture.dir.join(path)).unwrap()
+    }
+
+    fn put(&self, path: &str, bytes: &[u8]) {
+        let full = self.fixture.dir.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, bytes).unwrap();
+    }
+
+    /// Edits the read text with `edit` and saves it with the settings it was opened with.
+    fn edit(&self, path: &str, edit: impl FnOnce(&str) -> String) -> Result<Value, ApiError> {
+        let file = self.call("text_read", json!({ "path": path })).unwrap();
+        assert_eq!(file["reason"], "", "{path} must be editable");
+        self.call(
+            "text_write",
+            json!({
+                "path": path,
+                "text": edit(file["text"].as_str().unwrap()),
+                "encoding": file["encoding"],
+                "eol": file["eol"],
+                "bom": file["bom"],
+                "token": file["token"],
+            }),
+        )
+    }
+
+    fn temp_files(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut stack = vec![self.fixture.dir.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name == ".git" {
+                    continue;
+                }
+                if entry.path().is_dir() {
+                    stack.push(entry.path());
+                } else if name.contains(".ctxcairn-") {
+                    found.push(name);
+                }
+            }
+        }
+        found
+    }
+}
+
+#[test]
+fn a_folder_is_read_one_level_at_a_time() {
+    let r = open("e-dir");
+    r.put(".gitignore", b"build/\n*.log\n");
+    r.put("build/out.bin", b"x");
+    r.put("debug.log", b"x");
+    r.put("src/deep/a.txt", b"x");
+    let listed = r.call("dir_list", json!({ "path": "" })).unwrap();
+    let names: Vec<(String, bool, bool)> = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["name"].as_str().unwrap().to_owned(), e["dir"].as_bool().unwrap(), e["ignored"].as_bool().unwrap()))
+        .collect();
+    assert!(!names.iter().any(|(n, _, _)| n == ".git"), ".git is not shown");
+    // Folders first.
+    let first_file = names.iter().position(|(_, dir, _)| !dir).unwrap();
+    assert!(names[..first_file].iter().all(|(_, dir, _)| *dir) && names[first_file..].iter().all(|(_, dir, _)| !dir), "{names:?}");
+    let flag = |name: &str| names.iter().find(|(n, _, _)| n == name).unwrap().2;
+    assert!(flag("build") && flag("debug.log"), "ignored entries are flagged: {names:?}");
+    assert!(!flag("src") && !flag("digits.txt") && !flag(".gitignore"));
+
+    // Only expanded folders are read. Paths are from the working folder.
+    let inner = r.call("dir_list", json!({ "path": "src" })).unwrap();
+    assert_eq!(inner["entries"][0]["path"], "src/deep");
+    let korean = r.call("dir_list", json!({ "path": "문서" })).unwrap();
+    assert_eq!(korean["entries"][0]["path"], "문서/읽어보기.md");
+    assert_eq!(r.call("dir_list", json!({ "path": "없는 폴더" })).unwrap_err().code, "not-found");
+}
+
+#[test]
+fn paths_cannot_leave_the_working_folder() {
+    let r = open("e-escape");
+    let outside = std::env::temp_dir().join(format!("ctxcairn-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "밖의 파일\n").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, r.fixture.dir.join("link-dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), r.fixture.dir.join("link-file")).unwrap();
+    }
+    let absolute = outside.join("secret.txt");
+    let mut tries: Vec<String> = vec!["../x.txt".into(), "a/../../x.txt".into(), absolute.to_str().unwrap().into(), ".git/config".into(), ".GIT/config".into()];
+    if cfg!(unix) {
+        tries.push("link-dir/secret.txt".into());
+        tries.push("link-dir/new.txt".into());
+    }
+    for path in &tries {
+        for command in ["text_read", "md_render", "dir_list", "file_delete"] {
+            let error = r.call(command, json!({ "path": path })).unwrap_err();
+            assert_eq!(error.code, "bad-request", "{command} {path}: {}", error.message);
+        }
+        let write = r.call("text_write", json!({ "path": path, "text": "덮어쓰기", "force": true })).unwrap_err();
+        assert_eq!(write.code, "bad-request", "text_write {path}");
+        assert_eq!(r.call("file_create", json!({ "path": path })).unwrap_err().code, "bad-request");
+        assert_eq!(r.call("file_rename", json!({ "from": "digits.txt", "to": path })).unwrap_err().code, "bad-request");
+    }
+    // A link pointing to a file can't be read (it's outside) or overwritten.
+    #[cfg(unix)]
+    assert_eq!(r.call("text_write", json!({ "path": "link-file", "text": "x", "force": true })).unwrap_err().code, "bad-request");
+    assert_eq!(std::fs::read_to_string(outside.join("secret.txt")).unwrap(), "밖의 파일\n");
+    assert!(!outside.join("new.txt").exists() && !outside.join("x.txt").exists());
+    assert!(r.fixture.dir.join("digits.txt").exists());
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[test]
+fn saving_one_changed_character_changes_one_line_whatever_the_file() {
+    let r = open("e-save");
+    // Also check UTF-8 with a BOM, and a file with several trailing newlines.
+    r.put("bom.txt", b"\xEF\xBB\xBFfirst\nsecond\n");
+    r.put("tail.txt", b"a\nb\n\n\n");
+    r.fixture.git(&["add", "bom.txt", "tail.txt"]);
+    r.fixture.git(&["commit", "-q", "-m", "더 본다"]);
+
+    for path in ["crlf.txt", "legacy.c", "no-eol.txt", "bom.txt", "tail.txt", "digits.txt", "문서/읽어보기.md"] {
+        let before = r.bytes(path);
+        // Saving without edits must not change a single byte.
+        r.edit(path, |text| text.to_owned()).unwrap();
+        assert_eq!(r.bytes(path), before, "{path}: changed even though saved as is");
+
+        // Change the first character of the first line.
+        r.edit(path, |text| {
+            let mut chars = text.chars();
+            let first = chars.next().unwrap();
+            format!("{}{}", if first == 'X' { 'Y' } else { 'X' }, chars.as_str())
+        })
+        .unwrap();
+        let stat = r.fixture.git_text(&["diff", "--numstat", "--", path]);
+        let mut cells = stat.split_whitespace();
+        assert_eq!((cells.next(), cells.next()), (Some("1"), Some("1")), "{path}: only one line should change — {stat:?}");
+        // Line endings, trailing newlines, and BOM are unchanged.
+        let after = r.bytes(path);
+        assert_eq!(after.len(), before.len(), "{path}: length changed");
+        assert_eq!(after.ends_with(b"\n"), before.ends_with(b"\n"), "{path}");
+        assert_eq!(after.windows(2).filter(|w| w == b"\r\n").count(), before.windows(2).filter(|w| w == b"\r\n").count(), "{path}");
+        assert_eq!(after.starts_with(b"\xEF\xBB\xBF"), before.starts_with(b"\xEF\xBB\xBF"), "{path}");
+    }
+    assert!(r.temp_files().is_empty(), "temp files were left behind: {:?}", r.temp_files());
+
+    // Adding Hangul to a CP949 file keeps it CP949.
+    r.edit("legacy.c", |text| format!("{text}// 더한 줄\n")).unwrap();
+    let bytes = r.bytes("legacy.c");
+    assert!(std::str::from_utf8(&bytes).is_err(), "must not turn into UTF-8");
+    let read = r.call("text_read", json!({ "path": "legacy.c" })).unwrap();
+    assert!(read["text"].as_str().unwrap().ends_with("// 더한 줄\n"));
+}
+
+#[test]
+fn a_failed_save_leaves_the_original_whole() {
+    let r = open("e-atomic");
+    let before = r.bytes("legacy.c");
+    // A character CP949 can't represent. Saving is refused and the file is unchanged.
+    let refused = r.edit("legacy.c", |text| format!("{text}// 🦑\n")).unwrap_err();
+    assert_eq!(refused.code, "encoding", "{}", refused.message);
+    assert_eq!(r.bytes("legacy.c"), before);
+    assert!(r.temp_files().is_empty());
+
+    // A temp file left by a crash mid-save doesn't block the next save. The original stays intact until then.
+    let stale = format!(".digits.txt.ctxcairn-{}.tmp", std::process::id());
+    r.put(&stale, b"half written");
+    let original = r.bytes("digits.txt");
+    assert!(!original.starts_with(b"half"));
+    r.edit("digits.txt", |text| text.replacen("one", "ONE", 1)).unwrap();
+    assert!(r.bytes("digits.txt").starts_with(b"ONE\n"));
+    assert!(r.temp_files().is_empty(), "{:?}", r.temp_files());
+
+    // The executable bit isn't lost.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        r.put("run.sh", b"#!/bin/sh\necho hi\n");
+        std::fs::set_permissions(r.fixture.dir.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.edit("run.sh", |text| text.replace("hi", "hello")).unwrap();
+        let mode = std::fs::metadata(r.fixture.dir.join("run.sh")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+}
+
+#[test]
+fn a_file_changed_outside_is_not_overwritten() {
+    let r = open("e-outside");
+    let opened = r.call("text_read", json!({ "path": "digits.txt" })).unwrap();
+    r.put("digits.txt", "밖에서 고친 내용\n".as_bytes());
+    let mine = json!({ "path": "digits.txt", "text": "내가 고친 내용\n", "encoding": opened["encoding"], "eol": opened["eol"], "token": opened["token"] });
+    let refused = r.call("text_write", mine.clone()).unwrap_err();
+    assert_eq!(refused.code, "changed-on-disk");
+    assert_eq!(String::from_utf8(r.bytes("digits.txt")).unwrap(), "밖에서 고친 내용\n");
+
+    // Asking to overwrite with mine does overwrite. Saving can continue with the returned stamp.
+    let mut forced = mine;
+    forced["force"] = json!(true);
+    let saved = r.call("text_write", forced).unwrap();
+    assert_eq!(String::from_utf8(r.bytes("digits.txt")).unwrap(), "내가 고친 내용\n");
+    let again = json!({ "path": "digits.txt", "text": "이어서\n", "token": saved["token"] });
+    r.call("text_write", again).unwrap();
+
+    // A file deleted in the meantime also counts as "changed".
+    let opened = r.call("text_read", json!({ "path": "crlf.txt" })).unwrap();
+    std::fs::remove_file(r.fixture.dir.join("crlf.txt")).unwrap();
+    let gone = r.call("text_write", json!({ "path": "crlf.txt", "text": "x", "token": opened["token"] })).unwrap_err();
+    assert_eq!(gone.code, "changed-on-disk");
+    assert!(!r.fixture.dir.join("crlf.txt").exists());
+}
+
+#[test]
+fn files_that_cannot_be_edited_say_why() {
+    let r = open("e-reasons");
+    r.put("mixed.txt", b"unix\nwindows\r\nunix again\n");
+    r.put("old-mac.txt", b"one\rtwo\r");
+    r.put("broken.txt", b"good \xFF\xFE\xFD bad \x80\x81 bytes that are no encoding \xC3\x28");
+    let big = vec![b'a'; 5 * 1024 * 1024 + 1];
+    r.put("big.txt", &big);
+    let reason = |path: &str| r.call("text_read", json!({ "path": path })).unwrap()["reason"].as_str().unwrap().to_owned();
+    assert_eq!(reason("mixed.txt"), "mixed-eol");
+    assert_eq!(reason("old-mac.txt"), "mixed-eol");
+    assert_eq!(reason("blob.bin"), "binary");
+    assert_eq!(reason("big.txt"), "too-large");
+    assert_eq!(reason("digits.txt"), "");
+    assert_eq!(reason("crlf.txt"), "");
+    assert_eq!(r.call("text_read", json!({ "path": "crlf.txt" })).unwrap()["eol"], "crlf");
+    assert_eq!(r.call("text_read", json!({ "path": "문서" })).unwrap_err().code, "bad-request");
+}
+
+#[test]
+fn markdown_from_a_file_is_rendered_safely() {
+    let r = open("e-md");
+    r.put("docs/guide.md", "# 안내\n\n<script>alert(1)</script>\n\n![그림](../pic.png) ![밖](https://example.test/x.png)\n\n[다른 문서](other.md) · [[위키]]\n".as_bytes());
+    let rendered = r.call("md_render", json!({ "path": "docs/guide.md" })).unwrap();
+    let html = rendered["html"].as_str().unwrap();
+    assert!(!html.contains("<script"), "{html}");
+    assert!(html.contains("<img class=\"md-image\" data-path=\"../pic.png\""), "{html}");
+    assert_eq!(html.matches("<img").count(), 1, "internet images are not made into images:\n{html}");
+    assert_eq!(rendered["headings"][0]["text"], "안내");
+    assert_eq!(rendered["links"], json!(["other.md", "위키"]));
+    // Documents written in CP949 are read too.
+    let (cp949, _, _) = ctxcairn_read::text::Encoding::for_label(b"euc-kr").unwrap().encode("# 한글 제목\n\n본문입니다. 충분히 긴 한글 문장이어야 인코딩을 맞게 짐작한다.\n");
+    r.put("docs/old.md", &cp949);
+    assert_eq!(r.call("md_render", json!({ "path": "docs/old.md" })).unwrap()["headings"][0]["text"], "한글 제목");
+}
+
+#[test]
+fn names_and_search_agree_with_git() {
+    let r = open("e-find");
+    r.put(".gitignore", b"ignored/\n");
+    r.put("ignored/secret.txt", b"five here too\n");
+    r.put("new/untracked.txt", b"line one\nfive is here\n");
+    let names = r.call("file_names", json!({})).unwrap();
+    let names: Vec<&str> = names["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+    let mut expected: Vec<String> =
+        r.fixture.git_text(&["-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard"]).lines().map(str::to_owned).collect();
+    expected.sort();
+    assert_eq!(names, expected);
+    assert!(names.contains(&"new/untracked.txt") && names.contains(&"문서/읽어보기.md") && !names.contains(&"ignored/secret.txt"));
+
+    // Finds the same lines as `git grep`.
+    for (query, case_sensitive) in [("five", true), ("FIVE", false), ("THREE", true), ("없는 글", true), ("a.b", true)] {
+        let found = r.call("find_in_files", json!({ "query": query, "caseSensitive": case_sensitive })).unwrap();
+        let ours: Vec<String> = found["hits"].as_array().unwrap().iter().map(|h| format!("{}:{}:{}", h["path"].as_str().unwrap(), h["line"], h["text"].as_str().unwrap())).collect();
+        let mut args = vec!["-c", "core.quotePath=false", "grep", "-n", "-I", "--untracked", "--no-color", "-F"];
+        if !case_sensitive {
+            args.push("-i");
+        }
+        args.extend(["-e", query]);
+        // With no matching line git exits with 1 and the helper treats it as failure. Then the result is empty.
+        let theirs: Vec<String> = std::process::Command::new("git")
+            .current_dir(&r.fixture.dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("LC_ALL", "C")
+            .args(&args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect())
+            .unwrap();
+        assert_eq!(ours, theirs, "{query}");
+    }
+    let five = r.call("find_in_files", json!({ "query": "five", "caseSensitive": true })).unwrap();
+    let paths: Vec<&str> = five["hits"].as_array().unwrap().iter().map(|h| h["path"].as_str().unwrap()).collect();
+    assert!(paths.contains(&"new/untracked.txt") && !paths.contains(&"ignored/secret.txt"), "{paths:?}");
+    // Given a folder, searches only under it.
+    let scoped = r.call("find_in_files", json!({ "query": "five", "dir": "new" })).unwrap();
+    assert_eq!(scoped["hits"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn files_are_created_renamed_moved_and_sent_to_the_trash() {
+    let r = open("e-files");
+    r.call("file_create", json!({ "path": "notes/새 문서.md" })).unwrap();
+    assert_eq!(r.bytes("notes/새 문서.md"), b"");
+    assert_eq!(r.call("file_create", json!({ "path": "notes/새 문서.md" })).unwrap_err().code, "bad-request");
+    r.call("file_create", json!({ "path": "empty-dir", "dir": true })).unwrap();
+    assert!(r.fixture.dir.join("empty-dir").is_dir());
+
+    // Rename and move to another folder. Existing ones are not overwritten.
+    r.call("file_rename", json!({ "from": "notes/새 문서.md", "to": "notes/고친 이름.md" })).unwrap();
+    r.call("file_rename", json!({ "from": "notes/고친 이름.md", "to": "moved/deep/doc.md" })).unwrap();
+    assert!(r.fixture.dir.join("moved/deep/doc.md").exists() && !r.fixture.dir.join("notes/고친 이름.md").exists());
+    let clash = r.call("file_rename", json!({ "from": "digits.txt", "to": "crlf.txt" })).unwrap_err();
+    assert_eq!(clash.code, "bad-request");
+    assert!(r.fixture.dir.join("digits.txt").exists());
+    assert_eq!(r.call("file_rename", json!({ "from": "moved", "to": "moved/deep/inside" })).unwrap_err().code, "bad-request");
+    assert_eq!(r.call("file_rename", json!({ "from": "없는 파일", "to": "x" })).unwrap_err().code, "not-found");
+
+    // Deleting removes it from the working folder and it's in the OS trash.
+    let unique = format!("ctxcairn-trash-test-{}.txt", std::process::id());
+    r.put(&unique, b"trash me\n");
+    r.call("file_delete", json!({ "path": unique })).unwrap();
+    assert!(!r.fixture.dir.join(&unique).exists());
+    #[cfg(target_os = "macos")]
+    {
+        let trashed = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".Trash").join(&unique);
+        assert!(trashed.exists(), "not in the trash: {}", trashed.display());
+        // Clean up so the test doesn't clutter the user's trash.
+        let _ = std::fs::remove_file(trashed);
+    }
+    assert_eq!(r.call("file_delete", json!({ "path": "" })).unwrap_err().code, "bad-request");
+    assert_eq!(r.call("file_delete", json!({ "path": unique })).unwrap_err().code, "not-found");
+
+    // What was done stays in the operation history. It isn't undoable.
+    let history = r.call("op_history", json!({})).unwrap();
+    let kinds: Vec<(&str, &str)> =
+        history["entries"].as_array().unwrap().iter().map(|e| (e["kind"].as_str().unwrap(), e["reason"].as_str().unwrap())).collect();
+    assert_eq!(&kinds[..3], [("file-delete", "trash"), ("file-rename", "file"), ("file-rename", "file")]);
+    assert!(history["undo"].is_null());
+}
+
+#[test]
+fn json_and_xml_are_shown_indented_without_changing_the_file() {
+    let r = open("e-pretty");
+    let minified = "{\"name\":\"ctxcairn\",\"n\":1.0,\"list\":[1,2]}";
+    r.put("data/min.json", minified.as_bytes());
+    r.put("data/doc.xml", b"<root><item>one</item><empty/></root>");
+    r.put("data/conf.yaml", b"a:\n  - 1\n");
+    r.put("data/broken.json", b"{\"a\": [1, 2}");
+    r.put("data/win.json", b"{\r\n\"a\":1\r\n}\r\n");
+
+    let pretty = r.call("text_view", json!({ "path": "data/min.json", "pretty": true })).unwrap();
+    assert_eq!((pretty["kind"].as_str(), pretty["formatted"].as_bool()), (Some("json"), Some(true)));
+    assert_eq!(pretty["text"], "{\n  \"name\": \"ctxcairn\",\n  \"n\": 1.0,\n  \"list\": [\n    1,\n    2\n  ]\n}\n");
+    // Display only. The file is unchanged.
+    assert_eq!(r.bytes("data/min.json"), minified.as_bytes());
+
+    // With prettifying off, the original comes as is (for wrapped viewing).
+    let plain = r.call("text_view", json!({ "path": "data/min.json" })).unwrap();
+    assert_eq!((plain["text"].as_str(), plain["formatted"].as_bool()), (Some(minified), Some(false)));
+
+    let xml = r.call("text_view", json!({ "path": "data/doc.xml", "pretty": true })).unwrap();
+    assert_eq!(xml["text"], "<root>\n  <item>one</item>\n  <empty/>\n</root>\n");
+    // YAML stays as is since indentation is its syntax. Only the kind is reported.
+    let yaml = r.call("text_view", json!({ "path": "data/conf.yaml", "pretty": true })).unwrap();
+    assert_eq!((yaml["kind"].as_str(), yaml["text"].as_str()), (Some("yaml"), Some("a:\n  - 1\n")));
+
+    // With invalid syntax, the original is shown and the reason given.
+    let broken = r.call("text_view", json!({ "path": "data/broken.json", "pretty": true })).unwrap();
+    assert_eq!(broken["formatted"], false);
+    assert!(!broken["note"].as_str().unwrap().is_empty());
+    assert_eq!(broken["text"], "{\"a\": [1, 2}");
+
+    // A file of no supported kind, a file with CRLF line endings, a file that can't be returned whole.
+    let other = r.call("text_view", json!({ "path": "digits.txt", "pretty": true })).unwrap();
+    assert_eq!((other["kind"].as_str(), other["formatted"].as_bool()), (Some(""), Some(false)));
+    assert_eq!(r.call("text_view", json!({ "path": "data/win.json" })).unwrap()["text"], "{\n\"a\":1\n}\n");
+    assert_eq!(r.call("text_view", json!({ "path": "blob.bin" })).unwrap()["reason"], "binary");
+    assert_eq!(r.call("text_view", json!({ "path": "../x.json" })).unwrap_err().code, "bad-request");
+}
+
+#[test]
+fn a_files_history_follows_renames_and_agrees_with_git() {
+    let r = open("e-history");
+    // In the fixture repository `digits.txt` was renamed from `numbers.txt`.
+    let history = r.call("file_history", json!({ "path": "digits.txt" })).unwrap();
+    let commits = history["commits"].as_array().unwrap();
+    let ours: Vec<String> = commits.iter().map(|c| c["id"].as_str().unwrap().to_owned()).collect();
+    let theirs: Vec<String> = r.fixture.git_text(&["log", "--follow", "--date-order", "--format=%H", "--", "digits.txt"]).lines().map(str::to_owned).collect();
+    assert_eq!(ours, theirs);
+    assert!(ours.len() >= 3, "commits from before the rename are included: {history}");
+    assert_eq!(history["more"], false);
+
+    // The renaming commit has the old path, and older commits appear under the old name.
+    let renamed = commits.iter().find(|c| c["status"] == "R").unwrap_or_else(|| panic!("no renaming commit: {history}"));
+    assert_eq!((renamed["path"].as_str(), renamed["oldPath"].as_str()), (Some("digits.txt"), Some("numbers.txt")));
+    let first = commits.last().unwrap();
+    assert_eq!((first["status"].as_str(), first["path"].as_str()), (Some("A"), Some("numbers.txt")));
+    assert!(first["subject"].as_str().unwrap().contains("첫 커밋"));
+    assert_eq!(first["author"], "Hana Kim");
+    assert!(first["time"].as_i64().unwrap() > 1_600_000_000);
+
+    // The diff can be viewed with that commit's path.
+    let diff = r.call("file_diff", json!({ "id": first["id"], "path": first["path"] })).unwrap();
+    assert!(!diff["hunks"].as_array().unwrap().is_empty());
+
+    // A Hangul path, a never-committed file, outside the working folder.
+    let korean = r.call("file_history", json!({ "path": "문서/읽어보기.md" })).unwrap();
+    assert!(!korean["commits"].as_array().unwrap().is_empty());
+    assert_eq!(korean["commits"][0]["path"], "문서/읽어보기.md");
+    r.put("brand-new.txt", b"x");
+    assert!(r.call("file_history", json!({ "path": "brand-new.txt" })).unwrap()["commits"].as_array().unwrap().is_empty());
+    assert_eq!(r.call("file_history", json!({ "path": "../x" })).unwrap_err().code, "bad-request");
+
+    // Skipping returns from the next one on.
+    let skipped = r.call("file_history", json!({ "path": "digits.txt", "skip": 1 })).unwrap();
+    assert_eq!(skipped["commits"][0]["id"], commits[1]["id"]);
+}
+
+#[test]
+fn replacing_in_files_keeps_each_files_shape_and_skips_what_cannot_be_edited() {
+    let r = open("e-replace");
+    r.put("a.txt", b"apple Apple APPLE\nsecond apple\n");
+    r.put("b.txt", b"no match here\n");
+    r.put("crlf2.txt", b"apple one\r\napple two\r\n");
+    r.put("mixed.txt", b"apple\nline\r\n");
+    r.fixture.git(&["add", "a.txt", "b.txt", "crlf2.txt"]);
+    r.fixture.git(&["commit", "-q", "-m", "바꾸기 시험"]);
+    let paths = json!(["a.txt", "b.txt", "crlf2.txt", "mixed.txt", "blob.bin", "legacy.c"]);
+
+    // Counting first — nothing changes.
+    let before = r.bytes("a.txt");
+    let dry = r.call("replace_in_files", json!({ "query": "apple", "replacement": "pear", "paths": paths, "dryRun": true })).unwrap();
+    assert_eq!(dry["total"], 6, "{dry}");
+    assert_eq!(r.bytes("a.txt"), before);
+    let counts: Vec<(String, u64)> = dry["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), f["count"].as_u64().unwrap())).collect();
+    assert_eq!(counts, [("a.txt".to_owned(), 4), ("crlf2.txt".to_owned(), 2)]);
+    let skipped: Vec<(String, String)> = dry["skipped"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), f["reason"].as_str().unwrap().to_owned())).collect();
+    assert!(skipped.contains(&("mixed.txt".to_owned(), "mixed-eol".to_owned())), "{skipped:?}");
+    assert!(skipped.contains(&("blob.bin".to_owned(), "binary".to_owned())), "{skipped:?}");
+
+    // Case-sensitive changes only the lowercase ones.
+    let done = r.call("replace_in_files", json!({ "query": "apple", "replacement": "pear", "caseSensitive": true, "paths": ["a.txt", "crlf2.txt"] })).unwrap();
+    assert_eq!(done["total"], 4);
+    assert_eq!(String::from_utf8(r.bytes("a.txt")).unwrap(), "pear Apple APPLE\nsecond pear\n");
+    // Line endings stay CRLF. git diff shows only the changed lines.
+    assert_eq!(r.bytes("crlf2.txt"), b"pear one\r\npear two\r\n");
+    let stat = r.fixture.git_text(&["diff", "--numstat", "--", "crlf2.txt"]);
+    assert!(stat.starts_with("2\t2\t"), "{stat}");
+
+    // Case-insensitive changes the rest too. Hangul and replacements of different length work.
+    r.call("replace_in_files", json!({ "query": "APPLE", "replacement": "배", "paths": ["a.txt"] })).unwrap();
+    assert_eq!(String::from_utf8(r.bytes("a.txt")).unwrap(), "pear 배 배\nsecond pear\n");
+
+    // CP949 file — Hangul representable in that encoding is replaced and it stays CP949. Unrepresentable characters are skipped.
+    let legacy = r.call("text_read", json!({ "path": "legacy.c" })).unwrap();
+    let word = legacy["text"].as_str().unwrap().split_whitespace().find(|w| w.chars().any(|c| ('가'..='힣').contains(&c))).unwrap().to_owned();
+    let refused = r.call("replace_in_files", json!({ "query": word, "replacement": "🦑", "paths": ["legacy.c"] })).unwrap();
+    assert_eq!(refused["skipped"][0]["reason"], "encoding", "{refused}");
+    r.call("replace_in_files", json!({ "query": word, "replacement": "바꾼말", "paths": ["legacy.c"] })).unwrap();
+    assert!(std::str::from_utf8(&r.bytes("legacy.c")).is_err(), "must not turn into UTF-8");
+    assert!(r.call("text_read", json!({ "path": "legacy.c" })).unwrap()["text"].as_str().unwrap().contains("바꾼말"));
+
+    // Empty query, outside the working folder.
+    assert_eq!(r.call("replace_in_files", json!({ "query": "", "replacement": "x", "paths": ["a.txt"] })).unwrap_err().code, "bad-request");
+    assert_eq!(r.call("replace_in_files", json!({ "query": "a", "replacement": "x", "paths": ["../x.txt"] })).unwrap_err().code, "bad-request");
+    assert!(r.temp_files().is_empty());
+    // Recorded in the operation log. Not undoable.
+    let history = r.call("op_history", json!({})).unwrap();
+    assert_eq!(history["entries"][0]["kind"], "file-replace");
+    assert_eq!(history["entries"][0]["reason"], "file");
+}
+
+#[test]
+fn replace_finds_the_same_places_git_grep_finds() {
+    let r = open("e-replace-grep");
+    r.put("x.txt", "Straße STRASSE Ärger ärger İstanbul istanbul ünlü ÜNLÜ\n".as_bytes());
+    for query in ["ärger", "ÜNLÜ", "straße", "ab"] {
+        let counted = r.call("replace_in_files", json!({ "query": query, "replacement": "_", "paths": ["x.txt"], "dryRun": true })).unwrap();
+        let found = r.call("find_in_files", json!({ "query": query, "caseSensitive": false })).unwrap();
+        let grep_lines = found["hits"].as_array().unwrap().iter().filter(|h| h["path"] == "x.txt").count();
+        let replace_files = counted["files"].as_array().unwrap().len();
+        // With one line, "found / not found" must agree.
+        assert_eq!(grep_lines > 0, replace_files > 0, "{query}: grep {grep_lines} · replace {counted}");
+    }
+}
+
+#[test]
+fn uncommitted_lines_are_marked_against_the_last_commit() {
+    let r = open("e-marks");
+    let marks = |text: Option<&str>, path: &str| {
+        let mut input = json!({ "path": path });
+        if let Some(text) = text {
+            input["text"] = json!(text);
+        }
+        let out = r.call("line_marks", input).unwrap();
+        let list: Vec<(u64, String)> = out["marks"].as_array().unwrap().iter().map(|m| (m["line"].as_u64().unwrap(), m["kind"].as_str().unwrap().to_owned())).collect();
+        (out["state"].as_str().unwrap().to_owned(), list)
+    };
+    let base = r.call("text_read", json!({ "path": "digits.txt" })).unwrap()["text"].as_str().unwrap().to_owned();
+    // No changes, no marks.
+    assert_eq!(marks(None, "digits.txt"), ("tracked".to_owned(), vec![]));
+    // Change one line, add one line, delete one line.
+    let lines: Vec<&str> = base.lines().collect();
+    let mut edited: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    edited[1] = "TWO".into(); // change line 2
+    edited.insert(4, "new line".into()); // add as line 5
+    edited.remove(8); // delete original line 8 (now line 9)
+    let text = edited.join("\n") + "\n";
+    let (state, list) = marks(Some(&text), "digits.txt");
+    assert_eq!(state, "tracked");
+    assert!(list.contains(&(2, "mod".to_owned())), "{list:?}");
+    assert!(list.contains(&(5, "add".to_owned())), "{list:?}");
+    assert!(list.iter().any(|(_, k)| k == "del"), "{list:?}");
+    assert_eq!(list.len(), 3, "{list:?}");
+    // Deleting the first line gives 0.
+    let without_first = lines[1..].join("\n") + "\n";
+    assert_eq!(marks(Some(&without_first), "digits.txt").1, vec![(0, "del".to_owned())]);
+
+    // CRLF file — editor text uses `\n`. Line-ending differences don't count as changes.
+    let crlf = r.call("text_read", json!({ "path": "crlf.txt" })).unwrap()["text"].as_str().unwrap().to_owned();
+    assert_eq!(marks(Some(&crlf), "crlf.txt").1, vec![]);
+    // CP949 files are compared in the same encoding too.
+    let legacy = r.call("text_read", json!({ "path": "legacy.c" })).unwrap();
+    let out = r.call("line_marks", json!({ "path": "legacy.c", "text": legacy["text"], "encoding": legacy["encoding"] })).unwrap();
+    assert_eq!(out["marks"].as_array().unwrap().len(), 0, "{out}");
+
+    // A never-committed file, binary, outside the working folder.
+    r.put("fresh.txt", b"a\nb\n");
+    assert_eq!(marks(None, "fresh.txt").0, "new");
+    assert_eq!(marks(None, "blob.bin").0, "binary");
+    assert_eq!(r.call("line_marks", json!({ "path": "../x" })).unwrap_err().code, "bad-request");
+}
+
+#[test]
+fn backlinks_find_the_documents_that_point_here() {
+    let r = open("e-back");
+    r.put("notes/target.md", b"# Target\n");
+    r.put("notes/a.md", b"see [[target]] and more\n");
+    r.put("notes/b.md", b"a [link](target.md) and [[Target|shown]]\n");
+    r.put("notes/c.md", b"just the word target.md in passing, no link\n");
+    r.put("notes/d.md", b"[deep](../notes/target.md#section)\n");
+    let found = r.call("backlinks", json!({ "path": "notes/target.md" })).unwrap();
+    let mut from: Vec<&str> = found["hits"].as_array().unwrap().iter().map(|h| h["path"].as_str().unwrap()).collect();
+    from.sort();
+    from.dedup();
+    assert_eq!(from, ["notes/a.md", "notes/b.md", "notes/d.md"]);
+}

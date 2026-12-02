@@ -1,0 +1,3397 @@
+/* Colors and fonts live only in these variables. The Canvas reads these values to draw too (GraphCanvas.tsx readTheme). */
+:root {
+  /* There are three fonts — UI (tree, menus, buttons), body (reading text), and code. When chosen in settings, settings.ts
+     overrides `--font`, `--text`, and `--mono` with "chosen font, default font". The defaults are the `-default` ones below. */
+  --font-default: -apple-system, "Segoe UI", "Noto Sans KR", system-ui, sans-serif;
+  --text-default: -apple-system, "Segoe UI", "Noto Sans KR", system-ui, sans-serif;
+  --mono-default: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --font: var(--font-default);
+  --text: var(--text-default);
+  --mono: var(--mono-default);
+
+  --bg: #fbfbfa;
+  --fg: #1d2126;
+  --dim: #6b7480;
+  --row-alt: #f1f2f1;
+  --selected: #dbe8fb;
+  --hit: #fff3c4;
+  --border: #dcdfe2;
+  --chrome: #f3f4f3;
+  /* Floating windows (settings, command palette, confirm dialogs). Separate background, title band, and backdrop so they stand apart from the main screen at a glance. */
+  --raised: #ffffff;
+  --raised-head: #e9f0fa;
+  --raised-border: #c4ccd6;
+  --scrim: rgb(20 24 30 / 0.38);
+  --accent: #2f7de1;
+  --danger-bg: #fbe4e2;
+  --danger-fg: #8a1f17;
+  --warn-bg: #fdf2d0;
+  --badge-fg: #ffffff;
+  --ref-branch: #2f6fca;
+  --ref-remote: #6b7480;
+  --ref-tag: #a8791a;
+  /* Colors for changed file and folder names in the tree. */
+  --git-modified: #9a6700;
+  --git-added: #1a7f37;
+  --git-conflict: #c4302b;
+
+  --add-bg: #e3f6e8;
+  --add-mark: #a9e2b8;
+  --del-bg: #fde7e5;
+  --del-mark: #f5b5ae;
+  --plus: #1a7f37;
+  --minus: #b3261e;
+  --found: #ffd54a;
+
+  /* Syntax highlighting. Numbers pair with highlight::kind in ctxcairn-read. */
+  --icon-folder: #c9a34a;
+    --tok-comment: #6b7480;
+  --tok-string: #0f6b4f;
+  --tok-number: #9a4d00;
+  --tok-keyword: #a626a4;
+  --tok-type: #0b6aa2;
+  --tok-function: #2553c7;
+  --tok-constant: #9a4d00;
+  --tok-parameter: #7a4b12;
+  --tok-tag: #b3261e;
+  --tok-attribute: #7a4b12;
+}
+
+/* Dark colors. The same set appears in two places — when following the system (the @media below) and when dark is chosen in settings.
+   CSS alone can't share one block for both. When changing colors, edit both places together. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #16191d;
+    --fg: #e3e6ea;
+    --dim: #8b949e;
+    --row-alt: #1c2025;
+    --selected: #23395a;
+    --hit: #4a3f12;
+    --border: #2b3138;
+    --chrome: #1b1f24;
+    --raised: #20252c;
+    --raised-head: #273242;
+    --raised-border: #3b4450;
+    --scrim: rgb(0 0 0 / 0.6);
+    --accent: #5a9cf0;
+    --danger-bg: #4a1d1a;
+    --danger-fg: #ffb4ab;
+    --warn-bg: #3d3210;
+    --ref-branch: #2f6fca;
+    --ref-remote: #55606c;
+    --ref-tag: #96690f;
+    --git-modified: #e2c08d;
+    --git-added: #73c991;
+    --git-conflict: #f07c78;
+
+    --add-bg: #14301c;
+    --add-mark: #23602f;
+    --del-bg: #3a1a18;
+    --del-mark: #7a2c26;
+    --plus: #56d364;
+    --minus: #ff7b72;
+    --found: #7a5f00;
+
+    --tok-comment: #8b949e;
+    --tok-string: #7ee0b5;
+    --tok-number: #f0a45d;
+    --tok-keyword: #d6a0f0;
+    --tok-type: #79c0ff;
+    --tok-function: #9db8ff;
+    --tok-constant: #f0a45d;
+    --tok-parameter: #e3c08a;
+    --tok-tag: #ff9b93;
+    --tok-attribute: #e3c08a;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #16191d;
+  --fg: #e3e6ea;
+  --dim: #8b949e;
+  --row-alt: #1c2025;
+  --selected: #23395a;
+  --hit: #4a3f12;
+  --border: #2b3138;
+  --chrome: #1b1f24;
+  --raised: #20252c;
+  --raised-head: #273242;
+  --raised-border: #3b4450;
+  --scrim: rgb(0 0 0 / 0.6);
+  --accent: #5a9cf0;
+  --danger-bg: #4a1d1a;
+  --danger-fg: #ffb4ab;
+  --warn-bg: #3d3210;
+  --ref-branch: #2f6fca;
+  --ref-remote: #55606c;
+  --ref-tag: #96690f;
+  --git-modified: #e2c08d;
+  --git-added: #73c991;
+  --git-conflict: #f07c78;
+
+  --add-bg: #14301c;
+  --add-mark: #23602f;
+  --del-bg: #3a1a18;
+  --del-mark: #7a2c26;
+  --plus: #56d364;
+  --minus: #ff7b72;
+  --found: #7a5f00;
+
+  --tok-comment: #8b949e;
+  --tok-string: #7ee0b5;
+  --tok-number: #f0a45d;
+  --tok-keyword: #d6a0f0;
+  --tok-type: #79c0ff;
+  --tok-function: #9db8ff;
+  --tok-constant: #f0a45d;
+  --tok-parameter: #e3c08a;
+  --tok-tag: #ff9b93;
+  --tok-attribute: #e3c08a;
+}
+
+/* If light is chosen even though the system is dark, make built-in parts like scrollbars and date fields light too. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.4 var(--font);
+  /* It's a desktop app, so the whole page must not bounce and text must not get selected by dragging. */
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* ── Inputs and buttons ─────────────────────────────── */
+
+input,
+select,
+button {
+  font: inherit;
+  color: var(--fg);
+}
+
+input[type="text"],
+input[type="search"],
+input[type="number"],
+input[type="date"],
+select {
+  height: 28px;
+  padding: 0 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+input.small,
+select {
+  height: 24px;
+  font-size: 12px;
+}
+
+input.narrow {
+  width: 84px;
+}
+
+input.grow {
+  flex: 1;
+  min-width: 80px;
+}
+
+button {
+  height: 28px;
+  padding: 0 12px;
+  color: #fff;
+  background: var(--accent);
+  border: 0;
+  border-radius: 6px;
+}
+
+button.secondary {
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+button.quiet,
+button.link {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--accent);
+  background: transparent;
+}
+
+button:disabled,
+input:disabled {
+  opacity: 0.5;
+}
+
+/* Hover and press feedback for every button. Filled buttons lighten on hover and darken when pressed; outlined and
+   text buttons get a faint tint. Pressing also nudges the button down a pixel so a click visibly lands.
+   Rules for specific buttons later in this file still win where they set their own hover. */
+button {
+  transition:
+    background-color 0.12s,
+    border-color 0.12s,
+    filter 0.12s,
+    transform 0.06s;
+}
+
+button:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+button.secondary:hover:not(:disabled),
+.segmented button:hover:not(:disabled, .on) {
+  filter: none;
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+
+button.quiet:hover:not(:disabled),
+button.link:hover:not(:disabled) {
+  filter: none;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+button:active:not(:disabled) {
+  filter: brightness(0.9);
+  transform: translateY(1px);
+}
+
+button.secondary:active:not(:disabled),
+button.quiet:active:not(:disabled),
+button.link:active:not(:disabled),
+.segmented button:active:not(:disabled, .on) {
+  filter: none;
+  background: color-mix(in srgb, var(--fg) 13%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+
+  button:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.segmented button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--dim);
+  background: transparent;
+  border-radius: 0;
+}
+
+.segmented button.on {
+  color: #fff;
+  background: var(--accent);
+}
+
+/* ── Top bar ─────────────────────────────── */
+
+.toolbar,
+.filterbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.filterbar {
+  padding: 5px 10px;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.brand {
+  display: block;
+  height: 15px;
+  width: auto;
+  flex: none;
+  margin-right: 4px;
+  user-select: none;
+}
+
+.path {
+  flex: 1;
+  min-width: 0;
+  font: 12px var(--mono) !important;
+}
+
+.divider {
+  width: 1px;
+  align-self: stretch;
+  background: var(--border);
+  margin: 0 4px;
+}
+
+.pill {
+  padding: 1px 8px;
+  font-size: 11px;
+  color: var(--badge-fg);
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.row.end {
+  justify-content: flex-end;
+}
+
+.notice {
+  padding: 10px 12px;
+  color: var(--dim);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.notice.error {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+}
+
+.notice.flash {
+  color: var(--fg);
+  background: var(--selected);
+  padding: 4px 12px;
+  cursor: default;
+}
+
+.notice.warn {
+  color: var(--fg);
+  background: var(--warn-bg);
+  padding: 4px 12px;
+}
+
+.empty {
+  flex: 1;
+  display: grid;
+  place-content: center;
+  text-align: center;
+}
+
+.empty p {
+  margin: 2px 0;
+}
+
+/* ── Panel layout ─────────────────────────────── */
+
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.pane {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.top {
+  flex: 1;
+  min-height: 80px;
+  display: flex;
+}
+
+.bottom {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.splitter {
+  flex: none;
+  background: var(--border);
+}
+
+.splitter.v {
+  width: 1px;
+  cursor: col-resize;
+  /* A 1px line, but a generous grab area */
+  box-shadow: 0 0 0 3px transparent;
+  position: relative;
+}
+
+.splitter.v::after {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+}
+
+.splitter.h {
+  height: 1px;
+  cursor: row-resize;
+  position: relative;
+}
+
+.splitter.h::after {
+  content: "";
+  position: absolute;
+  inset: -3px 0;
+}
+
+/* ── Graph ─────────────────────────────── */
+
+.graph-scroller {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  position: relative;
+  outline-offset: -2px;
+}
+
+/* Stays in place while scrolling and redraws only visible rows. */
+.graph-canvas {
+  position: sticky;
+  top: 0;
+  display: block;
+}
+
+.graph-resizer {
+  position: sticky;
+  top: 0;
+  width: 7px;
+  cursor: col-resize;
+}
+
+/* ── Sidebar ─────────────────────────────── */
+
+.sidebar {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--chrome);
+}
+
+.sidebar-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-list {
+  flex: 1;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+
+.sidebar h3,
+.files h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+
+.sidebar h3 {
+  padding: 10px 10px 4px;
+}
+
+.sidebar ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sidebar li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  height: 24px;
+}
+
+.sidebar li.off .ref-name {
+  color: var(--dim);
+  text-decoration: line-through;
+}
+
+/* Current branch — bold text and a colored dot. Which branch you're on must be visible at a glance. */
+.sidebar li.head .ref-name {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.head-mark {
+  margin-right: 5px;
+  font-size: 9px;
+  vertical-align: 1px;
+}
+
+/* Refs pointing to the commit selected in the graph */
+.sidebar li.same {
+  background: var(--row-alt);
+  box-shadow: inset 3px 0 0 var(--dim);
+}
+
+/* Among them, the ref clicked directly — the strongest */
+.sidebar li.on {
+  background: var(--selected);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.sidebar li.on .ref-name {
+  font-weight: 600;
+}
+
+.ref-name {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px;
+  text-align: left;
+  color: var(--fg);
+  background: transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px var(--mono);
+}
+
+.ref-name:hover:not(:disabled) {
+  background: var(--row-alt);
+}
+
+/* ── Commit details ─────────────────────────────── */
+
+.detail {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.commit-info {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.commit-info h2 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.commit-body {
+  margin: 0 0 8px;
+  font: 12px/1.5 var(--font);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+
+.commit-info dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.commit-info dt {
+  color: var(--dim);
+}
+
+.commit-info dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+code {
+  font: 12px var(--mono);
+}
+
+.badges {
+  margin: 0 0 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.badge {
+  padding: 0 6px;
+  font: 11px/18px var(--mono);
+  color: var(--badge-fg);
+  border-radius: 4px;
+  background: var(--ref-branch);
+}
+
+.badge-remote {
+  background: var(--ref-remote);
+}
+
+.badge-tag {
+  background: var(--ref-tag);
+}
+
+.files header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 6px;
+}
+
+.file-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  color: var(--fg);
+  background: transparent;
+  border-radius: 0;
+  text-align: left;
+  font-size: 12px;
+}
+
+.file-row:hover {
+  background: var(--row-alt);
+}
+
+.file-row.on {
+  background: var(--selected);
+}
+
+.file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* Long paths are shortened at the front, keeping the file name. */
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+
+.dir-row {
+  height: 22px;
+  line-height: 22px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.status {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  font: 600 10px/16px var(--mono);
+  text-align: center;
+  color: #fff;
+  border-radius: 3px;
+  background: var(--dim);
+}
+
+.status-A {
+  background: var(--plus);
+}
+
+.status-D {
+  background: var(--minus);
+}
+
+.status-M {
+  background: #b7791f;
+}
+
+.status-R,
+.status-C {
+  background: #6f55c7;
+}
+
+.stat {
+  flex: none;
+  font: 11px var(--mono);
+}
+
+.plus {
+  color: var(--plus);
+}
+
+.minus {
+  color: var(--minus);
+}
+
+/* ── diff and file viewers ─────────────────────────────── */
+
+.viewer {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer-bar,
+.viewer-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.viewer-foot {
+  gap: 14px;
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+
+.viewer-path {
+  font: 12px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 40px;
+}
+
+.lines {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font: 12px/20px var(--mono);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  outline-offset: -2px;
+}
+
+.lines-inner {
+  position: relative;
+  min-width: 100%;
+  width: max-content;
+}
+
+.line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 20px;
+  display: flex;
+  white-space: pre;
+}
+
+/* Side-by-side view splits in halves so it doesn't overflow horizontally. */
+.diff.split .lines-inner {
+  width: 100%;
+}
+
+.diff.split .diff-side {
+  flex: 1 1 50%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.diff.split .diff-side + .diff-side {
+  border-left: 1px solid var(--border);
+}
+
+.gutter {
+  flex: none;
+  display: flex;
+}
+
+/* In working changes, lines are picked by clicking line numbers. */
+.gutter.selectable {
+  cursor: pointer;
+}
+
+.gutter.selectable:hover .ln {
+  color: var(--fg);
+}
+
+.diff-side.picked .gutter {
+  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--selected);
+}
+
+.hunk-actions {
+  margin-left: 12px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.diff-side,
+.file-line {
+  flex: 1;
+  display: flex;
+  min-width: max-content;
+}
+
+.diff.split .diff-side {
+  min-width: 0;
+}
+
+.ln {
+  flex: none;
+  width: 52px;
+  padding-right: 8px;
+  text-align: right;
+  color: var(--dim);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sign {
+  flex: none;
+  width: 14px;
+  color: var(--dim);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.code {
+  flex: 1;
+  padding-right: 16px;
+  tab-size: 4;
+}
+
+.diff-side.add {
+  background: var(--add-bg);
+}
+
+.diff-side.del {
+  background: var(--del-bg);
+}
+
+.diff-side.blank {
+  background: var(--row-alt);
+}
+
+.diff-side.add .mark {
+  background: var(--add-mark);
+}
+
+.diff-side.del .mark {
+  background: var(--del-mark);
+}
+
+.diff-hunk {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  padding-left: 12px;
+  color: var(--dim);
+  background: var(--chrome);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  line-height: 18px;
+}
+
+/* Whole-commit diff: one section per file, stacked in a single scroller. Rows aren't virtualized, so they sit
+   in normal flow instead of being positioned like `.line`. */
+.commit-diff {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.cd-times {
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.cd-file-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px 3px 4px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.cd-file + .cd-file .cd-file-head {
+  border-top: 1px solid var(--border);
+}
+
+.cd-toggle {
+  width: 20px;
+  padding: 0;
+}
+
+.cd-file-head .viewer-path {
+  padding: 0;
+  text-align: left;
+}
+
+.cd-body {
+  overflow-x: auto;
+}
+
+.cd-lines {
+  min-width: 100%;
+  width: max-content;
+  font: 12px/20px var(--mono);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.cd-lines.split {
+  width: 100%;
+}
+
+.cd-line {
+  height: 20px;
+  display: flex;
+  white-space: pre;
+}
+
+.no-eol {
+  margin-left: 6px;
+  color: var(--minus);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.file-line.hit {
+  background: var(--hit);
+}
+
+.file-line.current,
+.diff-side.current {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.diff-side.current .code {
+  background: var(--hit);
+}
+
+.found {
+  background: var(--found);
+}
+
+.image-box {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  place-content: center;
+  padding: 16px;
+  /* A checkerboard so transparent images don't blend into the background. */
+  background: repeating-conic-gradient(var(--row-alt) 0% 25%, var(--bg) 0% 50%) 50% / 16px 16px;
+}
+
+.image-box img {
+  max-width: 100%;
+}
+
+.tok-1 {
+  color: var(--tok-comment);
+  font-style: italic;
+}
+
+.tok-2 {
+  color: var(--tok-string);
+}
+
+.tok-3 {
+  color: var(--tok-number);
+}
+
+.tok-4 {
+  color: var(--tok-keyword);
+}
+
+.tok-5 {
+  color: var(--tok-type);
+}
+
+.tok-6 {
+  color: var(--tok-function);
+}
+
+.tok-7 {
+  color: var(--tok-constant);
+}
+
+.tok-8 {
+  color: var(--tok-parameter);
+}
+
+.tok-9 {
+  color: var(--tok-tag);
+}
+
+.tok-10 {
+  color: var(--tok-attribute);
+}
+
+/* ── Bottom bar and overlays ─────────────────────────────── */
+
+.hud {
+  display: flex;
+  gap: 14px;
+  padding: 4px 10px;
+  font: 11px var(--mono);
+  color: var(--dim);
+  background: var(--chrome);
+  border-top: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* When the window is narrow, other text shrinks first — the zoom buttons must stay to the end. */
+.hud > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud > .spacer {
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+/* Zoom buttons are kept small so they don't make the bottom bar taller. */
+.hud > .hud-zoom {
+  overflow: visible;
+}
+
+.hud-zoom {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin: -2px 0;
+}
+
+.hud-zoom button {
+  min-width: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  /* Inheriting the common button height makes the bottom bar thicker */
+  height: 18px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.hud-zoom button:hover:not(:disabled) {
+  background: var(--border);
+  color: var(--fg);
+}
+
+.hud-zoom button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.hud-zoom .hud-zoom-value {
+  min-width: 40px;
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  /* A darker backdrop pushes the main screen back a step — otherwise floating windows don't stand apart well. */
+  background: var(--scrim);
+  z-index: 10;
+}
+
+/* Floating windows. A background one step lighter than the main screen, a strong border, an accent band on top, and a deep shadow make them float. */
+.palette,
+.dialog {
+  width: min(520px, 90vw);
+  background: var(--raised);
+  border: 1px solid var(--raised-border);
+  border-top: 3px solid var(--accent);
+  border-radius: 10px;
+  box-shadow:
+    0 18px 50px rgb(0 0 0 / 0.35),
+    0 2px 8px rgb(0 0 0 / 0.18);
+  overflow: hidden;
+}
+
+.palette input {
+  width: 100%;
+  height: 42px;
+  border: 0;
+  border-bottom: 1px solid var(--raised-border);
+  border-radius: 0;
+  font-size: 14px;
+  /* The input box is the title band. */
+  background: var(--raised-head);
+}
+
+.palette ul {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.palette li {
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+.palette li.on {
+  background: var(--selected);
+}
+
+/* Quick open and branch switch carry both `dialog palette`. Strip the dialog's padding and gaps so they look
+   the same as the command palette (`palette` only). */
+.dialog.palette {
+  padding: 0;
+  gap: 0;
+  max-height: none;
+  overflow: hidden;
+}
+
+.dialog {
+  --dlg-pad: 16px;
+  padding: var(--dlg-pad);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  /* Long windows like settings stay within the screen and scroll inside. */
+  max-height: 82vh;
+  overflow-y: auto;
+}
+
+.dialog h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+/* A window's title row is a colored band. In long scrolling windows (settings) the title stays on top. */
+.dialog > h2:first-child,
+.dialog > .settings-head:first-child {
+  position: sticky;
+  top: calc(-1 * var(--dlg-pad));
+  z-index: 1;
+  margin: calc(-1 * var(--dlg-pad)) calc(-1 * var(--dlg-pad)) 0;
+  padding: 11px var(--dlg-pad);
+  background: var(--raised-head);
+  border-bottom: 1px solid var(--raised-border);
+}
+
+.fh-head {
+  background: var(--raised-head);
+}
+
+.dialog label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── Working changes ─────────────────────────────── */
+
+.graph-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.work-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding-right: 10px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.work-strip.on {
+  background: var(--selected);
+}
+
+.work-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  padding: 0 12px;
+  color: var(--fg);
+  background: transparent;
+  border-radius: 0;
+  text-align: left;
+  overflow: hidden;
+}
+
+.branch-now {
+  font: 12px var(--mono);
+}
+
+button.small-button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.job {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.job progress {
+  width: 90px;
+  height: 6px;
+}
+
+.track {
+  flex: none;
+  font: 11px var(--mono);
+}
+
+.track span + span {
+  margin-left: 3px;
+}
+
+/* Branch action buttons appear only on hover over that row, so the list isn't covered by buttons. */
+.ref-actions {
+  display: none;
+  flex: none;
+}
+
+.sidebar li:hover .ref-actions,
+.sidebar li:focus-within .ref-actions {
+  display: flex;
+}
+
+.name-form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.viewer-bar .find {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.work-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--dim);
+}
+
+.work-dot.dirty {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.work-row {
+  padding: 0 4px 0 0;
+}
+
+.work-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  color: var(--fg);
+  background: transparent;
+  border-radius: 0;
+  text-align: left;
+  font-size: 12px;
+}
+
+button.icon {
+  flex: none;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  font: 14px/1 var(--mono);
+  color: var(--dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+
+button.icon:hover:not(:disabled) {
+  color: var(--fg);
+  border-color: var(--border);
+}
+
+.commit-box {
+  margin-top: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  background: var(--chrome);
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 64px;
+  padding: 6px 8px;
+  font: 12px/1.5 var(--mono);
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.grow-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+button.danger {
+  background: var(--minus);
+}
+
+button.danger-text {
+  color: var(--minus);
+}
+
+.confirm-body {
+  margin: 0;
+}
+
+.confirm-list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 30vh;
+  overflow-y: auto;
+  font: 12px var(--mono);
+}
+
+.notice pre {
+  margin: 4px 0 0;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+/* ── Repository list and quick switch ─────────────────────────────── */
+
+.repo-button {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-button-name {
+  font-weight: 600;
+}
+
+.dialog.repos {
+  width: min(860px, 94vw);
+  /* Slightly more padding and row height than the command palette, since rows carry badges. */
+  --dlg-pad: 14px;
+  gap: 10px;
+}
+
+.repos-search,
+.repos-path {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The search box sits in a vertically stacked window, so with `flex: 1` its height shrinks. Pin the height. */
+.repos-search {
+  flex: none;
+  height: 32px;
+}
+
+.repos-list {
+  max-height: 56vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.repos-list h3 {
+  margin: 0;
+  padding: 8px 10px 3px;
+  font: 600 11px var(--mono);
+  color: var(--dim);
+}
+
+.repos-empty {
+  margin: 0;
+  padding: 18px 12px;
+  text-align: center;
+}
+
+.repo-row {
+  display: grid;
+  grid-template-columns: 22px minmax(90px, 200px) minmax(0, 1fr) auto auto 22px;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.repo-row:hover,
+.repo-row.at {
+  background: var(--row-alt);
+}
+
+.repo-row.at {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.repo-row.current .repo-name {
+  color: var(--accent);
+}
+
+.repo-row.missing .repo-name {
+  color: var(--dim);
+  text-decoration: line-through;
+}
+
+.repo-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-path {
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-badge {
+  display: flex;
+  gap: 6px;
+  font: 11px var(--mono);
+  white-space: nowrap;
+}
+
+.repo-branch {
+  color: var(--ref-branch);
+}
+
+.repo-changes {
+  color: var(--ref-tag);
+}
+
+.repo-gone {
+  color: var(--danger-fg);
+}
+
+.repo-star,
+.repo-remove,
+.repo-group {
+  height: auto;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.repo-star.on {
+  color: var(--ref-tag);
+}
+
+.repo-group {
+  font-size: 11px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+}
+
+.repo-group-input {
+  width: 110px;
+}
+
+.repos-add {
+  display: flex;
+  gap: 6px;
+}
+
+.repos-note,
+.repos-foot {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* ── Operation history ─────────────────────────────── */
+
+/* Arrow glyphs come out too small at body size. */
+.undo-glyph {
+  display: inline-block;
+  font-size: 17px;
+  line-height: 1;
+  vertical-align: -2px;
+}
+
+.undo-buttons button:disabled {
+  opacity: 0.4;
+}
+
+.dialog.history {
+  width: min(760px, 92vw);
+}
+
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.history-list li {
+  display: grid;
+  grid-template-columns: 124px 132px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.history-list li:last-child {
+  border-bottom: 0;
+}
+
+.history-list li.next {
+  background: var(--selected);
+}
+
+/* Undone operations are struck through to show they aren't in the repository now. */
+.history-list li.undone .history-kind,
+.history-list li.undone .history-summary {
+  text-decoration: line-through;
+  color: var(--dim);
+}
+
+.history-time {
+  font-family: var(--mono);
+  color: var(--dim);
+}
+
+.history-kind {
+  font-weight: 600;
+}
+
+.history-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-note {
+  color: var(--dim);
+  text-align: right;
+}
+
+.history-foot {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* ── Context menu ─────────────────────────────── */
+
+.menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 180px;
+  max-width: 320px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.28);
+}
+
+.menu button {
+  display: block;
+  width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  color: var(--fg);
+  background: transparent;
+  border-radius: 5px;
+  text-align: left;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu button:hover:not(:disabled),
+.menu button:focus-visible {
+  background: var(--selected);
+  outline: none;
+}
+
+.menu button.danger-text {
+  color: var(--minus);
+}
+
+.menu-line {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+/* ── Screen modes ─────────────────────────────── */
+
+.mode-switch button {
+  height: 26px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+/* One screen per mode. Hidden modes are kept, not removed (to preserve state). */
+.mode-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mode-pane.hidden {
+  display: none;
+}
+
+.edit-mode {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.edit-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--chrome);
+}
+
+.edit-side-tabs {
+  margin: 6px;
+  align-self: flex-start;
+}
+
+.edit-tree,
+.edit-find {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.edit-tree.hidden,
+.edit-find.hidden,
+.edit-editor.hidden {
+  display: none;
+}
+
+.tree-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.tree-row:hover {
+  background: var(--row-alt);
+}
+
+.tree-row.on {
+  background: var(--selected);
+}
+
+.tree-row.open .tree-name {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tree-row.ignored .tree-name {
+  color: var(--dim);
+  opacity: 0.7;
+}
+
+/* File and folder icons. Kept small so they don't increase row height. */
+.file-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 16px;
+  vertical-align: -3px;
+}
+
+.file-badge {
+  font: 700 9px/1 var(--mono);
+  letter-spacing: -0.3px;
+}
+
+.tree-twist {
+  flex: none;
+  width: 14px;
+  color: var(--dim);
+  text-align: center;
+}
+
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-mark {
+  flex: none;
+  font: 600 11px var(--mono);
+  color: var(--git-modified);
+}
+
+.tree-mark.m-new,
+.tree-mark.m-A {
+  color: var(--git-added);
+}
+
+.tree-mark.m-D,
+.tree-mark.m-U {
+  color: var(--git-conflict);
+}
+
+/* Changed files, and folders containing changes, also get colored names (like VS Code's explorer). The currently open file follows this color
+   and is only made bold — whether it changed is the more important information. */
+.tree-row.g-modified .tree-name {
+  color: var(--git-modified);
+}
+
+.tree-row.g-added .tree-name {
+  color: var(--git-added);
+}
+
+.tree-row.g-conflict .tree-name {
+  color: var(--git-conflict);
+}
+
+/* A folder's dot uses the same color as the folder name. */
+.tree-row.g-added .tree-mark.m-dir {
+  color: var(--git-added);
+}
+
+.tree-row.g-conflict .tree-mark.m-dir {
+  color: var(--git-conflict);
+}
+
+.tree-mark.m-dir {
+  font-size: 8px;
+}
+
+.edit-find {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 6px 6px;
+  overflow: hidden;
+}
+
+.small-check {
+  font-size: 12px;
+}
+
+.edit-find-count {
+  margin: 0;
+  font-size: 11px;
+  min-height: 14px;
+}
+
+.edit-find-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+.find-file {
+  padding: 4px 2px 1px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.find-hit {
+  display: flex;
+  gap: 6px;
+  padding: 1px 2px 1px 10px;
+  cursor: pointer;
+}
+
+.find-hit:hover,
+.find-file:hover,
+.outline-row:hover {
+  background: var(--row-alt);
+}
+
+.find-line {
+  flex: none;
+  min-width: 28px;
+  text-align: right;
+  color: var(--dim);
+  font-family: var(--mono);
+}
+
+.find-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+
+.edit-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.edit-tabs-wrap {
+  position: relative;
+  flex: none;
+}
+
+/* Overflowing tabs don't take space with a scrollbar. Scroll sideways with the wheel;
+   on hover a thin bar overlays the top — same behavior as VS Code's tab bar. */
+.edit-tabs {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+}
+
+.edit-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* Tabs don't shrink. When they overflow, they scroll. */
+.edit-tabs > .edit-tab {
+  flex: none;
+}
+
+/* So the bar doesn't cover tabs and is easy to grab, when tabs overflow the top of the tab row reserves space as tall as the bar. */
+.edit-tabs-wrap.overflow .edit-tabs {
+  padding-top: 8px;
+}
+
+.edit-tabs-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  opacity: 0;
+  transition: opacity 0.15s;
+  z-index: 2;
+}
+
+.edit-tabs-wrap:hover .edit-tabs-bar {
+  opacity: 1;
+}
+
+.edit-tabs-thumb {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--fg) 40%, transparent);
+}
+
+.edit-tabs-bar:hover .edit-tabs-thumb {
+  background: color-mix(in srgb, var(--fg) 60%, transparent);
+}
+
+/* If tabs are hidden off to the left, shade the left edge. */
+.edit-tabs-wrap.scrolled-left::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 1px;
+  left: 0;
+  width: 8px;
+  background: linear-gradient(to right, rgb(0 0 0 / 0.18), transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.edit-tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 10px;
+  max-width: 220px;
+  font-size: 12px;
+  border-right: 1px solid var(--border);
+  cursor: default;
+  white-space: nowrap;
+}
+
+.edit-tab.on {
+  background: var(--bg);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.edit-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.edit-tab-close {
+  height: auto;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.edit-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.edit-path {
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 60px;
+}
+
+.edit-readonly {
+  color: var(--ref-tag);
+}
+
+.edit-status.warn {
+  color: var(--danger-fg);
+}
+
+.edit-bar .small-button.on {
+  background: var(--selected);
+}
+
+.edit-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.edit-stage {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.edit-stage.split {
+  flex-direction: row;
+}
+
+.edit-stage.split > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.edit-stage.split > .md-body {
+  border-left: 1px solid var(--border);
+}
+
+.edit-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* Match the editor (CodeMirror) to the app's colors. */
+.edit-editor .cm-editor {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.edit-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.edit-editor .cm-scroller {
+  font-family: var(--mono);
+  line-height: 1.55;
+}
+
+.edit-editor .cm-gutters {
+  background: var(--chrome);
+  color: var(--dim);
+  border-right: 1px solid var(--border);
+}
+
+/* Text selection is disabled app-wide (so dragging buttons or lists doesn't grab text), but the editor must re-enable it.
+   In WebKit (the app's webview), with it left on, Shift + arrow selection doesn't work and input goes off. */
+.edit-editor .cm-content,
+.edit-editor .cm-line {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* The current line gets no background. The selection is drawn behind the text (a lower layer), so a line background
+   hides a selection within that line (Shift + End, etc.).
+   The current line is indicated by the background on the line-number side instead. */
+.edit-editor .cm-activeLine {
+  background: transparent;
+}
+
+.edit-editor .cm-activeLineGutter {
+  background: var(--row-alt);
+}
+
+.edit-editor .cm-cursor {
+  border-left-color: var(--fg);
+}
+
+.edit-editor .cm-selectionBackground,
+.edit-editor .cm-editor.cm-focused .cm-selectionBackground {
+  background: var(--selected) !important;
+}
+
+.edit-editor .cm-panels {
+  background: var(--chrome);
+  color: var(--fg);
+  border-bottom: 1px solid var(--border);
+}
+
+.edit-editor .cm-searchMatch {
+  background: var(--hit);
+}
+
+.edit-editor .cm-searchMatch-selected {
+  background: var(--found);
+}
+
+.edit-editor .cm-textfield,
+.edit-editor .cm-button {
+  font-size: 12px;
+}
+
+.edit-editor .cm-foldGutter .cm-gutterElement {
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.edit-editor .cm-foldPlaceholder {
+  background: var(--row-alt);
+  border: 1px solid var(--border);
+  color: var(--dim);
+  padding: 0 4px;
+}
+
+.edit-outline {
+  flex: none;
+  width: 220px;
+  padding: 8px 10px;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+  background: var(--chrome);
+  font-size: 12px;
+}
+
+.edit-outline h3 {
+  margin: 8px 0 4px;
+  font: 600 11px var(--mono);
+  color: var(--dim);
+}
+
+.edit-outline h3:first-child {
+  margin-top: 0;
+}
+
+.edit-outline p {
+  margin: 0;
+}
+
+.outline-row {
+  padding: 2px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.quick-open li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.quick-dir {
+  font: 11px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog.naming input {
+  font-family: var(--mono);
+}
+
+.dialog.naming p {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* ── Rendered Markdown ─────────────────────────────── */
+
+.md-body {
+  font-family: var(--text);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 28px 60px;
+  line-height: 1.65;
+  font-size: 14px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* In long documents, blocks off-screen aren't rendered. */
+.md-body > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 40px;
+  max-width: var(--md-width, 860px);
+}
+
+/* Text width — narrow is 860px (a readable line length), wide is 100 where narrow counts as 80, full has no limit. */
+.md-w-narrow {
+  --md-width: 860px;
+}
+
+.md-w-wide {
+  --md-width: 1075px;
+}
+
+.md-w-full {
+  --md-width: none;
+}
+
+/* Scroll-sync marker for side-by-side view. Empty text, so invisible. */
+.md-src {
+  content-visibility: visible;
+}
+
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4 {
+  margin: 1.4em 0 0.5em;
+  line-height: 1.3;
+}
+
+.md-body h1 {
+  font-size: 1.7em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-body h2 {
+  font-size: 1.35em;
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-body h3 {
+  font-size: 1.15em;
+}
+
+.md-body > :first-child {
+  margin-top: 0;
+}
+
+.md-body p,
+.md-body ul,
+.md-body ol,
+.md-body blockquote,
+.md-body table,
+.md-body pre {
+  margin: 0 0 0.9em;
+}
+
+.md-body ul,
+.md-body ol {
+  padding-left: 1.6em;
+}
+
+.md-body li > input[type="checkbox"] {
+  margin: 0 6px 0 -1.3em;
+}
+
+.md-body code {
+  font: 0.9em var(--mono);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--row-alt);
+}
+
+.md-body pre.md-code {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--chrome);
+  overflow-x: auto;
+}
+
+.md-body pre.md-code code {
+  padding: 0;
+  background: none;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.md-body blockquote {
+  padding: 2px 14px;
+  border-left: 3px solid var(--border);
+  color: var(--dim);
+}
+
+.md-body table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+
+.md-body th,
+.md-body td {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+}
+
+.md-body th {
+  background: var(--chrome);
+}
+
+.md-body hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 1.4em 0;
+}
+
+.md-body img.md-image {
+  max-width: 100%;
+}
+
+.md-body a.md-link {
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.md-body a.md-link.out::after {
+  content: " ↗";
+  font-size: 0.8em;
+}
+
+.md-body .md-link.refused {
+  color: var(--dim);
+  text-decoration: line-through;
+}
+
+.md-body .footnote-definition {
+  font-size: 0.9em;
+  color: var(--dim);
+}
+
+/* ── During a merge or rebase ─────────────────────────────── */
+
+.op-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 4px 10px 4px 12px;
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 12px;
+}
+
+.op-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+}
+
+/* Drag and drop — where it can be dropped, and while hovering over it */
+.sidebar li.target {
+  outline: 1px dashed var(--accent);
+  outline-offset: -2px;
+}
+
+.sidebar li.over {
+  background: var(--selected);
+  outline-style: solid;
+}
+
+.sidebar li[draggable="true"] {
+  cursor: grab;
+}
+
+/* ── Conflict resolution ─────────────────────────────── */
+
+.conflict-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px 16px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.conflict-body pre {
+  margin: 0;
+  font: 12px/1.5 var(--mono);
+  white-space: pre;
+  tab-size: 4;
+}
+
+.conflict-plain {
+  color: var(--dim);
+  padding: 0 8px;
+}
+
+.conflict-gap {
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--dim);
+  text-align: center;
+  border-top: 1px dashed var(--border);
+  border-bottom: 1px dashed var(--border);
+}
+
+.conflict {
+  margin: 8px 0;
+  border: 1px solid var(--minus);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+/* Picked segments get a subdued border — so the remaining ones stand out. */
+.conflict.done {
+  border-color: var(--plus);
+}
+
+.conflict h4 {
+  margin: 0;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dim);
+  background: var(--chrome);
+}
+
+.conflict-sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
+.conflict-side {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.conflict-side + .conflict-side {
+  border-left: 1px solid var(--border);
+}
+
+.conflict-side pre {
+  padding: 4px 8px;
+  min-height: 24px;
+}
+
+.conflict-side.ours pre {
+  background: var(--add-bg);
+}
+
+.conflict-side.theirs pre {
+  background: var(--del-bg);
+}
+
+.conflict-picks {
+  display: flex;
+  margin: 6px 8px;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  flex-wrap: wrap;
+}
+
+.conflict-result {
+  border-top: 1px solid var(--border);
+}
+
+.conflict-result pre,
+.conflict-result p {
+  margin: 0;
+  padding: 4px 8px;
+  overflow-x: auto;
+}
+
+.conflict-result textarea {
+  display: block;
+  width: calc(100% - 16px);
+  margin: 6px 8px;
+}
+
+.status-U,
+.status-T {
+  background: var(--minus);
+}
+
+/* ── Sign-in dialog and remembered credentials ─────────────────────────────── */
+
+.dialog.auth label:not(.check) {
+  align-items: center;
+}
+
+.dialog.auth input[type="text"],
+.dialog.auth input[type="password"] {
+  flex: 1;
+  max-width: 300px;
+  height: 28px;
+  padding: 0 8px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.auth-target {
+  margin: -6px 0 0;
+  font: 12px var(--mono);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.auth-text {
+  margin: 0;
+  padding: 8px;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--row-alt);
+  border-radius: 6px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.auth-hint {
+  margin: -4px 0 0;
+  font-size: 12px;
+}
+
+.dialog .check {
+  justify-content: flex-start;
+  align-items: flex-start;
+}
+
+.pill.danger {
+  background: var(--minus);
+}
+
+.auth-list header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.auth-list ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  max-height: 24vh;
+  overflow-y: auto;
+}
+
+.auth-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.auth-list p {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.auth-entry {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px var(--mono);
+}
+
+.zoom-control .quiet {
+  min-width: 52px;
+  font-family: var(--mono);
+}
+
+/* ── Font settings ─────────────────────────────── */
+
+.font-setting {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 4px;
+}
+
+.font-setting .row {
+  gap: 6px;
+}
+
+.font-setting input {
+  flex: 1;
+  min-width: 0;
+}
+
+.font-sample {
+  padding: 4px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── File change history ─────────────────────────────── */
+
+.dialog.file-history {
+  width: min(1280px, 95vw);
+  height: 84vh;
+  max-height: 84vh;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.fh-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.fh-head h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.fh-path {
+  font: 12px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fh-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.fh-list {
+  flex: none;
+  width: 340px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  background: var(--chrome);
+  outline: none;
+}
+
+.fh-empty {
+  margin: 0;
+  padding: 16px;
+}
+
+.fh-row {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  cursor: default;
+}
+
+.fh-row:hover {
+  background: var(--row-alt);
+}
+
+.fh-row.on {
+  background: var(--selected);
+}
+
+.fh-subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.fh-status {
+  display: inline-block;
+  width: 14px;
+  margin-right: 4px;
+  font: 700 11px var(--mono);
+  color: var(--ref-tag);
+}
+
+.fh-status.s-A {
+  color: var(--plus);
+}
+
+.fh-status.s-D {
+  color: var(--minus);
+}
+
+.fh-status.s-R {
+  color: var(--accent);
+}
+
+.fh-meta {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.fh-meta span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fh-id,
+.fh-renamed {
+  font-family: var(--mono);
+}
+
+.fh-renamed {
+  margin-top: 2px;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fh-more {
+  width: 100%;
+  padding: 8px;
+}
+
+.fh-detail {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fh-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.fh-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Settings section titles, shortcut list, start screen ─────────────────────────────── */
+
+.settings-head {
+  align-items: center;
+}
+
+/* Git program path in settings: label and hint on top, input row below, then what is in use. */
+.git-path {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.git-path .row {
+  gap: 6px;
+}
+
+.git-path-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+}
+
+.git-path-using {
+  overflow-wrap: anywhere;
+}
+
+/* Install instructions when git is missing. Each command sits in a box with a copy button. */
+.git-install {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.git-install li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.git-install-cmd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--chrome);
+}
+
+.git-install-cmd code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.settings-section {
+  margin: 10px 0 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  font: 600 11px var(--font);
+  color: var(--dim);
+}
+
+.dialog.shortcuts {
+  width: min(760px, 94vw);
+}
+
+.shortcut-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 4px 28px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+
+.shortcut-keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--chrome);
+  font: 11px var(--mono);
+  white-space: nowrap;
+}
+
+.welcome {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  justify-content: center;
+  padding: 8vh 24px 40px;
+}
+
+.welcome-box {
+  width: min(520px, 100%);
+}
+
+.welcome-box h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.welcome-lead {
+  margin: 2px 0 18px;
+}
+
+.welcome-box p {
+  margin: 0 0 10px;
+}
+
+.welcome-recent {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.welcome-recent li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 2px 0;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.welcome-recent li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.edit-side.hidden {
+  display: none;
+}
+
+/* ── Line icons and branch button ─────────────────────────────── */
+
+.icon {
+  flex: none;
+  vertical-align: -2px;
+}
+
+.settings-section .icon {
+  margin-right: 4px;
+  color: var(--accent);
+}
+
+.repo-button,
+.branch-button,
+.tool-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.branch-button {
+  max-width: 300px;
+  white-space: nowrap;
+}
+
+.branch-button .icon {
+  color: var(--ref-branch);
+}
+
+.branch-button-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.branch-switch li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.branch-check {
+  flex: none;
+  width: 14px;
+  color: var(--accent);
+}
+
+.branch-name {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-switch li.current .branch-name {
+  font-weight: 600;
+  color: var(--ref-branch);
+}
+
+.branch-name.remote {
+  color: var(--dim);
+}
+
+.branch-note {
+  margin-left: auto;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.branch-foot {
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.palette li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.palette-icon {
+  flex: none;
+  width: 16px;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--dim);
+}
+
+.palette li.on .palette-icon {
+  color: var(--accent);
+}
+
+/* ── Preview tabs and replace in files ─────────────────────────────── */
+
+.edit-tab.preview .edit-tab-name {
+  font-style: italic;
+}
+
+.find-inputs {
+  display: flex;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+.find-toggle {
+  flex: none;
+  width: 18px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.find-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.find-fields input {
+  width: 100%;
+  min-width: 0;
+}
+
+.find-replace-row {
+  gap: 4px;
+}
+
+.find-file {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.find-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.find-file-replace {
+  flex: none;
+  height: auto;
+  padding: 0 5px;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+  visibility: hidden;
+}
+
+.find-file:hover .find-file-replace {
+  visibility: visible;
+}
+
+.find-file-replace:hover {
+  color: var(--accent);
+}
+
+/* Match the editor's find and replace boxes to the app's look. */
+.edit-editor .cm-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  font: 12px var(--font);
+}
+
+.edit-editor .cm-search input.cm-textfield {
+  min-width: 180px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 12px var(--mono);
+}
+
+.edit-editor .cm-search button.cm-button {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--chrome);
+  background-image: none;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.edit-editor .cm-search label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--dim);
+}
+
+.edit-editor .cm-search button[name=close] {
+  margin-left: auto;
+  color: var(--dim);
+}
+
+/* ── Uncommitted lines ─────────────────────────────── */
+/* A colored strip left of the line-number gutter — green for added, blue for modified, a red tick for deleted. Old content isn't shown. */
+
+:root {
+  --mark-add: #3aa76d;
+  --mark-mod: #3b82d6;
+  --mark-del: #d6584f;
+}
+
+.edit-editor .cm-gutterElement.cm-mark-add,
+.edit-editor .cm-gutterElement.cm-mark-mod,
+.file-line .ln.mark-add,
+.file-line .ln.mark-mod {
+  box-shadow: inset 3px 0 0 var(--mark-add);
+}
+
+.edit-editor .cm-gutterElement.cm-mark-mod,
+.file-line .ln.mark-mod {
+  box-shadow: inset 3px 0 0 var(--mark-mod);
+}
+
+.edit-editor .cm-lineNumbers .cm-gutterElement.cm-mark-add {
+  color: var(--mark-add);
+}
+
+.edit-editor .cm-lineNumbers .cm-gutterElement.cm-mark-mod {
+  color: var(--mark-mod);
+}
+
+.file-line .ln.mark-add {
+  color: var(--mark-add);
+}
+
+.file-line .ln.mark-mod {
+  color: var(--mark-mod);
+}
+
+.edit-editor .cm-gutterElement.cm-mark-del,
+.file-line .ln.mark-del {
+  box-shadow: inset 0 -2px 0 var(--mark-del);
+}
+
+.edit-editor .cm-gutterElement.cm-mark-del-top,
+.file-line .ln.mark-del-top {
+  box-shadow: inset 0 2px 0 var(--mark-del);
+}
+
+.edit-stage {
+  position: relative;
+}
+
+/* Strips in the right scroll area. Thin, and beside the scrollbar so they don't cover it. */
+.change-ruler {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 12px;
+  width: 4px;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.change-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 1px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.change-band.k-add {
+  background: var(--mark-add);
+}
+
+.change-band.k-mod {
+  background: var(--mark-mod);
+}
+
+.change-band.k-del {
+  background: var(--mark-del);
+}
+
+.find-replace-row button {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* ── Find in view mode (rendered Markdown) — same look as the editor's find box ─────────────────────────────── */
+
+.view-find {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--chrome);
+  font: 12px var(--font);
+}
+
+.view-find input[type="text"] {
+  min-width: 180px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 12px var(--mono);
+}
+
+.view-find button {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--chrome);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.view-find label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--dim);
+}
+
+.view-find .view-find-close {
+  margin-left: auto;
+  border: 0;
+  color: var(--dim);
+}
+
+.view-find-count {
+  min-width: 48px;
+  font-family: var(--mono);
+}
+
+.md-body:focus {
+  outline: none;
+}
+
+.md-body mark.md-hit {
+  background: var(--hit);
+  color: inherit;
+  border-radius: 2px;
+}
+
+.md-body mark.md-hit.current {
+  background: var(--found);
+}

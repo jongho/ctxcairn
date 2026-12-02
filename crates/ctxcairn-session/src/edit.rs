@@ -1,0 +1,838 @@
+//! Edit mode — view and edit files in the working folder.
+//!
+//! These commands deal with **working-folder files**, not repository history. So two things must hold.
+//!
+//! - **Never leave the working folder.** Every path goes through `inside`. Paths with `..`, absolute paths, paths inside `.git`,
+//!   and paths that point outside through symbolic links are rejected.
+//! - **The original survives a crash mid-write.** Saving writes a temp file in the same folder in full, then renames it over.
+//!   Before overwriting, the file is compared with how it was when opened. If it changed externally, it is not overwritten.
+
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+
+use ctxcairn_read::{diff, markdown, pretty, text};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::api::{Api, ApiError, json};
+use crate::dto::{
+    DirEntryDto, FileCommit, FileHistory, GrepHit, GrepResult, LineMark, LineMarks, MdHeading, MdRendered, ReplaceCount, ReplaceResult, ReplaceSkip, TextFile,
+    TextView,
+};
+use crate::remote::classify;
+use crate::session::Session;
+use crate::work::{Before, Extra, record_with, runner};
+
+/// Number of entries shown per folder. Beyond it, only the first ones are returned with a note saying so.
+const MAX_DIR_ENTRIES: usize = 5000;
+/// Files larger than this can't be edited (view only), because the editor must hold all of it at once.
+const MAX_EDIT_BYTES: u64 = 5 * 1024 * 1024;
+/// Maximum size of Markdown rendered for preview.
+const MAX_MD_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_NAMES: usize = 200_000;
+const MAX_HITS: usize = 1000;
+
+fn bad(message: impl Into<String>) -> ApiError {
+    ApiError::new("bad-request", message)
+}
+
+fn io(path: &str, e: std::io::Error) -> ApiError {
+    let code = if e.kind() == std::io::ErrorKind::NotFound { "not-found" } else { "io" };
+    ApiError::new(code, format!("{path}: {e}"))
+}
+
+fn workdir(session: &Session) -> Api<PathBuf> {
+    session
+        .repo
+        .to_thread_local()
+        .workdir()
+        .map(Path::to_owned)
+        .ok_or_else(|| ApiError::new("no-worktree", "the repository has no working tree"))
+}
+
+/// Checks that the path is inside the working folder and returns the real path. An empty path is the working folder itself.
+///
+/// Not just a string check — the deepest existing ancestor is resolved to its real path (`canonicalize`) and checked to be
+/// inside the working folder. This also catches a folder along the way being a symbolic link that points outside.
+pub(crate) fn inside(session: &Session, rel: &str) -> Api<PathBuf> {
+    let root = workdir(session)?;
+    let root = root.canonicalize().map_err(|e| io("", e))?;
+    let rel_path = Path::new(rel);
+    for (i, part) in rel_path.components().enumerate() {
+        match part {
+            Component::Normal(name) => {
+                // Inside `.git` belongs to git. Neither shown nor edited.
+                if i == 0 && name.eq_ignore_ascii_case(".git") {
+                    return Err(bad("paths inside `.git` are not handled"));
+                }
+            }
+            Component::CurDir => {}
+            _ => return Err(bad(format!("the path points outside the working tree: {rel}"))),
+        }
+    }
+    let full = root.join(rel_path);
+    let mut existing = full.as_path();
+    while !existing.exists() {
+        existing = existing.parent().ok_or_else(|| bad("the path cannot be resolved"))?;
+    }
+    let real = existing.canonicalize().map_err(|e| io(rel, e))?;
+    if !real.starts_with(&root) {
+        return Err(bad(format!("the path leaves the working tree through a symbolic link: {rel}")));
+    }
+    Ok(full)
+}
+
+#[derive(Deserialize)]
+pub struct PathIn {
+    #[serde(default)]
+    path: String,
+}
+
+/// Sorts out paths git ignores. Runs git only once.
+fn ignored(session: &Session, paths: &[String]) -> HashSet<String> {
+    let Some(git) = session.git.as_ref() else { return HashSet::new() };
+    if paths.is_empty() {
+        return HashSet::new();
+    }
+    let input = paths.join("\0");
+    // `--no-index` is essential. Without it git scans the index for each path, which is very slow in large
+    // repositories. The catch: tracked files matching ignore rules also come out as ignored — they're only dimmed,
+    // so that's accepted.
+    match git.run_raw(&["check-ignore", "--no-index", "-z", "--stdin"], Some(input.as_bytes())) {
+        // Exits with 1 when nothing is ignored. Not an error.
+        Ok((Some(0 | 1), out)) => {
+            String::from_utf8_lossy(&out.stdout).split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect()
+        }
+        _ => HashSet::new(),
+    }
+}
+
+/// Reads one level of a folder. Folders first, then by name.
+pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
+    let dir = inside(session, &input.path)?;
+    let prefix = input.path.trim_matches('/');
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    for entry in std::fs::read_dir(&dir).map_err(|e| io(&input.path, e))? {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if prefix.is_empty() && name == ".git" {
+            continue;
+        }
+        if entries.len() >= MAX_DIR_ENTRIES {
+            truncated = true;
+            break;
+        }
+        let kind = entry.file_type().ok();
+        let symlink = kind.is_some_and(|k| k.is_symlink());
+        // For a link, check whether its target is a folder. Expanding it is checked again by `inside`.
+        let is_dir = if symlink { entry.path().is_dir() } else { kind.is_some_and(|k| k.is_dir()) };
+        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        entries.push(DirEntryDto { name, path, dir: is_dir, symlink, ignored: false });
+    }
+    let asked: Vec<String> = entries.iter().map(|e| if e.dir { format!("{}/", e.path) } else { e.path.clone() }).collect();
+    let skip = ignored(session, &asked);
+    for (entry, asked) in entries.iter_mut().zip(&asked) {
+        entry.ignored = skip.contains(asked) || skip.contains(&entry.path);
+    }
+    entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.name.cmp(&b.name)));
+    json(serde_json::json!({ "entries": entries, "truncated": truncated }))
+}
+
+/// Stamp for checking whether contents are the same. Uses both size and hash.
+fn token(bytes: &[u8]) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("{:x}-{:016x}", bytes.len(), hasher.finish())
+}
+
+/// An empty stamp if the file doesn't exist — meaning "a file that doesn't exist yet".
+fn token_of(path: &Path) -> String {
+    std::fs::read(path).map(|bytes| token(&bytes)).unwrap_or_default()
+}
+
+/// Converts Markdown into HTML for preview.
+pub fn md_render(session: &Session, input: PathIn) -> Api<Value> {
+    let path = inside(session, &input.path)?;
+    let size = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?.len();
+    if size > MAX_MD_BYTES {
+        return Err(ApiError::new("too-large", format!("too large to preview ({size} bytes)")));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
+    let decoded = text::decode(&bytes, None);
+    let rendered = markdown::render(&decoded.text);
+    json(MdRendered {
+        html: rendered.html,
+        headings: rendered.headings.into_iter().map(|h| MdHeading { level: h.level, text: h.text, id: h.id }).collect(),
+        links: rendered.links,
+        token: token(&bytes),
+    })
+}
+
+#[derive(Deserialize)]
+pub struct ViewIn {
+    path: String,
+    /// JSON and XML are returned indented.
+    #[serde(default)]
+    pretty: bool,
+}
+
+/// Returns the whole text — used for wrapped or pretty viewing. The file is never touched.
+///
+/// The normal view (file viewer) fetches only visible lines and so opens even 100 MB files. This command returns
+/// the whole text at once, so size is limited. Past the limit only the reason is returned and the screen stays in the normal view.
+pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
+    let path = inside(session, &input.path)?;
+    let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
+    if meta.is_dir() {
+        return Err(bad("is a folder"));
+    }
+    let kind = pretty::Kind::for_path(&input.path);
+    let mut out = TextView { kind: kind.map(|k| k.name().to_owned()).unwrap_or_default(), ..Default::default() };
+    if meta.len() > MAX_EDIT_BYTES {
+        out.reason = "too-large".to_owned();
+        return json(out);
+    }
+    let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
+    if bytes.contains(&0) {
+        out.reason = "binary".to_owned();
+        return json(out);
+    }
+    let decoded = text::decode(&bytes, None);
+    let raw = decoded.text.replace("\r\n", "\n");
+    match kind.filter(|_| input.pretty) {
+        Some(kind) => match kind.format(&raw) {
+            Ok(formatted) => {
+                out.formatted = true;
+                out.text = formatted;
+            }
+            // The file has invalid syntax. Show the original as is and say why.
+            Err(why) => {
+                out.note = why;
+                out.text = raw;
+            }
+        },
+        None => out.text = raw,
+    }
+    json(out)
+}
+
+#[derive(Deserialize)]
+pub struct TextIn {
+    text: String,
+}
+
+/// Renders not-yet-saved text (when edit and preview are side by side).
+pub fn md_preview(input: TextIn) -> Api<Value> {
+    if input.text.len() as u64 > MAX_MD_BYTES {
+        return Err(ApiError::new("too-large", "too large to preview"));
+    }
+    let rendered = markdown::render(&input.text);
+    json(MdRendered {
+        html: rendered.html,
+        headings: rendered.headings.into_iter().map(|h| MdHeading { level: h.level, text: h.text, id: h.id }).collect(),
+        links: rendered.links,
+        token: String::new(),
+    })
+}
+
+const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+
+/// Reads a text file for editing. If it can't be edited, the reason comes along (viewing still works).
+pub fn text_read(session: &Session, input: PathIn) -> Api<Value> {
+    let path = inside(session, &input.path)?;
+    json(read_text(&path, &input.path)?)
+}
+
+/// Reads a file for editing. If it can't be edited, the reason goes in `reason` and the text is left empty.
+/// Split out so the editor and "replace in files" use the same rules.
+fn read_text(path: &Path, rel: &str) -> Api<TextFile> {
+    let meta = std::fs::metadata(path).map_err(|e| io(rel, e))?;
+    if meta.is_dir() {
+        return Err(bad("is a folder"));
+    }
+    let mut out = TextFile { size: meta.len(), ..Default::default() };
+    if meta.len() > MAX_EDIT_BYTES {
+        out.reason = "too-large".to_owned();
+        return Ok(out);
+    }
+    let bytes = std::fs::read(path).map_err(|e| io(rel, e))?;
+    out.token = token(&bytes);
+    if bytes.contains(&0) {
+        out.reason = "binary".to_owned();
+        return Ok(out);
+    }
+    out.bom = bytes.starts_with(BOM);
+    let decoded = text::decode(&bytes, None);
+    out.encoding = decoded.encoding.to_owned();
+    let crlf = decoded.text.matches("\r\n").count();
+    let lf = decoded.text.matches('\n').count() - crlf;
+    let lone_cr = decoded.text.matches('\r').count() - crlf;
+    out.eol = if crlf > 0 && lf == 0 && lone_cr == 0 { "crlf" } else { "lf" }.to_owned();
+    out.reason = if decoded.had_errors {
+        // Undecodable characters would be corrupted when written back.
+        "decode"
+    } else if (crlf > 0 && lf > 0) || lone_cr > 0 {
+        // Mixed line endings would be unified by the editor, making every line show as changed.
+        "mixed-eol"
+    } else if encoder(&out.encoding).is_none() {
+        "encoding"
+    } else {
+        ""
+    }
+    .to_owned();
+    // The editor treats line endings as a single `\n`. They are restored per `eol` on write.
+    out.text = if out.eol == "crlf" { decoded.text.replace("\r\n", "\n") } else { decoded.text };
+    Ok(out)
+}
+
+/// Encodes text back to bytes in the shape it was opened with (encoding, line endings, BOM). Rejects characters that encoding can't represent.
+fn encode_text(text: &str, label: &str, eol: &str, bom: bool) -> Api<Vec<u8>> {
+    let body = if eol == "crlf" { text.replace('\n', "\r\n") } else { text.to_owned() };
+    let label = if label.is_empty() { "UTF-8" } else { label };
+    let encoding = encoder(label).ok_or_else(|| bad(format!("cannot save in this encoding: {label}")))?;
+    let (encoded, _, lossy) = encoding.encode(&body);
+    if lossy {
+        return Err(ApiError::new("encoding", format!("some characters cannot be written in {label}; nothing was saved")));
+    }
+    let mut bytes = Vec::with_capacity(encoded.len() + 3);
+    if bom {
+        bytes.extend_from_slice(BOM);
+    }
+    bytes.extend_from_slice(&encoded);
+    Ok(bytes)
+}
+
+/// Whether text can be written back in this encoding. `None` for ones with no write path, like UTF-16.
+fn encoder(name: &str) -> Option<&'static text::Encoding> {
+    let encoding = text::Encoding::for_label(name.as_bytes())?;
+    (encoding.output_encoding() == encoding).then_some(encoding)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteIn {
+    path: String,
+    text: String,
+    #[serde(default)]
+    encoding: String,
+    #[serde(default)]
+    eol: String,
+    #[serde(default)]
+    bom: bool,
+    /// Stamp from when it was opened. If it differs from the current file, it changed externally.
+    #[serde(default)]
+    token: String,
+    /// Overwrite with mine even if it changed externally.
+    #[serde(default)]
+    force: bool,
+}
+
+/// Writes a temp file in the same folder and renames it over. A crash midway leaves only the temp file; the original is intact.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("no parent folder"))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let temp = dir.join(format!(".{name}.ctxcairn-{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        // Make sure the content reaches disk before renaming. Otherwise a power loss could leave an empty file.
+        file.sync_all()?;
+        drop(file);
+        // Copy the original's permissions so things like the executable bit aren't lost.
+        if let Ok(meta) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&temp, meta.permissions());
+        }
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Saves text, keeping the encoding, line endings, and BOM it was opened with.
+pub fn text_write(session: &Session, input: WriteIn) -> Api<Value> {
+    let path = inside(session, &input.path)?;
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        // Overwriting a link turns it into a regular file. Editing the file it points to would be surprising too.
+        return Err(bad("symbolic links are not edited"));
+    }
+    if path.is_dir() {
+        return Err(bad("is a folder"));
+    }
+    let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let current = token_of(&path);
+    if !input.force && current != input.token {
+        return Err(ApiError::new("changed-on-disk", "the file changed on disk after it was opened; it was not overwritten"));
+    }
+    let bytes = encode_text(&input.text, &input.encoding, &input.eol, input.bom)?;
+    write_atomic(&path, &bytes).map_err(|e| io(&input.path, e))?;
+    json(serde_json::json!({ "token": token(&bytes), "size": bytes.len() }))
+}
+
+/// File names for quick open — tracked and untracked. Ignored ones are left out.
+pub fn file_names(session: &Session) -> Api<Value> {
+    let git = runner(session)?;
+    let out = git.run(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"], None).map_err(classify)?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut names: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();
+    // Clean up entries deleted in staging but still in the index, and ones listed several times due to conflicts.
+    names.sort_unstable();
+    names.dedup();
+    let truncated = names.len() > MAX_NAMES;
+    names.truncate(MAX_NAMES);
+    json(serde_json::json!({ "names": names, "truncated": truncated }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrepIn {
+    query: String,
+    #[serde(default)]
+    case_sensitive: bool,
+    /// Search only under this folder. The whole tree if absent.
+    #[serde(default)]
+    dir: String,
+}
+
+fn grep(session: &Session, patterns: &[&str], case_sensitive: bool, dir: &str) -> Api<GrepResult> {
+    let git = runner(session)?;
+    if !dir.is_empty() {
+        inside(session, dir)?;
+    }
+    let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F"];
+    if !case_sensitive {
+        args.push("-i");
+    }
+    for pattern in patterns {
+        args.push("-e");
+        args.push(pattern);
+    }
+    args.push("--");
+    if !dir.is_empty() {
+        args.push(dir);
+    }
+    let (code, out) = git.run_raw(&args, None).map_err(classify)?;
+    // Exits with 1 when no line matches.
+    if code != Some(0) && code != Some(1) {
+        return Err(ApiError::new("git", out.stderr.trim().to_owned()));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut hits = Vec::new();
+    let mut truncated = false;
+    // With `-z` each line is `path\0line number\0content`. It splits correctly whatever characters the path has.
+    for row in text.split('\n') {
+        let mut parts = row.splitn(3, '\0');
+        let (Some(path), Some(line), Some(content)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        if hits.len() >= MAX_HITS {
+            truncated = true;
+            break;
+        }
+        // Truncate so files with very long lines (minified JS) don't flood the screen.
+        let shown: String = content.chars().take(300).collect();
+        hits.push(GrepHit { path: path.to_owned(), line: line.parse().unwrap_or(0), text: shown });
+    }
+    Ok(GrepResult { hits, truncated })
+}
+
+/// Searches text in the working folder. Literal match (not a regex).
+pub fn find(session: &Session, input: GrepIn) -> Api<Value> {
+    if input.query.is_empty() {
+        return json(GrepResult::default());
+    }
+    json(grep(session, &[&input.query], input.case_sensitive, &input.dir)?)
+}
+
+/// Places (byte ranges) where `query` occurs in the text. Literal match — not a regex.
+///
+/// When case-insensitive, each character is folded to a single lowercase one for comparison, so it finds the same lines as `git grep -i`
+/// (characters whose length changes when lowercased — like German ß — are compared as is).
+pub(crate) fn find_matches(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    if case_sensitive {
+        return text.match_indices(query).map(|(i, m)| (i, i + m.len())).collect();
+    }
+    let fold = |c: char| {
+        let mut lower = c.to_lowercase();
+        match (lower.next(), lower.next()) {
+            (Some(one), None) => one,
+            _ => c,
+        }
+    };
+    let needle: Vec<char> = query.chars().map(fold).collect();
+    let hay: Vec<(usize, char)> = text.char_indices().map(|(i, c)| (i, fold(c))).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()].iter().zip(&needle).all(|((_, a), b)| a == b) {
+            let start = hay[i].0;
+            let end = hay.get(i + needle.len()).map_or(text.len(), |(at, _)| *at);
+            out.push((start, end));
+            // Overlapping matches are not counted — they must match the text after replacement.
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceIn {
+    query: String,
+    replacement: String,
+    #[serde(default)]
+    case_sensitive: bool,
+    /// Files to change. Pass the paths from the search results as is.
+    paths: Vec<String>,
+    /// If true, only count the places without replacing. Used to get the number shown in the confirm dialog.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// Replaces text across files. Keeps each file's encoding, line endings, and BOM as opened, and overwrites via a temp file.
+///
+/// Files that can't be edited (binary, too large, mixed line endings, etc.) are skipped with the reason returned. If one file fails,
+/// files already changed are not rolled back — each file is saved separately, and the result lists everything changed.
+pub fn replace_in_files(session: &Session, input: ReplaceIn) -> Api<Value> {
+    if input.query.is_empty() {
+        return Err(bad("the search text is empty"));
+    }
+    let _writing = (!input.dry_run).then(|| session.writing.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut files = Vec::new();
+    let mut skipped = Vec::new();
+    let mut total = 0usize;
+    for rel in &input.paths {
+        let path = inside(session, rel)?;
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            skipped.push(ReplaceSkip { path: rel.clone(), reason: "symlink".to_owned() });
+            continue;
+        }
+        let file = match read_text(&path, rel) {
+            Ok(file) => file,
+            Err(e) => {
+                skipped.push(ReplaceSkip { path: rel.clone(), reason: e.code.to_owned() });
+                continue;
+            }
+        };
+        if !file.reason.is_empty() {
+            skipped.push(ReplaceSkip { path: rel.clone(), reason: file.reason });
+            continue;
+        }
+        let found = find_matches(&file.text, &input.query, input.case_sensitive);
+        if found.is_empty() {
+            continue;
+        }
+        if !input.dry_run {
+            let mut changed = String::with_capacity(file.text.len());
+            let mut last = 0;
+            for (start, end) in &found {
+                changed.push_str(&file.text[last..*start]);
+                changed.push_str(&input.replacement);
+                last = *end;
+            }
+            changed.push_str(&file.text[last..]);
+            let bytes = match encode_text(&changed, &file.encoding, &file.eol, file.bom) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    // The replacement text can't be written in this file's encoding (CP949, etc.).
+                    skipped.push(ReplaceSkip { path: rel.clone(), reason: e.code.to_owned() });
+                    continue;
+                }
+            };
+            write_atomic(&path, &bytes).map_err(|e| io(rel, e))?;
+        }
+        total += found.len();
+        files.push(ReplaceCount { path: rel.clone(), count: found.len() as u32 });
+    }
+    if !input.dry_run && !files.is_empty() {
+        let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+        let summary = format!("{} → {} ({} in {} files)", input.query, input.replacement, total, files.len());
+        log(session, "file-replace", &paths, summary);
+    }
+    json(ReplaceResult { files, skipped, total: total as u32 })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarksIn {
+    path: String,
+    /// Current text in the editor (line endings `\n`). If absent, the file on disk is read.
+    #[serde(default)]
+    text: Option<String>,
+    /// The file's encoding. The last commit's content must be decoded with the same encoding for lines to match.
+    #[serde(default)]
+    encoding: String,
+}
+
+/// Uncommitted lines — compared with the last commit (HEAD), returns added lines, modified lines, and deletion spots.
+/// Old content is not returned — marking only. Compared with HEAD regardless of staging.
+pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {
+    let path = inside(session, &input.path)?;
+    let normalize = |bytes: &[u8]| {
+        let forced = (!input.encoding.is_empty()).then_some(input.encoding.as_str());
+        text::decode(bytes, forced).text.replace("\r\n", "\n")
+    };
+    let now = match input.text {
+        Some(text) => text,
+        None => {
+            let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
+            if meta.len() > MAX_EDIT_BYTES {
+                return json(LineMarks { state: "too-large".to_owned(), marks: Vec::new() });
+            }
+            let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
+            if bytes.contains(&0) {
+                return json(LineMarks { state: "binary".to_owned(), marks: Vec::new() });
+            }
+            normalize(&bytes)
+        }
+    };
+    // Content in the last commit. If there is no commit or the file isn't in it, it's a new file.
+    let repo = session.repo.to_thread_local();
+    let base = repo
+        .head_id()
+        .ok()
+        .and_then(|id| ctxcairn_read::blob::read(&repo, &ctxcairn_read::blob::Source::Commit(id.detach()), &input.path).ok())
+        .map(|blob| blob.data);
+    let Some(base) = base else {
+        return json(LineMarks { state: "new".to_owned(), marks: Vec::new() });
+    };
+    if base.contains(&0) {
+        return json(LineMarks { state: "binary".to_owned(), marks: Vec::new() });
+    }
+    let old = normalize(&base);
+    let found = diff::diff_lines(old.as_bytes(), now.as_bytes(), 0);
+    let mut marks = Vec::new();
+    for hunk in &found.hunks {
+        let added: Vec<u32> = hunk.lines.iter().filter(|l| l.kind == diff::LineKind::Add).map(|l| l.new_no).collect();
+        let deleted = hunk.lines.iter().any(|l| l.kind == diff::LineKind::Del);
+        if added.is_empty() {
+            // Deletion only — report the spot (the line before it). 0 if the top was deleted.
+            if deleted {
+                marks.push(LineMark { line: hunk.new_start, kind: "del".to_owned() });
+            }
+        } else {
+            let kind = if deleted { "mod" } else { "add" };
+            marks.extend(added.into_iter().map(|line| LineMark { line, kind: kind.to_owned() }));
+        }
+    }
+    json(LineMarks { state: "tracked".to_owned(), marks })
+}
+
+/// Documents that point to this document — finds `[[name]]` and `(…file name)`.
+pub fn backlinks(session: &Session, input: PathIn) -> Api<Value> {
+    inside(session, &input.path)?;
+    let file = Path::new(&input.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = Path::new(&input.path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if stem.is_empty() {
+        return json(GrepResult::default());
+    }
+    let wiki = format!("[[{stem}");
+    let mut found = grep(session, &[&wiki, &file], false, "")?;
+    // Exclude itself and lines where the name merely appears (not links).
+    let link = format!("{file})");
+    found.hits.retain(|hit| {
+        let lower = hit.text.to_lowercase();
+        hit.path != input.path
+            && (lower.contains(&format!("{}]]", wiki.to_lowercase()))
+                || lower.contains(&format!("{}|", wiki.to_lowercase()))
+                || lower.contains(&format!("{}#", wiki.to_lowercase()))
+                || lower.contains(&link.to_lowercase())
+                || lower.contains(&format!("{}#", file.to_lowercase())))
+    });
+    json(found)
+}
+
+/// Number of history entries returned at once. To see more, call again with a larger `skip`.
+const HISTORY_PAGE: usize = 100;
+
+#[derive(Deserialize)]
+pub struct HistoryIn {
+    path: String,
+    #[serde(default)]
+    skip: usize,
+}
+
+/// Commits that changed this file, newest first. For a renamed file, history under its old name is followed too.
+///
+/// Uses `git log --follow`. git already does rename following, so it is left to git.
+/// Each commit comes with its path at that time — older commits may have used another file name, so the diff is requested with that path.
+pub fn file_history(session: &Session, input: HistoryIn) -> Api<Value> {
+    inside(session, &input.path)?;
+    let git = runner(session)?;
+    // `--skip` combined with `--follow` starts from the wrong commit (it skips before filtering).
+    // So everything is fetched from the start and skipped here. Asking for one extra tells whether more follow.
+    let count = format!("--max-count={}", input.skip + HISTORY_PAGE + 1);
+    // A commit header starts with `\x1e` and fields are separated by `\x1f`. Splits correctly whatever characters subjects or names have.
+    let args = [
+        "log",
+        "--follow",
+        "-M",
+        "--name-status",
+        "--no-color",
+        "--date-order",
+        &count,
+        "--format=%x1e%H%x1f%an%x1f%at%x1f%s",
+        "--",
+        &input.path,
+    ];
+    let out = git.run(&args, None).map_err(classify)?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut commits = Vec::new();
+    for record in text.split('\u{1e}').skip(1 + input.skip) {
+        let (head, rest) = record.split_once('\n').unwrap_or((record, ""));
+        let mut cells = head.split('\u{1f}');
+        let (Some(id), Some(author), Some(time), Some(subject)) = (cells.next(), cells.next(), cells.next(), cells.next()) else { continue };
+        // `M\tpath` or `R100\told path\tnew path`. With `--follow`, only the one file's line appears.
+        let change = rest.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+        let mut parts = change.split('\t');
+        let status = parts.next().unwrap_or_default();
+        let (first, second) = (parts.next(), parts.next());
+        let (path, old_path) = match (first, second) {
+            (Some(old), Some(new)) => (new.to_owned(), Some(old.to_owned())),
+            (Some(only), None) => (only.to_owned(), None),
+            _ => (input.path.clone(), None),
+        };
+        commits.push(FileCommit {
+            id: id.to_owned(),
+            author: author.to_owned(),
+            time: time.parse().unwrap_or(0),
+            subject: subject.to_owned(),
+            status: status.chars().next().map(String::from).unwrap_or_default(),
+            path,
+            old_path,
+        });
+    }
+    let more = commits.len() > HISTORY_PAGE;
+    commits.truncate(HISTORY_PAGE);
+    json(FileHistory { commits, more })
+}
+
+fn log(session: &Session, kind: &str, paths: &[String], summary: String) {
+    let before = session.git.as_ref().map(Before::take).unwrap_or_default();
+    record_with(session, kind, paths, before, false, summary, Extra::default());
+}
+
+#[derive(Deserialize)]
+pub struct CreateIn {
+    path: String,
+    /// Create a folder instead of a file.
+    #[serde(default)]
+    dir: bool,
+}
+
+pub fn file_create(session: &Session, input: CreateIn) -> Api<Value> {
+    let path = inside(session, &input.path)?;
+    if input.path.trim_matches('/').is_empty() {
+        return Err(bad("the name is empty"));
+    }
+    if path.exists() {
+        return Err(bad(format!("already exists: {}", input.path)));
+    }
+    if input.dir {
+        std::fs::create_dir_all(&path).map_err(|e| io(&input.path, e))?;
+    } else {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| io(&input.path, e))?;
+        }
+        // If someone created it in the meantime, don't overwrite.
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| io(&input.path, e))?;
+    }
+    log(session, "file-create", std::slice::from_ref(&input.path), input.path.clone());
+    Ok(Value::Null)
+}
+
+#[derive(Deserialize)]
+pub struct RenameIn {
+    from: String,
+    to: String,
+}
+
+/// Renames or moves to another folder. Never overwrites something that exists.
+pub fn file_rename(session: &Session, input: RenameIn) -> Api<Value> {
+    let from = inside(session, &input.from)?;
+    let to = inside(session, &input.to)?;
+    if input.from.trim_matches('/').is_empty() || input.to.trim_matches('/').is_empty() {
+        return Err(bad("the name is empty"));
+    }
+    if std::fs::symlink_metadata(&from).is_err() {
+        return Err(ApiError::new("not-found", format!("no such file: {}", input.from)));
+    }
+    // Changing only letter case is the same file, so it must not count as "already exists" (macOS, Windows).
+    let same = from.canonicalize().ok().zip(to.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    if to.exists() && !same {
+        return Err(bad(format!("already exists: {}", input.to)));
+    }
+    if to.starts_with(&from) && to != from {
+        return Err(bad("a folder cannot be moved into itself"));
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| io(&input.to, e))?;
+    }
+    std::fs::rename(&from, &to).map_err(|e| io(&input.from, e))?;
+    log(session, "file-rename", &[input.from.clone(), input.to.clone()], format!("{} → {}", input.from, input.to));
+    Ok(Value::Null)
+}
+
+/// Moves to the trash. Never deletes outright — leaves a way to restore.
+pub fn file_delete(session: &Session, input: PathIn) -> Api<Value> {
+    let path = inside(session, &input.path)?;
+    if input.path.trim_matches('/').is_empty() {
+        return Err(bad("the working tree itself is not deleted"));
+    }
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Err(ApiError::new("not-found", format!("no such file: {}", input.path)));
+    }
+    to_trash(&path).map_err(|e| ApiError::new("io", format!("could not move to the trash: {e}")))?;
+    log(session, "file-delete", std::slice::from_ref(&input.path), input.path.clone());
+    Ok(Value::Null)
+}
+
+fn to_trash(path: &Path) -> Result<(), trash::Error> {
+    #[cfg(target_os = "macos")]
+    {
+        // The default method asks Finder, which first shows an "allow to control Finder" prompt and, with no answer,
+        // waits 2 minutes and fails. Move it directly with a system call instead.
+        // With this method Finder's "Put Back" may not work — the file still sits in the trash.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut context = trash::TrashContext::default();
+        context.set_delete_method(DeleteMethod::NsFileManager);
+        context.delete(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    trash::delete(path)
+}
+
+#[derive(Deserialize)]
+pub struct UrlIn {
+    url: String,
+}
+
+/// Opens an external URL in the OS browser. Accepts only `http`, `https`, and `mailto`.
+pub fn open_external(input: UrlIn) -> Api<Value> {
+    let url = input.url.trim();
+    let lower = url.to_ascii_lowercase();
+    let allowed = lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:");
+    // No shell is involved, but anything that could be read as an option, and line breaks, are still blocked.
+    if !allowed || url.chars().any(|c| c.is_control()) {
+        return Err(bad("this address cannot be opened"));
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(url).spawn().map_err(|e| ApiError::new("io", format!("could not open the browser: {e}")))?;
+    Ok(Value::Null)
+}

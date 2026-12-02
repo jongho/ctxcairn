@@ -1,0 +1,1754 @@
+// Screen assembly. Holds one repository's state (summary, selection, filter, search) and connects the panels.
+
+import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { ApiError, api, type BranchList, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus } from "./api";
+import type { MessageKey } from "./i18n";
+import { currentLanguage, formatNumber, type Language, languages, t } from "./i18n";
+import { type Mode, setSettings, settings, type Theme } from "./settings";
+import { isDark } from "./theme";
+import wordmarkDark from "./assets/brand/ctxcairn-wordmark-dark.svg";
+import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
+import DetailPanel from "./ui/DetailPanel";
+import CommitDiff from "./ui/CommitDiff";
+import DiffView from "./ui/DiffView";
+import EditMode, { type EditHandle } from "./ui/EditMode";
+import FileView from "./ui/FileView";
+import GraphCanvas, { type GraphHandle } from "./ui/GraphCanvas";
+import Palette, { type Command } from "./ui/Palette";
+import AuthDialog, { type AuthRequest } from "./ui/AuthDialog";
+import Confirm, { type ConfirmRequest } from "./ui/Confirm";
+import GitMissing, { InstallSteps } from "./ui/GitMissing";
+import ConflictView from "./ui/ConflictView";
+import ContextMenu, { copyText, type MenuItem, type MenuRequest, menuAt } from "./ui/ContextMenu";
+import Sidebar from "./ui/Sidebar";
+import History, { opLabel } from "./ui/History";
+import BranchSwitch from "./ui/BranchSwitch";
+import Icon, { type IconName } from "./ui/Icon";
+import Repos, { registerRepo, touchRepo } from "./ui/Repos";
+import Shortcuts from "./ui/Shortcuts";
+import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
+import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
+import "./app.css";
+
+/// List of screen modes. Adding a mode means adding one line here. Buttons, shortcuts (Ctrl/⌘ number), and the palette follow it.
+const MODES: { id: Mode; label: MessageKey; hint: MessageKey; command: MessageKey }[] = [
+  { id: "git", label: "mode.git", hint: "mode.gitHint", command: "cmd.modeGit" },
+  { id: "edit", label: "mode.edit", hint: "mode.editHint", command: "cmd.modeEdit" },
+];
+
+/// The three font settings. A few names are suggested, but any installed font can be used by typing its name.
+/// (The webview doesn't provide a list of installed fonts, so it's typed in.)
+const SANS = ["Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "Inter", "SF Pro Text", "Segoe UI", "Roboto", "Helvetica Neue", "NanumGothic"];
+/// Each sample is in the UI language, so it shows the glyphs that language actually uses.
+const FONTS: { key: "fontUi" | "fontText" | "fontCode"; variable: string; label: MessageKey; hint: MessageKey; sample: MessageKey; suggest: string[] }[] = [
+  { key: "fontUi", variable: "--font", label: "settings.fontUi", hint: "settings.fontUiHint", sample: "settings.fontUiSample", suggest: SANS },
+  {
+    key: "fontText",
+    variable: "--text",
+    label: "settings.fontText",
+    hint: "settings.fontTextHint",
+    sample: "settings.fontTextSample",
+    suggest: [...SANS, "Noto Serif KR", "AppleMyungjo", "NanumMyeongjo", "Georgia", "Times New Roman"],
+  },
+  {
+    key: "fontCode",
+    variable: "--mono",
+    label: "settings.fontCode",
+    hint: "settings.fontCodeHint",
+    sample: "settings.fontCodeSample",
+    suggest: ["JetBrains Mono", "Fira Code", "D2Coding", "SF Mono", "Menlo", "Monaco", "Cascadia Code", "Consolas", "Source Code Pro", "NanumGothicCoding", "Hack", "IBM Plex Mono"],
+  },
+];
+
+const EMPTY_FILTER: Filter = { text: "", author: "", since: null, until: null };
+
+/// Value of `<input type="date">` (local date) to Unix seconds. With `endOfDay`, the last second of that day.
+function dateToSeconds(value: string, endOfDay: boolean): number | null {
+  if (!value) return null;
+  const d = new Date(`${value}T${endOfDay ? "23:59:59" : "00:00:00"}`);
+  return Number.isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
+}
+
+export default function App() {
+  const [summary, setSummary] = createSignal<Summary>();
+  const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  // Compared by commit id. Each graph swap (every few seconds while history loads) hands back a new row object for the
+  // same commit; treating it as a new selection would reload the panels below it and lose their scroll and selection.
+  const [selected, setSelected] = createSignal<Row | undefined>(undefined, { equals: (a, b) => a?.id === b?.id });
+  const [file, setFile] = createSignal<FileChangeDto>();
+  // Which commit the selected file belongs to. Prevents asking for the new commit's diff with the old file right after switching commits.
+  const [fileCommit, setFileCommit] = createSignal<string>();
+  const [viewingFile, setViewingFile] = createSignal(false);
+  const [filter, setFilter] = createSignal<Filter>(EMPTY_FILTER);
+  const [since, setSince] = createSignal("");
+  const [until, setUntil] = createSignal("");
+  const [query, setQuery] = createSignal("");
+  const [hits, setHits] = createSignal<number[]>([]);
+  const [hitAt, setHitAt] = createSignal(0);
+  const [drawMs, setDrawMs] = createSignal(0);
+  const [palette, setPalette] = createSignal(false);
+  const [showSettings, setShowSettings] = createSignal(false);
+  // The git program in use. Undefined until the first check at startup.
+  const [gitInfo, setGitInfo] = createSignal<GitInfo>();
+  const [gitMissingClosed, setGitMissingClosed] = createSignal(false);
+  const [gitPathDraft, setGitPathDraft] = createSignal(settings.gitPath);
+  // Working changes. In `workMode` the staging screen takes the detail panel's place.
+  const [work, setWork] = createSignal<WorkStatus>();
+  const [workRev, setWorkRev] = createSignal(0);
+  const [workMode, setWorkMode] = createSignal(false);
+  const [workFile, setWorkFile] = createSignal<WorkSelection>();
+  const [confirming, setConfirming] = createSignal<ConfirmRequest>();
+  const [branches, setBranches] = createSignal<BranchList>();
+  // Operation history and the next operations to undo/redo.
+  const [ops, setOps] = createSignal<OpHistory>();
+  const [showHistory, setShowHistory] = createSignal(false);
+  const [showRepos, setShowRepos] = createSignal(false);
+  const [showKeys, setShowKeys] = createSignal(false);
+  const [showBranches, setShowBranches] = createSignal(false);
+  // Time taken to open (switch to) the repository. Shown in the bottom bar.
+  const [switchMs, setSwitchMs] = createSignal(0);
+  // One line saying something was undone/redone. Shown briefly, then disappears.
+  const [flash, setFlash] = createSignal("");
+  let flashTimer = 0;
+  let historyQueued = false;
+  const [menu, setMenu] = createSignal<MenuRequest>();
+  const openMenu = (event: MouseEvent, items: (MenuItem | null)[]) => setMenu(menuAt(event, items));
+  let sidebar: { beginCreate: () => void } | undefined;
+  // The running remote operation. The core sends progress as events.
+  const [job, setJob] = createSignal<{ kind: MessageKey; phase: string; percent: number | null }>();
+  const [opBusy, setOpBusy] = createSignal(false);
+  // Dialogs for git password prompts. Shown one after another when several overlap.
+  const [authQueue, setAuthQueue] = createSignal<AuthRequest[]>([]);
+  // A remote operation is blocked by failed auth. Kept in the banner until signed in.
+  const [authNeeded, setAuthNeeded] = createSignal(false);
+  const [remembered, setRemembered] = createSignal<RememberedAuth[]>([]);
+  const refreshRemembered = () => void api.authList().then(setRemembered).catch(() => setRemembered([]));
+  let commitBox: HTMLTextAreaElement | undefined;
+  let graph: GraphHandle | undefined;
+  let edit: EditHandle | undefined;
+  let searchBox!: HTMLInputElement;
+  let filterBox!: HTMLInputElement;
+
+  /// For errors of known kind, prepends friendly wording. What git said stays below it as is.
+  const KNOWN: Record<string, MessageKey> = {
+    auth: "error.auth",
+    "push-rejected": "error.pushRejected",
+    "local-changes": "error.localChanges",
+    busy: "error.busy",
+    changed: "error.changed",
+    "no-worktree": "error.noWorktree",
+    "not-found": "error.notFound",
+    io: "error.io",
+    encoding: "error.encoding",
+    "too-large": "error.tooLarge",
+    git: "error.git",
+  };
+  const fail = (e: unknown) => {
+    // A user cancellation isn't an error.
+    if (e instanceof ApiError && e.code === "cancelled") return;
+    if (e instanceof ApiError && e.code === "auth") setAuthNeeded(true);
+    const hint = e instanceof ApiError && KNOWN[e.code] ? `${t(KNOWN[e.code])}\n\n` : "";
+    if (!isStale(e)) setError(hint + (e instanceof Error ? e.message : String(e)));
+    // If rejected because the state changed in the meantime, read the new state and sync the screen.
+    else void refreshWork();
+  };
+
+  /// Rereads the operation history. Even if one write bumps the state several times, it's read only once.
+  function refreshHistory() {
+    if (historyQueued) return;
+    historyQueued = true;
+    queueMicrotask(async () => {
+      historyQueued = false;
+      const s = summary();
+      if (!s) return setOps(undefined);
+      try {
+        setOps(await api.opHistory(s.session));
+      } catch {
+        // Failing to read history doesn't affect anything else. Only the undo button is disabled.
+        setOps(undefined);
+      }
+    });
+  }
+
+  /// Undo and redo. Asks first only when undoing an already pushed commit.
+  function undoRedo(way: "undo" | "redo", confirmed = false) {
+    const s = summary();
+    const next = way === "undo" ? ops()?.undo : ops()?.redo;
+    if (!s || opBusy()) return;
+    if (!next) return say(t(way === "undo" ? "undo.nothing" : "undo.nothingRedo"));
+    if (next.warning === "pushed" && !confirmed) {
+      return setConfirming({
+        title: t("undo.pushedTitle"),
+        body: t("undo.pushedBody", { kind: opLabel(next.kind), summary: next.summary }),
+        note: t("undo.pushedNote"),
+        ok: t("undo.undo"),
+        run: () => undoRedo(way, true),
+      });
+    }
+    setOpBusy(true);
+    void (async () => {
+      try {
+        const result = await (way === "undo" ? api.opUndo(s.session) : api.opRedo(s.session));
+        adoptWork(result.status);
+        setBranches(result.branches);
+        setOps(result.history);
+        if (result.generation !== summary()?.generation) await adopt(await api.summary(s.session));
+        say(t(way === "undo" ? "undo.done" : "undo.redone", { kind: opLabel(result.kind), summary: result.summary }));
+      } catch (e) {
+        // Close the history panel so it doesn't cover the error message.
+        setShowHistory(false);
+        fail(e);
+        void refreshWork();
+      } finally {
+        setOpBusy(false);
+      }
+    })();
+  }
+
+  /// Measures frame intervals of graph scrolling (for performance measurement). The result stays up until clicked away.
+  async function benchScroll() {
+    if (!graph) return;
+    setFlash(t("bench.running"));
+    window.clearTimeout(flashTimer);
+    const r = await graph.benchScroll(8);
+    const f = (n: number) => n.toFixed(1);
+    setFlash(
+      `scroll ${r.frames} frames / ${f(r.seconds)} s = ${f(r.frames / r.seconds)} fps · gap ms: median ${f(r.median)} · p95 ${f(r.p95)} · p99 ${f(r.p99)} · max ${f(r.max)} · over 20ms ${r.over20.toFixed(2)}% · rows ${summary()?.rows} · dpr ${window.devicePixelRatio}`,
+    );
+  }
+
+  /// ⌘W (Ctrl+W) — closes the current tab, not the window. In edit mode with tabs, closes that tab.
+  /// Git mode and edit mode with no tabs have no tab to close. Closing the window then would quit the app on a habitual ⌘W, so
+  /// nothing is closed, and the user is told the window closes with ⇧⌘W.
+  function closeCurrent() {
+    if (settings.mode === "edit" && edit?.closeActive()) return;
+    say(t("app.closeHint", { keys: `${modKey === "⌘" ? "⇧⌘" : "Ctrl+Shift+"}W` }));
+  }
+
+  function say(text: string) {
+    setFlash(text);
+    window.clearTimeout(flashTimer);
+    flashTimer = window.setTimeout(() => setFlash(""), 4000);
+  }
+
+  /// Updates the working-folder status. If the selected file disappeared from the list, the selection is cleared.
+  function adoptWork(next: WorkStatus) {
+    refreshHistory();
+    batch(() => {
+      setWork(next);
+      setWorkRev((r) => r + 1);
+      const picked = workFile();
+      if (picked) {
+        const list = picked.staged ? next.staged : [...next.conflicted, ...next.unstaged, ...next.untracked];
+        if (!list.some((e) => e.path === picked.path)) setWorkFile(undefined);
+      }
+    });
+  }
+
+  async function refreshWork() {
+    const s = summary();
+    if (!s) return;
+    try {
+      adoptWork(await api.status(s.session));
+      setBranches(await api.branches(s.session));
+    } catch (e) {
+      // A repository without a working folder (bare) has no staging screen at all.
+      setWork(undefined);
+      setBranches(undefined);
+      if (!(e instanceof Error && "code" in e && e.code === "no-worktree")) console.error("status", e);
+    }
+  }
+
+  /// The screen when leaving a repository, restored as is on return. Hidden refs and filters are remembered by the core's session.
+  const views = new Map<string, { selectedId?: string; topRow: number; offset: number; query: string; workMode: boolean }>();
+
+  const secondsToDate = (seconds: number | null) => {
+    if (seconds == null) return "";
+    const d = new Date(seconds * 1000);
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+
+  /// Opens a file in edit mode.
+  function openInEdit(path: string) {
+    setSettings("mode", "edit");
+    edit?.open(path);
+  }
+
+  /// "View changes" from edit mode — opens that file's diff in Git mode's working changes.
+  function showChanges(path: string) {
+    const w = work();
+    const unstaged = w ? [...w.conflicted, ...w.unstaged, ...w.untracked].some((e) => e.path === path) : true;
+    batch(() => {
+      setSettings("mode", "git");
+      setWorkMode(true);
+      setWorkFile({ path, staged: !unstaged });
+    });
+  }
+
+  async function open(target: string) {
+    if (!target.trim()) return;
+    // Save the text being edited before leaving. Going to another repository closes edit-mode tabs.
+    await edit?.flush().catch(fail);
+    setBusy(true);
+    setError("");
+    const started = performance.now();
+    try {
+      const leaving = summary();
+      if (leaving) {
+        const anchor = graph?.anchor();
+        views.set(leaving.path, {
+          selectedId: selected()?.id,
+          topRow: anchor?.topRow ?? 0,
+          offset: anchor?.selectedOffset ?? 0,
+          query: query(),
+          workMode: workMode(),
+        });
+      }
+      const next = await api.openRepo(target.trim());
+      const view = leaving?.path === next.path ? undefined : views.get(next.path);
+      batch(() => {
+        setSummary(next);
+        setSelected(undefined);
+        setFile(undefined);
+        setViewingFile(false);
+        // A session left open still has its filter. Match the input box to it.
+        setFilter({ ...next.filter, since: null, until: null });
+        setSince(secondsToDate(next.filter.since));
+        setUntil(secondsToDate(next.filter.until));
+        setQuery(view?.query ?? "");
+        setHits([]);
+        setWork(undefined);
+        setWorkMode(view?.workMode ?? false);
+        setWorkFile(undefined);
+        setShowRepos(false);
+      });
+      void refreshWork();
+      setSettings("lastRepo", next.path);
+      registerRepo(next.path);
+      touchRepo(next.path);
+      if (view) {
+        // Restore the position after handling the graph switching to the new repository.
+        requestAnimationFrame(async () => {
+          if (summary()?.session !== next.session) return;
+          const located = view.selectedId ? await api.locate(next.session, [view.selectedId]).catch(() => undefined) : undefined;
+          const row = located?.rows[0];
+          if (row != null) {
+            graph?.restore(row, view.offset);
+            graph?.select(row, "keep", true);
+          } else graph?.restore(view.topRow, 0);
+          if (view.query) void search(view.query);
+        });
+      }
+      setSwitchMs(performance.now() - started);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /// After the graph changes (filter, hide, external commit), restores the previous position and selection.
+  async function adopt(next: Summary) {
+    const before = graph?.anchor();
+    const keepId = selected()?.id;
+    setSummary(next);
+    if (keepId && before) {
+      const located = await api.locate(next.session, [keepId]).catch(() => undefined);
+      const row = located?.rows[0];
+      if (row != null) {
+        if (before.selectedRow >= 0) graph?.restore(row, before.selectedOffset);
+        graph?.select(row, "keep", true);
+      } else if (next.loading) {
+        // The selected commit is older than what has been read so far. It stays selected and a later step finds its row.
+        graph?.clearSelection();
+      } else {
+        // The selected commit was filtered out.
+        setSelected(undefined);
+        setFile(undefined);
+      }
+    }
+    if (query()) void search(query());
+  }
+
+  /// Runs a branch or remote command and syncs the screen with the result. Only one runs at a time.
+  async function runOp(run: (session: number) => Promise<OpResult>, kind?: MessageKey) {
+    const s = summary();
+    if (!s || opBusy()) return;
+    setOpBusy(true);
+    if (kind) setJob({ kind, phase: "", percent: null });
+    try {
+      const result = await run(s.session);
+      // A successful exchange with the remote means auth worked.
+      if (kind) setAuthNeeded(false);
+      adoptWork(result.status);
+      setBranches(result.branches);
+      if (result.generation !== summary()?.generation) await adopt(await api.summary(s.session));
+    } catch (e) {
+      // If a remote operation failed for a reason other than auth, auth passed.
+      if (kind && !(e instanceof ApiError && e.code === "auth")) setAuthNeeded(false);
+      fail(e);
+      // Even on failure, some things may have changed (e.g. fetch succeeded for only one remote).
+      void refreshWork();
+    } finally {
+      setOpBusy(false);
+      setJob(undefined);
+    }
+  }
+
+  // While viewing changes, no commit is selected in the graph —
+  // the screen below shows the working folder, and a selected graph row would make it look like that commit is being viewed.
+  createEffect(
+    on(workMode, (on) => {
+      if (!on) return;
+      graph?.clearSelection();
+      batch(() => {
+        setSelected(undefined);
+        setFile(undefined);
+      });
+    }),
+  );
+
+  // Every time the mode changes and the Git screen shows again, *always* redo the blur fix once.
+  // Relying only on ResizeObserver misses some cases — see `refresh` in GraphCanvas for details.
+  // Wait two frames so it runs after layout finishes.
+  createEffect(
+    on(
+      () => settings.mode,
+      (mode) => {
+        if (mode !== "git") return;
+        requestAnimationFrame(() => requestAnimationFrame(() => graph?.refresh()));
+      },
+      { defer: true },
+    ),
+  );
+
+  /// Merges a branch into the current branch. Shows what will happen first and lets the user choose merge or rebase.
+  async function combine(name: string) {
+    const s = summary();
+    const current = work()?.branch ?? work()?.head?.slice(0, 8) ?? "HEAD";
+    if (!s || opBusy()) return;
+    let p;
+    try {
+      p = await api.mergePreview(s.session, name);
+    } catch (e) {
+      return fail(e);
+    }
+    const title = t("combine.title", { name, current });
+    if (p.upToDate) {
+      return setConfirming({ title, body: t("combine.upToDate", { name }), safe: true, ok: t("settings.close"), run: () => undefined });
+    }
+    const counts = t("combine.counts", { incoming: p.incoming, mine: p.mine });
+    const outlook = p.fastForward
+      ? t("combine.fastForward")
+      : !p.checked
+        ? t("combine.unknown")
+        : p.conflicts.length > 0
+          ? t("combine.conflicts")
+          : t("combine.clean");
+    const after = () => {
+      // If stopped on conflicts, go to the working-changes screen so they can be resolved.
+      if (work()?.state.kind !== "none") setWorkMode(true);
+    };
+    setConfirming({
+      title,
+      body: `${counts} ${outlook}`,
+      items: p.conflicts,
+      note: p.fastForward ? undefined : t("combine.note"),
+      safe: true,
+      ok: t("combine.merge"),
+      run: () => void runOp((id) => api.merge(id, name)).then(after),
+      // When it only needs to fast-forward, rebase gives the same result. Fewer choices.
+      alt: p.fastForward ? undefined : { label: t("combine.rebase"), run: () => void runOp((id) => api.rebase(id, name)).then(after) },
+    });
+  }
+
+  /// Continue, skip, or abort during a merge or rebase.
+  const opActions = {
+    proceed: () => void runOp((id) => api.opContinue(id)),
+    skip: () =>
+      setConfirming({ title: t("op.skipTitle"), body: t("op.skipBody"), ok: t("op.skip"), run: () => void runOp((id) => api.opSkip(id)) }),
+    abort: () =>
+      setConfirming({ title: t("op.abortTitle"), body: t("op.abortBody"), ok: t("op.abort"), run: () => void runOp((id) => api.opAbort(id)) }),
+  };
+
+  /// Syncs the screen with the result of resolving conflicts (or of another command).
+  async function adoptOp(result: OpResult) {
+    adoptWork(result.status);
+    setBranches(result.branches);
+    const s = summary();
+    if (s && result.generation !== s.generation) {
+      try {
+        await adopt(await api.summary(s.session));
+      } catch (e) {
+        fail(e);
+      }
+    }
+  }
+
+  /// Pull. If branches diverged and no reconcile method is set, asks for the method and retries.
+  async function pull(mode: "merge" | "rebase" | null) {
+    const s = summary();
+    if (!s || opBusy()) return;
+    setOpBusy(true);
+    setJob({ kind: "remote.pull", phase: "", percent: null });
+    try {
+      const result = await api.pull(s.session, mode);
+      setAuthNeeded(false);
+      adoptWork(result.status);
+      setBranches(result.branches);
+      if (result.generation !== summary()?.generation) await adopt(await api.summary(s.session));
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "pull-diverged" && mode === null) {
+        setConfirming({
+          title: t("pull.divergedTitle"),
+          body: t("pull.divergedBody"),
+          note: t("pull.divergedNote"),
+          safe: true,
+          ok: t("pull.merge"),
+          run: () => void pull("merge"),
+          alt: { label: t("pull.rebase"), run: () => void pull("rebase") },
+        });
+      } else fail(e);
+      void refreshWork();
+    } finally {
+      setOpBusy(false);
+      setJob(undefined);
+      // Once the operation ends, any remaining password dialog has no owner.
+      setAuthQueue([]);
+    }
+  }
+
+  /// Signs in again — trying a fetch makes git ask for the password.
+  const login = () => void runOp((id) => api.fetch(id), "remote.fetch");
+  /// Clears stored credentials for the current branch's remote (else origin, else the first remote) and signs in again.
+  async function switchAccount() {
+    const s = summary();
+    const list = branches();
+    if (!s || !list) return;
+    const tracked = work()?.upstream?.split("/")[0];
+    const remote = list.remotes.find((r) => r.name === tracked) ?? list.remotes.find((r) => r.name === "origin") ?? list.remotes[0];
+    if (!remote) return;
+    try {
+      await api.authResetRemote(s.session, remote.name);
+      login();
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  /// Switches via the branch button at the top. Text being edited in edit mode is saved first —
+  /// switching changes file contents, so unsaved text must not be left on top of the old branch's content.
+  async function switchBranch(name: string) {
+    setShowBranches(false);
+    await edit?.flush().catch(fail);
+    await runOp((s) => api.branchSwitch(s, name));
+  }
+  /// Why the branch can't be switched. Empty string if it can.
+  const switchBlocked = () => {
+    const w = work();
+    if (!w) return t("work.noWorktree");
+    if (w.state.kind !== "none") return t("branch.switchBusy");
+    return "";
+  };
+
+  const branchActions = {
+    create: (name: string, doSwitch: boolean) => void runOp((s) => api.branchCreate(s, name, selected()?.id ?? null, doSwitch)),
+    switchTo: (name: string) => void runOp((s) => api.branchSwitch(s, name)),
+    rename: (name: string, to: string) => void runOp((s) => api.branchRename(s, name, to)),
+    combine: (name: string) => void combine(name),
+    remove: (name: string) =>
+      setConfirming({
+        title: t("branch.deleteTitle"),
+        body: t("branch.deleteBody", { name }),
+        ok: t("confirm.delete"),
+        run: async () => {
+          const s = summary();
+          if (!s) return;
+          try {
+            const result = await api.branchDelete(s.session, name, false);
+            adoptWork(result.status);
+            setBranches(result.branches);
+            await adopt(await api.summary(s.session));
+          } catch (e) {
+            // git refuses to delete an unmerged branch. Explain what would be lost and ask once more.
+            if (e instanceof ApiError && e.message.includes("not fully merged")) {
+              setConfirming({
+                title: t("branch.forceTitle"),
+                body: t("branch.forceBody", { name }),
+                ok: t("confirm.delete"),
+                run: () => void runOp((session) => api.branchDelete(session, name, true)),
+              });
+            } else fail(e);
+          }
+        },
+      }),
+  };
+
+  /// For a first push with several remotes, push to `origin`, or the first remote if there's none.
+  const pushTarget = () => {
+    const list = branches();
+    const current = list?.branches.find((b) => b.current);
+    if (!list || !current || current.upstream) return null;
+    return (list.remotes.find((r) => r.name === "origin") ?? list.remotes[0])?.name ?? null;
+  };
+
+  async function applyView(hidden: string[], nextFilter: Filter) {
+    const s = summary();
+    if (!s) return;
+    try {
+      await adopt(await api.setView(s.session, hidden, nextFilter));
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  const hiddenRefs = () => summary()?.refs.filter((r) => r.hidden).map((r) => r.fullName) ?? [];
+
+  // Filter input is sent only once after a short pause.
+  let filterTimer: number | undefined;
+  createEffect(
+    on(
+      () => ({ ...filter(), since: dateToSeconds(since(), false), until: dateToSeconds(until(), true) }),
+      (next) => {
+        window.clearTimeout(filterTimer);
+        // Don't rebuild if already viewing with that filter (right after opening a repository).
+        const now = summary()?.filter;
+        if (now && JSON.stringify({ ...now, text: now.text.trim(), author: now.author.trim() }) === JSON.stringify({ ...next, text: next.text.trim(), author: next.author.trim() })) return;
+        filterTimer = window.setTimeout(() => void applyView(hiddenRefs(), next), 250);
+      },
+      { defer: true },
+    ),
+  );
+
+  async function search(text: string) {
+    const s = summary();
+    if (!s) return;
+    if (!text.trim()) {
+      setHits([]);
+      return;
+    }
+    try {
+      const result = await api.search(s.session, s.generation, text);
+      setHits(result.rows);
+      setHitAt(0);
+      if (result.rows.length) graph?.select(result.rows[0], "center");
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  let searchTimer: number | undefined;
+  function onQuery(text: string) {
+    setQuery(text);
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => void search(text), 200);
+  }
+
+  function stepHit(by: number) {
+    const all = hits();
+    if (!all.length) return;
+    const next = (hitAt() + by + all.length) % all.length;
+    setHitAt(next);
+    graph?.select(all[next], "center");
+  }
+
+  async function jump(commit: string) {
+    const s = summary();
+    if (!s) return;
+    const located = await api.locate(s.session, [commit]).catch(() => undefined);
+    const row = located?.rows[0];
+    if (row != null) graph?.select(row, "center");
+  }
+
+  // After switching commits, the selected file isn't from that commit.
+  createEffect(
+    on(
+      () => selected()?.id,
+      () => {
+        setFile(undefined);
+        setViewingFile(false);
+      },
+      { defer: true },
+    ),
+  );
+
+  // Working-folder watching runs only while the setting is on and the window is visible. While hidden, the core rests too.
+  const [visible, setVisible] = createSignal(!document.hidden);
+  createEffect(
+    on(
+      // Only when the repository or the on/off value changes. Not called again on every graph swap.
+      () => [summary()?.session, settings.watchWorktree && visible()] as const,
+      ([session, on], before) => {
+        if (session === undefined) return;
+        void api.setWorkWatch(session, on).catch(() => undefined);
+        // When re-enabled after resting, read once to sync. If the repository was just opened, the opening side already read it.
+        if (on && before && before[0] === session && !before[1]) void refreshWork();
+      },
+    ),
+  );
+
+  /// Leaves search and moves focus to the graph, so arrows, PageUp/PageDown, and Home/End can move
+  /// between commits right away. If a commit was picked via search, movement starts from it.
+  function focusGraph() {
+    graph?.focus();
+  }
+
+  const isFiltered = () => {
+    const s = summary();
+    return !!s && s.rows !== s.commits;
+  };
+  const clearFilter = () => {
+    batch(() => {
+      setFilter(EMPTY_FILTER);
+      setSince("");
+      setUntil("");
+    });
+  };
+
+  const commands: Command[] = [
+    { title: "cmd.open", icon: "repo", run: () => setShowRepos(true) },
+    { title: "cmd.search", icon: "search", run: () => searchBox?.focus() },
+    { title: "cmd.filter", icon: "filter", run: () => filterBox?.focus() },
+    { title: "cmd.clearFilter", icon: "filterOff", run: clearFilter },
+    { title: "cmd.toggleSidebar", icon: "sidebar", run: () => setSettings("showSidebar", (v) => !v) },
+    { title: "cmd.toggleDetail", icon: "panelRight", run: () => setSettings("showDetail", (v) => !v) },
+    { title: "cmd.toggleBottom", icon: "panelBottom", run: () => setSettings("showBottom", (v) => !v) },
+    { title: "cmd.diffMode", icon: "columns", run: () => setSettings("diffMode", (m) => (m === "unified" ? "split" : "unified")) },
+    { title: "cmd.settings", icon: "gear", run: () => (refreshRemembered(), setShowSettings(true)) },
+    { title: "keys.title", icon: "keys", run: () => setShowKeys(true) },
+    { title: "branch.switchTitle", icon: "branch", run: () => !switchBlocked() && setShowBranches(true) },
+    ...MODES.map((m) => ({ title: m.command, icon: (m.id === "git" ? "branch" : "editor") as IconName, run: () => setSettings("mode", m.id) })),
+    { title: "cmd.themeSystem", icon: "monitor", run: () => setSettings("theme", "system") },
+    { title: "cmd.themeLight", icon: "sun", run: () => setSettings("theme", "light") },
+    { title: "cmd.themeDark", icon: "moon", run: () => setSettings("theme", "dark") },
+    { title: "cmd.zoomIn", icon: "zoomIn", run: zoomIn },
+    { title: "cmd.zoomOut", icon: "zoomOut", run: zoomOut },
+    { title: "cmd.zoomReset", icon: "zoomReset", run: zoomReset },
+    { title: "cmd.quickOpen", icon: "file", run: () => (setSettings("mode", "edit"), edit?.quickOpen()) },
+    { title: "cmd.findInFiles", icon: "search", run: () => (setSettings("mode", "edit"), edit?.find()) },
+    { title: "cmd.replaceInFiles", icon: "search", run: () => (setSettings("mode", "edit"), edit?.find(true)) },
+    { title: "cmd.benchScroll", icon: "gauge", run: () => void benchScroll() },
+    { title: "cmd.undo", icon: "undo", run: () => undoRedo("undo") },
+    { title: "cmd.redo", icon: "redo", run: () => undoRedo("redo") },
+    { title: "cmd.history", icon: "clock", run: () => setShowHistory(true) },
+    { title: "cmd.work", icon: "changes", run: () => setWorkMode(true) },
+    {
+      title: "cmd.commitFocus",
+      icon: "commit",
+      run: () => {
+        setWorkMode(true);
+        queueMicrotask(() => commitBox?.focus());
+      },
+    },
+  ];
+
+  // The app menu's "Settings…" follows the UI language too.
+  createEffect(() => {
+    currentLanguage();
+    setMenuText({ settings: `${t("app.settings")}…`, "close-tab": t("menubar.closeTab"), "close-window": t("menubar.closeWindow") });
+  });
+
+  /// Finds git (settings path → PATH → usual install locations) and makes the core run it.
+  async function locateGit(): Promise<GitInfo | undefined> {
+    try {
+      const info = await api.gitLocate(settings.gitPath);
+      setGitInfo(info);
+      setGitMissingClosed(false);
+      return info;
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  /// Saves the git path from settings and checks it. A repository already open keeps the git it started with, so it is reopened.
+  async function changeGitPath(path: string) {
+    setGitPathDraft(path);
+    setSettings("gitPath", path.trim());
+    const before = gitInfo()?.path;
+    const info = await locateGit();
+    const current = summary();
+    if (info?.found && info.path !== before && current) {
+      await api.closeRepo(current.session).catch(() => null);
+      await open(current.path).catch(fail);
+    }
+  }
+
+  onMount(async () => {
+    const stop = onEvent(async (event) => {
+      const s = summary();
+      // Password-prompt events don't belong to a repository. Check them first.
+      if (event.type === "authPrompt") {
+        const { id, kind, text, target, user } = event;
+        return void setAuthQueue((queue) => [...queue, { id, kind, text, target, user }]);
+      }
+      if (!s || event.session !== s.session) return;
+      if (event.type === "workChanged") return void refreshWork();
+      if (event.type === "jobProgress") return void setJob((j) => j && { ...j, phase: event.phase, percent: event.percent });
+      if (event.type !== "repoChanged" || event.generation <= s.generation) return;
+      try {
+        const next = await api.summary(s.session);
+        // While history is read in the background these events come in quick succession. An answer that
+        // arrives after a newer one must not take the graph back a step.
+        const now = summary();
+        if (now?.session === next.session && next.generation <= now.generation) return;
+        await adopt(next);
+      } catch (e) {
+        fail(e);
+      }
+    });
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      // Command palette — Ctrl/⌘ K is the native one; Ctrl/⌘ Shift P and F1 are for hands used to other editors.
+      if ((mod && key === "k") || (mod && e.shiftKey && key === "p") || e.key === "F1") {
+        setPalette((v) => !v);
+        e.preventDefault();
+      } else if (mod && !e.shiftKey && key === "w" && isTauri && modKey !== "⌘") {
+        // Windows and Linux app. On Mac the menu receives ⌘W first and reports it as `close-tab`.
+        closeCurrent();
+        e.preventDefault();
+      } else if (mod && e.key === ",") {
+        refreshRemembered();
+        setShowSettings((v) => !v);
+        e.preventDefault();
+      } else if (mod && !e.shiftKey && key === "b") {
+        // Sidebar — each mode has a different left panel.
+        setSettings(settings.mode === "edit" ? "showEditSide" : "showSidebar", (v) => !v);
+        e.preventDefault();
+      } else if (mod && e.shiftKey && key === "e" && summary()) {
+        setSettings("mode", "edit");
+        edit?.focusTree();
+        e.preventDefault();
+      } else if (mod && e.shiftKey && key === "h" && summary()) {
+        // Replace in files — opens the search box and the replace box together.
+        setSettings("mode", "edit");
+        edit?.find(true);
+        e.preventDefault();
+      } else if (mod && e.shiftKey && key === "g" && summary()) {
+        batch(() => (setSettings("mode", "git"), setWorkMode(true)));
+        e.preventDefault();
+      } else if (e.altKey && !mod && e.code === "KeyZ") {
+        // Some keyboard layouts change the character with Alt (Ω on Mac), so check the key position, not the character.
+        setSettings("viewWrap", (v) => !v);
+        e.preventDefault();
+      } else if (e.ctrlKey && e.key === "Tab" && settings.mode === "edit") {
+        edit?.cycle(e.shiftKey ? -1 : 1);
+        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && ["=", "+", "-", "_", "0"].includes(e.key)) {
+        // Zoom. Depending on keyboard layout + is Shift+=, so = is accepted too.
+        if (e.key === "0") zoomReset();
+        else if (e.key === "-" || e.key === "_") zoomOut();
+        else zoomIn();
+        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key) && MODES[Number(e.key) - 1]) {
+        // Ctrl/⌘ 1 · 2 switch modes.
+        setSettings("mode", MODES[Number(e.key) - 1].id);
+        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
+        // In edit mode it's find in the current file (the same box whether editing or viewing).
+        if (settings.mode === "edit") {
+          if (!summary()) return;
+          edit?.findInFile();
+          e.preventDefault();
+          return;
+        }
+        // "To the nearest search" — inside a diff or file viewer, its own find takes it (the viewer handles it directly).
+        // While typing (commit message) it isn't intercepted. Elsewhere it goes to commit search.
+        const target = e.target as HTMLElement | null;
+        if (target?.closest(".viewer") || target?.tagName === "TEXTAREA" || !summary()) return;
+        searchBox?.focus();
+        searchBox?.select();
+        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f" && summary()) {
+        // Find in folder belongs to edit mode. Pressing it anywhere goes there.
+        setSettings("mode", "edit");
+        edit?.find();
+        e.preventDefault();
+      } else if (mod && !e.shiftKey && settings.mode === "edit" && key === "p" && summary()) {
+        edit?.quickOpen();
+        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && settings.mode === "edit" && e.key.toLowerCase() === "s") {
+        // Save even when focus is outside the editor. Also keeps the browser's "Save Page" from appearing.
+        edit?.save();
+        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "o" || (e.key.toLowerCase() === "p" && settings.mode === "git"))) {
+        // Quick repository switch. In edit mode Ctrl/⌘ P is quick file open, so P is taken only in Git mode (O works anywhere).
+        setShowRepos((v) => !v);
+        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "b") {
+        // For measurement. Also in the command palette.
+        void benchScroll();
+        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        // In a text field, that field's own undo comes first. Editing a commit message must not undo a commit.
+        const el = e.target as HTMLElement | null;
+        if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+        undoRedo(e.shiftKey ? "redo" : "undo");
+        e.preventDefault();
+      } else if (e.key === "Escape") {
+        setPalette(false);
+        setShowRepos(false);
+        setShowBranches(false);
+        setShowKeys(false);
+        setShowHistory(false);
+        setShowSettings(false);
+        setConfirming(undefined);
+      }
+    };
+    // When coming back after editing files in an editor — the working folder isn't watched, so reread here.
+    const onFocus = () => void refreshWork();
+    const onVisibility = () => setVisible(!document.hidden);
+    window.addEventListener("keydown", onKey);
+    // In the Mac app, the app menu's "Settings…" receives ⌘, first. When it comes from the menu, open (don't toggle closed).
+    const stopMenu = onOpenSettings(() => {
+      refreshRemembered();
+      setShowSettings(true);
+    });
+    const stopClose = onCloseTab(closeCurrent);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    onCleanup(() => {
+      stop();
+      stopMenu();
+      stopClose();
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearTimeout(filterTimer);
+      window.clearTimeout(searchTimer);
+    });
+    // git must be chosen before anything runs it.
+    await locateGit();
+    const initial = (await api.initialRepo().catch(() => null)) ?? settings.lastRepo;
+    if (initial) await open(initial);
+  });
+
+  /// Resizes a panel by dragging its border. `sign` relates the drag direction to the direction the size grows.
+  function drag(key: "sidebarWidth" | "detailWidth" | "bottomHeight", axis: "x" | "y", sign: 1 | -1, min: number, max: number) {
+    return (e: PointerEvent) => {
+      const start = axis === "x" ? e.clientX : e.clientY;
+      const size = settings[key];
+      const move = (m: PointerEvent) => {
+        const delta = ((axis === "x" ? m.clientX : m.clientY) - start) * sign;
+        setSettings(key, Math.max(min, Math.min(max, size + delta)));
+      };
+      const stop = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", stop);
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", stop);
+      e.preventDefault();
+    };
+  }
+
+  return (
+    <div class="app">
+      <form
+        class="toolbar"
+        onSubmit={(e) => e.preventDefault()}
+      >
+        <img class="brand" src={isDark() ? wordmarkDark : wordmarkLight} alt="CtxCairn" draggable={false} />
+        <div class="segmented mode-switch" role="group">
+          <For each={MODES}>
+            {(m) => (
+              <button type="button" classList={{ on: settings.mode === m.id }} title={t(m.hint)} onClick={() => setSettings("mode", m.id)}>
+                {t(m.label)}
+              </button>
+            )}
+          </For>
+        </div>
+        <button type="button" class="secondary repo-button" disabled={busy()} title={`${summary()?.path ?? ""}\n${t("repos.title")} (${modKey}O)`} onClick={() => setShowRepos(true)}>
+          <Icon name="repo" />
+          <span class="repo-button-name">{summary()?.name ?? t("repos.title")}</span>
+          <span class="dim"> ▾</span>
+        </button>
+        {/* The current branch. Click to switch to another. Can't switch during a merge or rebase. */}
+        <Show when={work()}>
+          {(w) => (
+            <button
+              type="button"
+              class="secondary branch-button"
+              disabled={opBusy() || !!switchBlocked()}
+              title={switchBlocked() || `${t("branch.current")}: ${w().branch ?? w().head?.slice(0, 8) ?? ""}\n${t("branch.switchTitle")}`}
+              onClick={() => setShowBranches(true)}
+            >
+              <Icon name="branch" />
+              <span class="branch-button-name">{w().branch ?? `${w().head?.slice(0, 8) ?? "HEAD"} (${t("branch.detached")})`}</span>
+              <Show when={w().ahead > 0}>
+                <span class="dim">↑{w().ahead}</span>
+              </Show>
+              <Show when={w().behind > 0}>
+                <span class="dim">↓{w().behind}</span>
+              </Show>
+              <span class="dim">▾</span>
+            </button>
+          )}
+        </Show>
+        <span class="spacer" />
+        <div class="segmented undo-buttons" role="group">
+          <button
+            type="button"
+            disabled={opBusy() || !ops()?.undo}
+            title={`${t("undo.undo")} (${modKey}Z)${ops()?.undo ? ` — ${opLabel(ops()!.undo!.kind)}: ${ops()!.undo!.summary}` : ""}`}
+            onClick={() => undoRedo("undo")}
+          >
+            <span class="undo-glyph" aria-hidden="true">↶</span>
+          </button>
+          <button
+            type="button"
+            disabled={opBusy() || !ops()?.redo}
+            title={`${t("undo.redo")} (${modKey}⇧Z)${ops()?.redo ? ` — ${opLabel(ops()!.redo!.kind)}: ${ops()!.redo!.summary}` : ""}`}
+            onClick={() => undoRedo("redo")}
+          >
+            <span class="undo-glyph" aria-hidden="true">↷</span>
+          </button>
+          <button type="button" disabled={!summary()} title={t("undo.history")} onClick={() => setShowHistory(true)}>
+            {t("undo.history")}
+          </button>
+        </div>
+        <button type="button" class="secondary tool-button" onClick={() => setPalette(true)} title={`${t("app.palette")} (${modKey}K)`}>
+          <Icon name="command" />
+          {t("app.palette")}
+        </button>
+        <button type="button" class="secondary tool-button" onClick={() => (refreshRemembered(), setShowSettings(true))} title={`${t("app.settings")} (${modKey},)`}>
+          <Icon name="gear" />
+          {t("app.settings")}
+        </button>
+      </form>
+
+      <Show when={flash()}>
+        <div class="notice flash" role="status" onClick={() => setFlash("")}>
+          {flash()}
+        </div>
+      </Show>
+      <Show when={error()}>
+        <div class="notice error" role="alert" onClick={() => setError("")}>
+          <strong>{t("error.title")}</strong>
+          {/* Shows what git and hooks said as is, line breaks included. */}
+          <pre>{error()}</pre>
+        </div>
+      </Show>
+
+      <Show
+        when={summary()}
+        fallback={
+          // The screen on first run or with no repository open. Shows what can be done and recent repositories right away.
+          <div class="welcome">
+            <div class="welcome-box">
+              <h1>{t("welcome.title")}</h1>
+              <p class="dim welcome-lead">{t("welcome.lead")}</p>
+              <p>{t("app.empty")}</p>
+              <p class="dim">{t("app.emptyHint")}</p>
+              <p>
+                <button type="button" onClick={() => setShowRepos(true)}>
+                  {t("welcome.open")}
+                </button>
+              </p>
+              <h3 class="settings-section">{t("welcome.recent")}</h3>
+              <Show when={settings.recentRepos.length > 0} fallback={<p class="dim">{t("welcome.noRecent")}</p>}>
+                <ul class="welcome-recent">
+                  <For each={settings.recentRepos.slice(0, 6)}>
+                    {(repo) => (
+                      <li>
+                        <button type="button" class="quiet" title={repo} onClick={() => void open(repo)}>
+                          {repo.replace(/[\\/]+$/, "").split(/[\\/]/).pop()}
+                        </button>
+                        <span class="dim">{repo}</span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <h3 class="settings-section">{t("welcome.tips")}</h3>
+              <div class="shortcut-row">
+                <span>{t("welcome.tipOpen")}</span>
+                <span class="shortcut-keys">
+                  <kbd>{modKey}O</kbd>
+                </span>
+              </div>
+              <div class="shortcut-row">
+                <span>{t("welcome.tipPalette")}</span>
+                <span class="shortcut-keys">
+                  <kbd>{modKey}K</kbd>
+                </span>
+              </div>
+              <div class="shortcut-row">
+                <span>{t("welcome.tipSettings")}</span>
+                <span class="shortcut-keys">
+                  <kbd>{modKey},</kbd>
+                </span>
+              </div>
+              <p>
+                <button type="button" class="quiet" onClick={() => setShowKeys(true)}>
+                  {t("welcome.tipKeys")}
+                </button>
+              </p>
+            </div>
+          </div>
+        }
+      >
+        {(s) => (
+          <>
+            {/* Switching modes hides screens instead of removing them. The selected commit, scroll, and text being edited stay. */}
+            <div class="mode-pane" classList={{ hidden: settings.mode !== "edit" }}>
+              <EditMode
+                session={s().session}
+                repo={s().name}
+                root={s().path}
+                work={work()}
+                rev={workRev()}
+                active={settings.mode === "edit"}
+                onShowChanges={showChanges}
+                onShowCommit={(id) => (batch(() => (setSettings("mode", "git"), setWorkMode(false))), void jump(id))}
+                onError={fail}
+                onNotice={say}
+                confirm={setConfirming}
+                menu={openMenu}
+                handle={(h) => (edit = h)}
+              />
+            </div>
+            <div class="mode-pane" classList={{ hidden: settings.mode !== "git" }}>
+            <div class="filterbar">
+              <input
+                ref={filterBox}
+                class="small grow"
+                type="search"
+                placeholder={t("filter.text")}
+                value={filter().text}
+                onInput={(e) => setFilter({ ...filter(), text: e.currentTarget.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    focusGraph();
+                  }
+                }}
+              />
+              <input
+                class="small"
+                type="search"
+                placeholder={t("filter.author")}
+                value={filter().author}
+                onInput={(e) => setFilter({ ...filter(), author: e.currentTarget.value })}
+              />
+              <label class="dim">
+                {t("filter.since")} <input class="small" type="date" value={since()} onInput={(e) => setSince(e.currentTarget.value)} />
+              </label>
+              <label class="dim">
+                {t("filter.until")} <input class="small" type="date" value={until()} onInput={(e) => setUntil(e.currentTarget.value)} />
+              </label>
+              <Show when={isFiltered()}>
+                <span class="pill">{t("filter.active", { rows: formatNumber(s().rows), commits: formatNumber(s().commits) })}</span>
+                <button class="quiet" onClick={clearFilter}>
+                  {t("filter.clear")}
+                </button>
+              </Show>
+              <span class="divider" />
+              <input
+                ref={searchBox}
+                class="small grow"
+                type="search"
+                placeholder={t("search.placeholder")}
+                value={query()}
+                onInput={(e) => onQuery(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") stepHit(e.shiftKey ? -1 : 1);
+                  else if (e.key === "Escape") {
+                    // Leave search and go to the graph. The query and results stay.
+                    e.preventDefault();
+                    e.stopPropagation();
+                    focusGraph();
+                  }
+                }}
+              />
+              <Show when={query().trim()}>
+                <span class="dim">
+                  {hits().length ? t("search.count", { current: hitAt() + 1, total: formatNumber(hits().length) }) : t("search.none")}
+                </span>
+                <button class="quiet" title={t("search.prev")} onClick={() => stepHit(-1)}>
+                  ↑
+                </button>
+                <button class="quiet" title={t("search.next")} onClick={() => stepHit(1)}>
+                  ↓
+                </button>
+              </Show>
+            </div>
+
+            <div class="body">
+              <Show when={settings.showSidebar}>
+                <div class="pane" style={{ width: `${settings.sidebarWidth}px` }}>
+                  <Sidebar
+                    summary={s()}
+                    branches={branches()}
+                    newAt={selected()?.id.slice(0, 8)}
+                    busy={opBusy()}
+                    selectedCommit={workMode() ? undefined : selected()?.id}
+                    actions={branchActions}
+                    onHidden={(hidden) => void applyView(hidden, s().filter)}
+                    onJump={jump}
+                    menu={openMenu}
+                    handle={(h) => (sidebar = h)}
+                  />
+                </div>
+                <div class="splitter v" onPointerDown={drag("sidebarWidth", "x", 1, 140, 480)} />
+              </Show>
+              <div class="center">
+                <div class="top">
+                  <div class="graph-column">
+                    <Show when={work()}>
+                      {(w) => (
+                        <div class="work-strip" classList={{ on: workMode() }}>
+                          <button class="work-main" onClick={() => setWorkMode(true)}>
+                            <span class="work-dot" classList={{ dirty: w().stagedTotal + w().unstagedTotal + w().untrackedTotal + w().conflicted.length > 0 }} />
+                            <strong>{t("work.title")}</strong>
+                            <span class="dim">
+                              {w().stagedTotal + w().unstagedTotal + w().untrackedTotal + w().conflicted.length > 0
+                                ? t("work.counts", { staged: formatNumber(w().stagedTotal), unstaged: formatNumber(w().unstagedTotal + w().untrackedTotal + w().conflicted.length) })
+                                : t("work.clean")}
+                            </span>
+                          </button>
+                          <span class="branch-now" title={w().upstream ?? t("branch.noUpstream")}>
+                            {w().branch ?? w().head?.slice(0, 8) ?? ""}
+                            <Show when={w().ahead > 0}>
+                              <span class="plus"> ↑{w().ahead}</span>
+                            </Show>
+                            <Show when={w().behind > 0}>
+                              <span class="minus"> ↓{w().behind}</span>
+                            </Show>
+                          </span>
+                          <Show
+                            when={job()}
+                            fallback={
+                              <Show when={(branches()?.remotes.length ?? 0) > 0} fallback={<span class="dim">{t("remote.none")}</span>}>
+                                <Show when={authNeeded()}>
+                                  <span class="pill danger" title={t("auth.neededHint")}>
+                                    {t("auth.needed")}
+                                  </span>
+                                  <button class="small-button" title={t("auth.neededHint")} disabled={opBusy()} onClick={login}>
+                                    {t("auth.login")}
+                                  </button>
+                                  <button class="secondary small-button" title={t("auth.switchHint")} disabled={opBusy()} onClick={() => void switchAccount()}>
+                                    {t("auth.switch")}
+                                  </button>
+                                </Show>
+                                <button class="secondary small-button" title={t("remote.fetchHint")} disabled={opBusy()} onClick={() => void runOp((id) => api.fetch(id), "remote.fetch")}>
+                                  {t("remote.fetch")}
+                                </button>
+                                <button class="secondary small-button" title={t("remote.pullHint")} disabled={opBusy() || !w().upstream} onClick={() => void pull(null)}>
+                                  {t("remote.pull")}
+                                </button>
+                                <button
+                                  class="secondary small-button"
+                                  title={pushTarget() ? t("remote.pushTo", { remote: pushTarget()! }) : t("remote.pushHint")}
+                                  disabled={opBusy() || !w().branch}
+                                  onClick={() => void runOp((id) => api.push(id, pushTarget()), "remote.push")}
+                                >
+                                  {t("remote.push")}
+                                </button>
+                              </Show>
+                            }
+                          >
+                            {(running) => (
+                              <span class="job">
+                                <span>{t("remote.running", { kind: t(running().kind) })}</span>
+                                <Show when={running().phase}>
+                                  <span class="dim">
+                                    {running().phase} {running().percent != null ? `${running().percent}%` : ""}
+                                  </span>
+                                  <progress max="100" value={running().percent ?? undefined} />
+                                </Show>
+                                <button class="quiet" onClick={() => void api.cancelJob(s().session).catch(() => undefined)}>
+                                  {t("remote.cancel")}
+                                </button>
+                              </span>
+                            )}
+                          </Show>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={work() && work()!.state.kind !== "none" ? work() : undefined}>
+                      {(w) => (
+                        <div class="op-strip" role="status">
+                          <strong>{t(`op.${w().state.kind}` as MessageKey)}</strong>
+                          <span class="op-label" title={w().state.label}>
+                            {w().state.label}
+                          </span>
+                          <Show when={w().state.total > 0}>
+                            <span class="dim">{t("op.step", { step: w().state.step, total: w().state.total })}</span>
+                          </Show>
+                          <span classList={{ minus: w().conflicted.length > 0, plus: w().conflicted.length === 0 }}>
+                            {w().conflicted.length > 0 ? t("op.conflicts", { count: w().conflicted.length }) : t("op.ready")}
+                          </span>
+                          <span class="spacer" />
+                          <button class="small-button" disabled={opBusy() || w().conflicted.length > 0} onClick={opActions.proceed}>
+                            {t("op.continue")}
+                          </button>
+                          <Show when={w().state.kind === "rebase"}>
+                            <button class="secondary small-button" disabled={opBusy()} onClick={opActions.skip}>
+                              {t("op.skip")}
+                            </button>
+                          </Show>
+                          <button class="secondary small-button" disabled={opBusy()} onClick={opActions.abort}>
+                            {t("op.abort")}
+                          </button>
+                        </div>
+                      )}
+                    </Show>
+                    <GraphCanvas
+                      summary={s()}
+                      hits={hits()}
+                      // When the user picks a commit, leave the working-changes screen. Restoring a selection doesn't switch screens.
+                      onSelect={(row, restored) => batch(() => (setSelected(row), row && !restored && setWorkMode(false)))}
+                      onDrawMs={setDrawMs}
+                      handle={(h) => (graph = h)}
+                      onContext={(row, event) =>
+                        openMenu(event, [
+                          // Switch straight to a branch on this commit.
+                          ...row.refs
+                            // Switching to the current branch, or the remote branch it tracks, changes nothing.
+                            .filter((r) => r.kind !== "tag" && !r.head && r.name !== work()?.upstream)
+                            .map((r) => ({ label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches(), run: () => branchActions.switchTo(r.name) })),
+                          { label: t("menu.newBranchHere"), disabled: !branches() || !settings.showSidebar, run: () => sidebar?.beginCreate() },
+                          null,
+                          { label: t("menu.copyId"), run: () => copyText(row.id) },
+                          { label: t("menu.copySubject"), run: () => copyText(row.subject) },
+                        ])
+                      }
+                    />
+                  </div>
+                  <Show when={settings.showDetail}>
+                    <div class="splitter v" onPointerDown={drag("detailWidth", "x", -1, 240, 720)} />
+                    <div class="pane" style={{ width: `${settings.detailWidth}px` }}>
+                      <Show
+                        when={workMode() && work()}
+                        fallback={<DetailPanel session={s().session} commit={selected()?.id} selectedPath={file()?.path} onFile={(f) => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(false)))}
+                            onJump={jump}
+                            onFileMenu={(event, f) =>
+                              openMenu(event, [
+                                { label: t("menu.viewDiff"), run: () => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(false))) },
+                                { label: t("menu.viewFile"), disabled: f.status === "D" || f.submodule, run: () => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(true))) },
+                                // Opens the current file in the working folder, not this commit's content.
+                                { label: t("menu.openInEdit"), disabled: f.status === "D" || f.submodule, run: () => openInEdit(f.path) },
+                                null,
+                                { label: t("menu.copyPath"), run: () => copyText(f.path) },
+                              ])
+                            }
+                          />
+                        }
+                      >
+                        {(w) => (
+                          <WorkPanel
+                            session={s().session}
+                            status={w()}
+                            selected={workFile()}
+                            onSelect={setWorkFile}
+                            onOpenInEdit={openInEdit}
+                            onStatus={adoptWork}
+                            onCommitted={async () => {
+                              // Swap in the graph so the new commit is at the top.
+                              try {
+                                await adopt(await api.summary(s().session));
+                              } catch (e) {
+                                fail(e);
+                              }
+                            }}
+                            onError={fail}
+                            confirm={setConfirming}
+                            messageRef={(el) => (commitBox = el)}
+                            menu={openMenu}
+                          />
+                        )}
+                      </Show>
+                    </div>
+                  </Show>
+                </div>
+                <Show when={settings.showBottom && (workMode() ? work() : selected())}>
+                  <div class="splitter h" onPointerDown={drag("bottomHeight", "y", -1, 120, 900)} />
+                  <div class="bottom" style={{ height: `${settings.bottomHeight}px` }}>
+                    <Show
+                      when={workMode()}
+                      fallback={
+                        <Show
+                          when={fileCommit() === selected()?.id ? file() : undefined}
+                          fallback={
+                            <CommitDiff
+                              session={s().session}
+                              commit={selected()!.id}
+                              onOpen={(f) => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(false)))}
+                            />
+                          }
+                        >
+                          {(f) => (
+                            <Show
+                              when={viewingFile()}
+                              fallback={
+                                <DiffView
+                                  session={s().session}
+                                  source={{ kind: "commit", id: selected()!.id }}
+                                  path={f().path}
+                                  status={f().status}
+                                  oldPath={f().oldPath}
+                                  onOpenFile={f().submodule ? undefined : () => setViewingFile(true)}
+                                  onBack={() => setFile(undefined)}
+                                />
+                              }
+                            >
+                              <FileView session={s().session} commit={selected()!.id} path={f().path} onBack={() => setViewingFile(false)} />
+                            </Show>
+                          )}
+                        </Show>
+                      }
+                    >
+                      <Show when={workFile()} fallback={<div class="notice">{t("diff.pick")}</div>}>
+                        {(f) => {
+                          const entry = () => {
+                            const w = work();
+                            const list = w ? (f().staged ? w.staged : [...w.conflicted, ...w.unstaged, ...w.untracked]) : [];
+                            return list.find((e) => e.path === f().path);
+                          };
+                          if (entry()?.code === "U") {
+                            return (
+                              <ConflictView
+                                session={s().session}
+                                path={f().path}
+                                kind={work()?.state.kind ?? "merge"}
+                                rev={workRev()}
+                                onResult={(result) => void adoptOp(result)}
+                                onError={fail}
+                              />
+                            );
+                          }
+                          return (
+                            <DiffView
+                              session={s().session}
+                              source={{ kind: "work", staged: f().staged, rev: workRev() }}
+                              path={f().path}
+                              status={entry()?.code ?? "M"}
+                              oldPath={entry()?.oldPath}
+                              onStatus={adoptWork}
+                              onError={fail}
+                              confirm={setConfirming}
+                            />
+                          );
+                        }}
+                      </Show>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            </div>
+            </div>
+
+            {/* Both modes share the bottom bar — the zoom buttons must be in the same spot in every mode. */}
+            <footer class="hud">
+              <span title={s().path}>{s().name}</span>
+              <span>{t(s().loading ? "hud.loading" : "hud.commits", { count: formatNumber(s().commits) })}</span>
+              <span title={`refs ${s().refsMs.toFixed(1)} · walk ${s().walkMs.toFixed(1)} · topo ${s().topoMs.toFixed(1)} · filter ${s().filterMs.toFixed(1)} · layout ${s().layoutMs.toFixed(1)}`}>
+                {t("hud.open", { ms: s().totalMs.toFixed(1) })}
+              </span>
+              <span>{t("hud.switch", { ms: switchMs().toFixed(0) })}</span>
+              <span class="spacer" />
+              <Show when={!isTauri}>
+                <span>{t("hud.bridge")}</span>
+              </Show>
+              <span>{t("hud.draw", { ms: drawMs().toFixed(2) })}</span>
+              <span class="hud-zoom">
+                <button type="button" title={`${t("settings.zoomOut")} (${modKey}−)`} disabled={settings.zoom <= ZOOM_MIN} onClick={zoomOut}>
+                  −
+                </button>
+                <button type="button" class="hud-zoom-value" title={`${t("settings.zoomReset")} (${modKey}0)`} onClick={zoomReset}>
+                  {Math.round(settings.zoom * 100)}%
+                </button>
+                <button type="button" title={`${t("settings.zoomIn")} (${modKey}+)`} disabled={settings.zoom >= ZOOM_MAX} onClick={zoomIn}>
+                  +
+                </button>
+              </span>
+            </footer>
+          </>
+        )}
+      </Show>
+
+      <Show when={palette()}>
+        <Palette commands={commands} onClose={() => setPalette(false)} />
+      </Show>
+      <Show when={menu()}>{(request) => <ContextMenu request={request()} onClose={() => setMenu(undefined)} />}</Show>
+      <Show when={authQueue()[0]}>
+        {(request) => (
+          <AuthDialog
+            request={request()}
+            onDone={() => {
+              setAuthQueue((queue) => queue.filter((q) => q.id !== request().id));
+              refreshRemembered();
+            }}
+          />
+        )}
+      </Show>
+      <Show when={confirming()}>{(request) => <Confirm request={request()} onClose={() => setConfirming(undefined)} />}</Show>
+      <Show when={showBranches() && branches() && summary()}>
+        <BranchSwitch branches={branches()!} refs={summary()!.refs} onPick={(name) => void switchBranch(name)} onClose={() => setShowBranches(false)} />
+      </Show>
+      <Show when={showKeys()}>
+        <Shortcuts onClose={() => setShowKeys(false)} />
+      </Show>
+      <Show when={showRepos()}>
+        <Repos current={summary()?.path} onOpen={(p) => void open(p)} onClose={() => setShowRepos(false)} onError={fail} />
+      </Show>
+      <Show when={showHistory() && ops()}>
+        {(history) => (
+          <History
+            history={history()}
+            busy={opBusy()}
+            onUndo={() => undoRedo("undo")}
+            onRedo={() => undoRedo("redo")}
+            onClose={() => setShowHistory(false)}
+          />
+        )}
+      </Show>
+      <Show when={gitInfo()?.found === false && !gitMissingClosed() && !showSettings() ? gitInfo() : undefined}>
+        {(info) => (
+          <GitMissing
+            info={info()}
+            onRecheck={() => void locateGit()}
+            onSettings={() => (setGitMissingClosed(true), setShowSettings(true))}
+            onClose={() => setGitMissingClosed(true)}
+          />
+        )}
+      </Show>
+      <Show when={showSettings()}>
+        <div class="overlay" onClick={() => setShowSettings(false)}>
+          <div class="dialog" role="dialog" aria-label={t("app.settings")} onClick={(e) => e.stopPropagation()}>
+            <div class="row settings-head">
+              <h2>{t("app.settings")}</h2>
+              <span class="spacer" />
+              <button type="button" class="secondary small-button" onClick={() => (setShowSettings(false), setShowKeys(true))}>
+                <Icon name="keys" /> {t("keys.title")}
+              </button>
+            </div>
+            <h3 class="settings-section">
+              <Icon name="general" /> {t("settings.secGeneral")}
+            </h3>
+            <label>
+              <span>{t("settings.language")}</span>
+              <select value={currentLanguage()} onChange={(e) => setSettings("language", e.currentTarget.value as Language)}>
+                <For each={Object.entries(languages)}>{([code, lang]) => <option value={code}>{lang.name}</option>}</For>
+              </select>
+            </label>
+            <label>
+              <span>
+                {t("settings.startMode")}
+                <br />
+                <small class="dim">{t("settings.startModeHint")}</small>
+              </span>
+              <select value={settings.startMode} onChange={(e) => setSettings("startMode", e.currentTarget.value as Mode | "last")}>
+                <For each={MODES}>{(m) => <option value={m.id}>{t(m.label)}</option>}</For>
+                <option value="last">{t("settings.startLast")}</option>
+              </select>
+            </label>
+            <h3 class="settings-section">
+              <Icon name="look" /> {t("settings.secLook")}
+            </h3>
+            <label>
+              <span>{t("settings.theme")}</span>
+              <select value={settings.theme} onChange={(e) => setSettings("theme", e.currentTarget.value as Theme)}>
+                <option value="system">{t("settings.themeSystem")}</option>
+                <option value="light">{t("settings.themeLight")}</option>
+                <option value="dark">{t("settings.themeDark")}</option>
+              </select>
+            </label>
+            <label>
+              <span>
+                {t("settings.zoom")}
+                <br />
+                <small class="dim">{t("settings.zoomHint")}</small>
+              </span>
+              <span class="row zoom-control">
+                <button type="button" class="secondary small-button" title={t("settings.zoomOut")} disabled={settings.zoom <= ZOOM_MIN} onClick={zoomOut}>
+                  −
+                </button>
+                <button type="button" class="quiet" title={t("settings.zoomReset")} onClick={zoomReset}>
+                  {Math.round(settings.zoom * 100)}%
+                </button>
+                <button type="button" class="secondary small-button" title={t("settings.zoomIn")} disabled={settings.zoom >= ZOOM_MAX} onClick={zoomIn}>
+                  +
+                </button>
+              </span>
+            </label>
+            <For each={FONTS}>
+              {(font) => (
+                <label class="font-setting">
+                  <span>
+                    {t(font.label)}
+                    <br />
+                    <small class="dim">{t(font.hint)}</small>
+                  </span>
+                  <span class="row">
+                    <input
+                      type="text"
+                      list={`fonts-${font.key}`}
+                      placeholder={t("settings.fontDefault")}
+                      value={settings[font.key]}
+                      onChange={(e) => setSettings(font.key, e.currentTarget.value.trim())}
+                      spellcheck={false}
+                    />
+                    <button type="button" class="secondary small-button" disabled={!settings[font.key]} onClick={() => setSettings(font.key, "")}>
+                      {t("settings.fontReset")}
+                    </button>
+                  </span>
+                  <datalist id={`fonts-${font.key}`}>
+                    <For each={font.suggest}>{(name) => <option value={name} />}</For>
+                  </datalist>
+                  <span class="font-sample" style={{ "font-family": `var(${font.variable})` }}>
+                    {t(font.sample)}
+                  </span>
+                </label>
+              )}
+            </For>
+            <h3 class="settings-section">
+              <Icon name="branch" /> {t("settings.secGit")}
+            </h3>
+            <div class="git-path">
+              <span>
+                {t("settings.gitPath")}
+                <br />
+                <small class="dim">{t("settings.gitPathHint")}</small>
+              </span>
+              <div class="row">
+                <input
+                  class="git-path-input"
+                  value={gitPathDraft()}
+                  placeholder={t("settings.gitPathAuto")}
+                  spellcheck={false}
+                  onInput={(e) => setGitPathDraft(e.currentTarget.value)}
+                  onChange={(e) => void changeGitPath(e.currentTarget.value)}
+                />
+                <Show when={isTauri}>
+                  <button type="button" class="secondary small-button" onClick={() => void pickFile().then((p) => (p ? changeGitPath(p) : undefined))}>
+                    {t("settings.gitBrowse")}
+                  </button>
+                </Show>
+                <button type="button" class="secondary small-button" onClick={() => void changeGitPath(gitPathDraft())}>
+                  {t("settings.gitRecheck")}
+                </button>
+              </div>
+              <Show when={gitInfo()}>
+                {(info) => (
+                  <>
+                    <Show when={info().customError}>
+                      <p class="notice warn">{t("settings.gitCustomBroken", { error: info().customError })}</p>
+                    </Show>
+                    <Show
+                      when={info().found}
+                      fallback={
+                        <>
+                          <p class="notice error">{t("settings.gitNotFound")}</p>
+                          <InstallSteps os={info().os} />
+                        </>
+                      }
+                    >
+                      <small class="dim git-path-using" title={info().path}>
+                        {t("settings.gitUsing", { version: info().version })} · {t(`settings.gitSource.${info().source}` as MessageKey)} — <code>{info().path}</code>
+                      </small>
+                    </Show>
+                  </>
+                )}
+              </Show>
+            </div>
+            <label>
+              <span>{t("settings.diffMode")}</span>
+              <select value={settings.diffMode} onChange={(e) => setSettings("diffMode", e.currentTarget.value as "unified" | "split")}>
+                <option value="unified">{t("diff.unified")}</option>
+                <option value="split">{t("diff.split")}</option>
+              </select>
+            </label>
+            <label>
+              <span>
+                {t("settings.watch")}
+                <br />
+                <small class="dim">{t("settings.watchHint")}</small>
+              </span>
+              <input type="checkbox" checked={settings.watchWorktree} onChange={(e) => setSettings("watchWorktree", e.currentTarget.checked)} />
+            </label>
+            <h3 class="settings-section">
+              <Icon name="editor" /> {t("settings.secEditor")}
+            </h3>
+            <label>
+              <span>
+                {t("edit.autoSave")}
+                <br />
+                <small class="dim">{t("edit.autoSaveHint")}</small>
+              </span>
+              <input type="checkbox" checked={settings.autoSave} onChange={(e) => setSettings("autoSave", e.currentTarget.checked)} />
+            </label>
+            <label>
+              <span>
+                {t("edit.hideIgnored")}
+                <br />
+                <small class="dim">{t("edit.hideIgnoredHint")}</small>
+              </span>
+              <input type="checkbox" checked={settings.hideIgnored} onChange={(e) => setSettings("hideIgnored", e.currentTarget.checked)} />
+            </label>
+            <label>
+              <span>
+                {t("edit.wrap")}
+                <br />
+                <small class="dim">{t("edit.wrapHint")}</small>
+              </span>
+              <input type="checkbox" checked={settings.viewWrap} onChange={(e) => setSettings("viewWrap", e.currentTarget.checked)} />
+            </label>
+            <label>
+              <span>
+                {t("edit.pretty")}
+                <br />
+                <small class="dim">{t("edit.prettyHint")}</small>
+              </span>
+              <input type="checkbox" checked={settings.viewPretty} onChange={(e) => setSettings("viewPretty", e.currentTarget.checked)} />
+            </label>
+            <h3 class="settings-section">
+              <Icon name="auth" /> {t("settings.secAuth")}
+            </h3>
+            <section class="auth-list">
+              <header>
+                <span>
+                  {t("auth.remembered")}
+                  <br />
+                  <small class="dim">{t("auth.rememberedHint")}</small>
+                </span>
+                <button class="quiet" disabled={remembered().length === 0} onClick={() => void api.authForget(null).then(refreshRemembered)}>
+                  {t("auth.forgetAll")}
+                </button>
+              </header>
+              <Show when={remembered().length > 0} fallback={<p class="dim">{t("auth.rememberedNone")}</p>}>
+                <ul>
+                  <For each={remembered()}>
+                    {(entry) => (
+                      <li>
+                        <span class="auth-entry" title={entry.target}>
+                          {entry.target}
+                          <small class="dim">
+                            {" "}
+                            {t(`auth.kind.${entry.kind}` as MessageKey)}
+                            {entry.user ? ` · ${entry.user}` : ""}
+                          </small>
+                        </span>
+                        {/* Clears the name and password for the same place together. One alone is meaningless. */}
+                        <button class="quiet" onClick={() => void api.authForget(entry.target).then(refreshRemembered)}>
+                          {t("auth.forget")}
+                        </button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </section>
+            <div class="row end">
+              <button onClick={() => setShowSettings(false)}>{t("settings.close")}</button>
+            </div>
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}

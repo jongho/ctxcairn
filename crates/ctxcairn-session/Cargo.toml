@@ -1,0 +1,19 @@
+[package]
+name = "ctxcairn-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+ctxcairn-graph.workspace = true
+ctxcairn-read.workspace = true
+ctxcairn-write.workspace = true
+gix.workspace = true
+memchr = "2.8.3"
+notify = "9.0.0"
+serde.workspace = true
+serde_json.workspace = true
+trash = "5"
+ts-rs = "12.0.1"

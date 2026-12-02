@@ -1,0 +1,87 @@
+// Small line icons. Hand-drawn — 1.4 stroke in a 16×16 box, colored with the text color.
+// Nothing is taken from other icon sets. To add one, add a line to `PATHS`.
+
+import { For } from "solid-js";
+
+type Shape = { d: string; fill?: boolean } | { circle: [number, number, number]; fill?: boolean };
+
+const PATHS = {
+  /** Branch — a forking limb. */
+  branch: [{ circle: [4.5, 3.5, 1.7] }, { circle: [4.5, 12.5, 1.7] }, { circle: [11.5, 5.5, 1.7] }, { d: "M4.5 5.2v5.6M11.5 7.2c0 2.9-7 1.5-7 3.6" }],
+  /** Repository — a folder. */
+  repo: [{ d: "M1.8 4.2a1 1 0 0 1 1-1h3.1l1.4 1.5h5.9a1 1 0 0 1 1 1v6.6a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" }],
+  /** General — three slider bars. */
+  general: [{ d: "M2 4h5M10.5 4H14M2 8h1.5M7 8h7M2 12h7M12.5 12H14" }, { circle: [8.7, 4, 1.6] }, { circle: [5.2, 8, 1.6] }, { circle: [10.8, 12, 1.6] }],
+  /** Appearance — a half-filled circle (light and dark). */
+  look: [{ circle: [8, 8, 5.8] }, { d: "M8 2.2a5.8 5.8 0 0 1 0 11.6z", fill: true }],
+  /** Editor — a pencil. */
+  editor: [{ d: "M10.7 2.6l2.7 2.7-7.6 7.6-3.3.6.6-3.3zM9.2 4.1l2.7 2.7" }],
+  /** Auth — a key. */
+  auth: [{ circle: [5.2, 10.8, 2.9] }, { d: "M7.3 8.7l6-6M11 5l1.9 1.9M9.2 6.8l1.4 1.4" }],
+  /** Keyboard. */
+  keys: [{ d: "M2.2 4.2h11.6a.9.9 0 0 1 .9.9v5.8a.9.9 0 0 1-.9.9H2.2a.9.9 0 0 1-.9-.9V5.1a.9.9 0 0 1 .9-.9zM4 6.7h.1M6.6 6.7h.1M9.2 6.7h.1M11.8 6.7h.1M5 9.4h6" }],
+  /** Check mark. */
+  check: [{ d: "M3 8.4l3.2 3.2L13 4.8" }],
+  /** Search — a magnifying glass. */
+  search: [{ circle: [7, 7, 4.3] }, { d: "M10.2 10.2l3.6 3.6" }],
+  /** Filter — a funnel. */
+  filter: [{ d: "M2.2 3.2h11.6L9.6 8.4v4.2l-3.2 1.2V8.4z" }],
+  /** Clear filter — a funnel with a slash. */
+  filterOff: [{ d: "M2.2 3.2h11.6L9.6 8.4v4.2l-3.2 1.2V8.4zM2.4 13.6L13.6 2.4" }],
+  /** Left panel. */
+  sidebar: [{ d: "M2.2 2.8h11.6a.8.8 0 0 1 .8.8v8.8a.8.8 0 0 1-.8.8H2.2a.8.8 0 0 1-.8-.8V3.6a.8.8 0 0 1 .8-.8zM5.8 2.8v10.4" }],
+  /** Right panel. */
+  panelRight: [{ d: "M2.2 2.8h11.6a.8.8 0 0 1 .8.8v8.8a.8.8 0 0 1-.8.8H2.2a.8.8 0 0 1-.8-.8V3.6a.8.8 0 0 1 .8-.8zM10.2 2.8v10.4" }],
+  /** Bottom panel. */
+  panelBottom: [{ d: "M2.2 2.8h11.6a.8.8 0 0 1 .8.8v8.8a.8.8 0 0 1-.8.8H2.2a.8.8 0 0 1-.8-.8V3.6a.8.8 0 0 1 .8-.8zM1.4 9.6h13.2" }],
+  /** Change view layout — two side-by-side panes. */
+  columns: [{ d: "M2.2 2.8h11.6a.8.8 0 0 1 .8.8v8.8a.8.8 0 0 1-.8.8H2.2a.8.8 0 0 1-.8-.8V3.6a.8.8 0 0 1 .8-.8zM8 2.8v10.4" }],
+  /** Command palette — a prompt. */
+  command: [{ d: "M2.8 4.4l3.6 3.6-3.6 3.6M8 11.8h5.2" }],
+  /** Settings — a gear. */
+  gear: [{ circle: [8, 8, 2.2] }, { d: "M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2M3.5 3.5l1.4 1.4M11.1 11.1l1.4 1.4M3.5 12.5l1.4-1.4M11.1 4.9l1.4-1.4" }],
+  /** System setting — a monitor. */
+  monitor: [{ d: "M2.4 3h11.2a.8.8 0 0 1 .8.8v6.4a.8.8 0 0 1-.8.8H2.4a.8.8 0 0 1-.8-.8V3.8a.8.8 0 0 1 .8-.8zM5.6 13.6h4.8M8 11v2.6" }],
+  /** Light — a sun. */
+  sun: [{ circle: [8, 8, 2.8] }, { d: "M8 1.4v1.6M8 13v1.6M1.4 8H3M13 8h1.6M3.3 3.3l1.2 1.2M11.5 11.5l1.2 1.2M3.3 12.7l1.2-1.2M11.5 4.5l1.2-1.2" }],
+  /** Dark — a moon. */
+  moon: [{ d: "M13 9.6A5.6 5.6 0 0 1 6.4 3 5.6 5.6 0 1 0 13 9.6z" }],
+  /** Zoom in. */
+  zoomIn: [{ circle: [7, 7, 4.3] }, { d: "M10.2 10.2l3.6 3.6M5 7h4M7 5v4" }],
+  /** Zoom out. */
+  zoomOut: [{ circle: [7, 7, 4.3] }, { d: "M10.2 10.2l3.6 3.6M5 7h4" }],
+  /** Reset zoom. */
+  zoomReset: [{ circle: [7, 7, 4.3] }, { d: "M10.2 10.2l3.6 3.6M5.4 6h3.2M5.4 8h3.2" }],
+  /** File. */
+  file: [{ d: "M4 1.8h5.2l3 3V13.6a.6.6 0 0 1-.6.6H4a.6.6 0 0 1-.6-.6V2.4a.6.6 0 0 1 .6-.6zM9 2v3h3" }],
+  /** Undo — an arrow turning left. */
+  undo: [{ d: "M3 6.4h6.2a3.6 3.6 0 0 1 0 7.2H6M5.6 3.6L2.8 6.4l2.8 2.8" }],
+  /** Redo. */
+  redo: [{ d: "M13 6.4H6.8a3.6 3.6 0 0 0 0 7.2H10M10.4 3.6l2.8 2.8-2.8 2.8" }],
+  /** History — a clock. */
+  clock: [{ circle: [8, 8, 5.8] }, { d: "M8 4.6V8l2.4 1.6" }],
+  /** Changes — plus and minus. */
+  changes: [{ d: "M4 2.6v5M1.5 5.1h5M9.5 5.1h5M2.5 13.4l11-0M5 10.4l6 0" }],
+  /** Commit — a dot on a line. */
+  commit: [{ circle: [8, 8, 2.6] }, { d: "M1.4 8h4M10.6 8h4" }],
+  /** Measure — a gauge. */
+  gauge: [{ d: "M2.4 11.6a5.9 5.9 0 1 1 11.2 0M8 9.4l2.6-3.4" }, { circle: [8, 9.8, 0.9], fill: true }],
+} satisfies Record<string, Shape[]>;
+
+export type IconName = keyof typeof PATHS;
+
+export default function Icon(props: { name: IconName; size?: number }) {
+  return (
+    <svg class="icon" viewBox="0 0 16 16" width={props.size ?? 14} height={props.size ?? 14} fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <For each={PATHS[props.name] as Shape[]}>
+        {(shape) =>
+          "circle" in shape ? (
+            <circle cx={shape.circle[0]} cy={shape.circle[1]} r={shape.circle[2]} fill={shape.fill ? "currentColor" : "none"} />
+          ) : (
+            <path d={shape.d} fill={shape.fill ? "currentColor" : "none"} />
+          )
+        }
+      </For>
+    </svg>
+  );
+}

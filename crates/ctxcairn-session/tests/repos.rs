@@ -1,0 +1,125 @@
+//! Multiple repositories — session reuse and limits, badges read without sessions, folder scanning, clone.
+
+#[path = "../../../fixtures/support.rs"]
+mod support;
+
+use ctxcairn_session::{Manager, dispatch};
+use serde_json::{Value, json};
+
+fn open(manager: &Manager, fixture: &support::Fixture) -> Value {
+    dispatch(manager, "open_repo", json!({ "path": fixture.dir })).unwrap()
+}
+
+#[test]
+fn reopening_gives_back_the_same_session_with_its_view() {
+    let a = support::Fixture::new("multi-a");
+    let b = support::Fixture::new("multi-b");
+    let manager = Manager::new(|_| {});
+    let first = open(&manager, &a);
+    let id = first["session"].as_u64().unwrap();
+    // Hide one ref and filter by text.
+    let filtered = dispatch(&manager, "set_view", json!({ "session": id, "hidden": ["refs/heads/pages"], "filter": { "text": "topic" } })).unwrap();
+    assert!(filtered["rows"].as_u64().unwrap() < first["rows"].as_u64().unwrap());
+
+    let other = open(&manager, &b);
+    assert_ne!(other["session"], first["session"]);
+
+    // Coming back gives the same session, with hidden refs and filter intact.
+    let back = open(&manager, &a);
+    assert_eq!(back["session"], first["session"]);
+    assert_eq!(back["rows"], filtered["rows"]);
+    assert_eq!(back["filter"]["text"], "topic");
+    let pages = back["refs"].as_array().unwrap().iter().find(|r| r["name"] == "pages").unwrap();
+    assert_eq!(pages["hidden"], true);
+
+    // A subfolder is the same repository too.
+    std::fs::create_dir_all(a.dir.join("deep/er")).unwrap();
+    let sub = dispatch(&manager, "open_repo", json!({ "path": a.dir.join("deep/er") })).unwrap();
+    assert_eq!(sub["session"], first["session"]);
+
+    // A commit made externally while away at another repository shows up on return.
+    dispatch(&manager, "set_view", json!({ "session": id, "hidden": [], "filter": {} })).unwrap();
+    let before = open(&manager, &a)["commits"].as_u64().unwrap();
+    open(&manager, &b);
+    std::fs::write(a.dir.join("late.txt"), "x\n").unwrap();
+    a.git(&["add", "late.txt"]);
+    a.git(&["commit", "-q", "-m", "밖에서 한 커밋"]);
+    assert_eq!(open(&manager, &a)["commits"].as_u64().unwrap(), before + 1);
+    assert_eq!(dispatch(&manager, "open_sessions", json!({})).unwrap().as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_least_recently_used_session_is_dropped_past_the_limit() {
+    let limit = ctxcairn_session::MAX_SESSIONS;
+    let fixtures: Vec<_> = (0..=limit).map(|i| support::Fixture::new(&format!("multi-lru-{i}"))).collect();
+    let manager = Manager::new(|_| {});
+    let first = open(&manager, &fixtures[0])["session"].as_u64().unwrap();
+    let second = open(&manager, &fixtures[1])["session"].as_u64().unwrap();
+    // Use the first repository again so the second becomes the oldest.
+    open(&manager, &fixtures[0]);
+    for f in &fixtures[2..] {
+        open(&manager, f);
+    }
+    assert_eq!(dispatch(&manager, "open_sessions", json!({})).unwrap().as_array().unwrap().len(), limit);
+    assert!(dispatch(&manager, "summary", json!({ "session": first })).is_ok(), "the one just used is kept");
+    assert_eq!(dispatch(&manager, "summary", json!({ "session": second })).unwrap_err().code, "not-found");
+    // An evicted repository can simply be reopened. It's a new session.
+    assert_ne!(open(&manager, &fixtures[1])["session"].as_u64().unwrap(), second);
+}
+
+#[test]
+fn badges_are_read_without_opening_a_session() {
+    let clean = support::Fixture::new("multi-badge-clean");
+    let dirty = support::Fixture::new("multi-badge-dirty");
+    std::fs::write(dirty.dir.join("digits.txt"), "changed\n").unwrap();
+    std::fs::write(dirty.dir.join("untracked.txt"), "new\n").unwrap();
+    dirty.git(&["switch", "-q", "-c", "work"]);
+    let manager = Manager::new(|_| {});
+    let gone = std::env::temp_dir().join("ctxcairn-no-such-folder");
+    let not_repo = std::env::temp_dir();
+    let badges = dispatch(&manager, "repo_badges", json!({ "paths": [clean.dir, dirty.dir, gone, not_repo] })).unwrap();
+    let badges = badges.as_array().unwrap();
+    assert_eq!(badges.len(), 4);
+    assert_eq!((badges[0]["ok"].as_bool(), badges[0]["branch"].as_str(), badges[0]["changes"].as_u64()), (Some(true), Some("main"), Some(0)));
+    assert_eq!((badges[1]["branch"].as_str(), badges[1]["changes"].as_u64()), (Some("work"), Some(2)));
+    assert_eq!(badges[2]["ok"], false);
+    assert_eq!(badges[3]["ok"], false);
+    assert!(dispatch(&manager, "open_sessions", json!({})).unwrap().as_array().unwrap().is_empty(), "no sessions are opened");
+}
+
+#[test]
+fn scanning_a_folder_finds_repositories_but_does_not_look_inside_them() {
+    let root = std::env::temp_dir().join(format!("ctxcairn-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in ["one/.git", "group/two/.git", "group/two/nested/.git", "plain/sub", ".hidden/three/.git", "node_modules/four/.git"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let manager = Manager::new(|_| {});
+    let found = dispatch(&manager, "repo_scan", json!({ "dir": root })).unwrap();
+    let found: Vec<String> =
+        found.as_array().unwrap().iter().map(|p| p.as_str().unwrap().strip_prefix(root.to_str().unwrap()).unwrap().to_owned()).collect();
+    assert_eq!(found, ["/group/two", "/one"]);
+    assert_eq!(dispatch(&manager, "repo_scan", json!({ "dir": root.join("nope") })).unwrap_err().code, "not-found");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn clone_brings_a_repository_into_a_folder() {
+    let source = support::Fixture::new("multi-clone-src");
+    let parent = std::env::temp_dir().join(format!("ctxcairn-clone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&parent);
+    std::fs::create_dir_all(&parent).unwrap();
+    let manager = Manager::new(|_| {});
+    let url = source.dir.to_str().unwrap();
+    let cloned = dispatch(&manager, "repo_clone", json!({ "url": url, "dir": parent })).unwrap();
+    let path = cloned.as_str().unwrap();
+    assert!(std::path::Path::new(path).join(".git").exists());
+    let opened = dispatch(&manager, "open_repo", json!({ "path": path })).unwrap();
+    assert!(opened["commits"].as_u64().unwrap() > 0);
+
+    // A folder with the same name isn't overwritten.
+    assert_eq!(dispatch(&manager, "repo_clone", json!({ "url": url, "dir": parent })).unwrap_err().code, "bad-request");
+    // URLs that look like options are refused.
+    assert_eq!(dispatch(&manager, "repo_clone", json!({ "url": "--upload-pack=x", "dir": parent })).unwrap_err().code, "bad-request");
+    let _ = std::fs::remove_dir_all(&parent);
+}

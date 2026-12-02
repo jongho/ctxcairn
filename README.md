@@ -1,0 +1,179 @@
+<p align="center">
+  <img src="src/assets/brand/ctxcairn-lockup.png" width="420" alt="CtxCairn">
+</p>
+
+<p align="center">English | <a href="README.ko.md">한국어</a></p>
+
+A lightweight desktop Git GUI that looks and works the same on Windows, macOS, and Linux.
+It stays responsive on large repositories and needs no sign-in.
+
+- Goals — open even very large repositories quickly, scroll smoothly, and stay light on memory
+- Architecture — Tauri 2 app shell + Rust core + Solid UI
+- Performance-critical reads (commit graph, commit details, diffs, file contents) go directly through gitoxide.
+  Every write (commit, branch, merge, push, etc.) and status-style queries (working-folder status, ignore rules,
+  file history, search) use the git CLI, so hooks, config, and credential helpers behave as they do in the
+  terminal — password prompts appear in an app dialog instead
+
+> **Status:** under development, pre-release (0.1.0). Builds are not code-signed yet.
+
+## Screenshots
+
+**Git mode** — branch graph, commit details, and diff
+
+![Git mode](docs/screenshots/git-mode.png)
+
+**Edit mode** — file tree, Markdown view, and outline
+
+![Edit mode](docs/screenshots/edit-mode.png)
+
+## Features
+
+**Git mode**
+
+- All branches and tags in a single graph, with main pinned to the left, plus filtering and search
+- Very large histories open at once: the newest commits are drawn first and older ones are added while you work.
+  Commit data of large repositories is cached in the app's cache folder (never inside the repository), so reopening is faster
+- Commit details, diff viewer (unified and side-by-side, syntax highlighting), file viewer
+- Staging by file, hunk, or line; commit and amend
+- Create, switch, rename, and delete branches; fetch, pull, and push
+- Merge and rebase, with conflict resolution
+- Undo and redo, with an operation history
+- Register multiple repositories and switch between them
+
+**Edit mode**
+
+- Working-folder file tree, Markdown preview, pretty view for JSON and XML
+- Editing with an editor (CodeMirror 6), find and replace
+- Per-file change history
+
+**Common** — Korean and English, light and dark themes, command palette, zoom
+
+## Install
+
+Download the file for your OS from [Releases](../../releases).
+
+| OS | File |
+|---|---|
+| macOS (Apple Silicon and Intel) | `.dmg` |
+| Windows | `-setup.exe` or `.msi` |
+| Linux | `.AppImage`, `.deb`, or `.rpm` |
+
+Builds are not code-signed yet, so the first launch shows a warning:
+
+- macOS: right-click the app in Finder and choose **Open**. If it is still blocked, click **Open Anyway** in
+  **System Settings → Privacy & Security**.
+- Windows: in the SmartScreen dialog, click **More info → Run anyway**.
+
+## Requirements
+
+**To use**
+
+- [Git](https://git-scm.com/) — every write (commit, branch, merge, push, etc.) runs the git CLI. The app uses the path
+  set in Settings, otherwise git on `PATH` or in a usual install location. If it finds none, it shows how to install
+  git on your OS
+- Windows: WebView2 (included in Windows 10 and 11) · Linux: WebKitGTK
+
+**To build**
+
+- Rust 1.85 or later (edition 2024)
+- Node.js and [pnpm](https://pnpm.io/)
+- Tauri CLI (`cargo install tauri-cli`) and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS
+- [`just`](https://github.com/casey/just)
+- Git and bash — the tests build their fixture repository with them
+
+## Building
+
+### 1. Install the tools (once per machine)
+
+| Tool | How to get it |
+|---|---|
+| Rust (stable, 1.85+) | [rustup](https://rustup.rs/) — then `rustup update stable` now and then |
+| Node.js 22 | [nodejs.org](https://nodejs.org/) or your package manager |
+| pnpm | `corepack enable` (ships with Node.js), or see [pnpm.io](https://pnpm.io/installation) |
+| Tauri CLI | `cargo install tauri-cli --locked` |
+| just | `cargo install just`, `brew install just`, or `winget install Casey.Just` |
+| Git and bash | the tests build their fixture repository with them (on Windows, Git for Windows includes bash) |
+
+OS libraries Tauri needs (full list: [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)):
+
+- **macOS**: Xcode Command Line Tools — `xcode-select --install`
+- **Windows**: Microsoft C++ Build Tools ("Desktop development with C++") and WebView2 (already in Windows 10 and 11)
+- **Linux (Debian/Ubuntu)**:
+  ```bash
+  sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf build-essential
+  ```
+
+### 2. Get the code and its UI packages
+
+```bash
+git clone <repository URL> ctxcairn
+cd ctxcairn
+just setup                # pnpm install — run again after package.json changes
+```
+
+### 3. Develop
+
+```bash
+just dev /path/to/repo    # the app in dev mode; UI changes reload live, Rust changes rebuild and restart
+just bridge               # browser-only UI work: the core over HTTP on 127.0.0.1:1430 …
+just ui                   # … and the UI at http://localhost:1420 (run both, in two terminals)
+```
+
+### 4. Check
+
+```bash
+just test                 # all Rust tests; also regenerates the TypeScript types in src/bindings
+just check                # TypeScript type check and clippy
+just types                # only regenerate src/bindings after changing a Rust type sent to the UI
+just bench /path/to/repo  # time each stage of opening a repository (release build)
+```
+
+Commit regenerated files in `src/bindings` together with the Rust change that caused them.
+
+### 5. Build the app
+
+```bash
+just build                # release executable only, no installer — target/release/ctxcairn-app
+just run /path/to/repo    # build, then open a repository and print per-command timings
+cargo tauri build         # installers for this OS, in target/release/bundle/
+just app                  # macOS: CtxCairn.app only
+just install              # macOS: build CtxCairn.app and move it to ~/Applications
+```
+
+`cargo tauri build` makes the installers of the OS it runs on: `.dmg` and `.app` on macOS, `.msi` and `-setup.exe`
+on Windows, `.deb`, `.rpm`, and `.AppImage` on Linux. It can't build for another OS — for that, use the release
+workflow below. Builds aren't code-signed.
+
+### 6. Release builds on GitHub Actions
+
+Pushing a version tag (`v*`) builds macOS, Windows, and Linux on GitHub Actions and uploads the installers
+to a draft release (`.github/workflows/release.yml`). It can also be started by hand from the Actions tab, for all platforms or just one.
+
+### Disk space
+
+Build output adds up quickly. `target/` holds separate debug, release, and test builds and can grow to many
+gigabytes; `node_modules/` adds a few hundred megabytes.
+
+- `just size` shows how much `target/`, `node_modules/`, and `dist/` use.
+- `just clean` removes `target/` and `dist/` (the next build starts from scratch); `just clean-all` also removes `node_modules/`.
+- To keep build output on another disk, set `CARGO_TARGET_DIR` to a folder there. Avoid small or memory-backed
+  folders such as a `tmpfs` `/tmp`: a full disk shows up as odd link or test failures, not as a clear message.
+- `just run`, `just bench`, and `cargo tauri build` add a release build next to the debug one, roughly doubling the size.
+
+## Layout
+
+```
+crates/
+  ctxcairn-graph/      history walk · topological sort · lane assignment
+  ctxcairn-read/       commit details · diff · file reading · syntax highlighting
+  ctxcairn-write/      git CLI runner · status reading · operation log
+  ctxcairn-session/    repository session · command dispatch · UI types
+  ctxcairn-devserver/  dev bridge (for building the UI in a browser)
+src-tauri/             app shell
+src/                   UI (Solid + TypeScript)
+fixtures/              fixed test repositories
+```
+
+## License
+
+[GPL-3.0-or-later](LICENSE) © Jongho Lim

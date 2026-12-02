@@ -1,0 +1,669 @@
+//! State of one repository — repository handle, graph snapshot, opened files.
+//!
+//! The graph is an **immutable snapshot**. On change, a new one is built and swapped in whole, bumping the generation.
+//! The UI discards responses whose generation differs from what it knows. Row numbers change with the generation, so
+//! the UI remembers its selection by commit id.
+//!
+//! History is read newest first. The first rows are read before `open` returns; the rest is read on a background
+//! thread that swaps in a larger snapshot now and then and tells the UI with `RepoChanged`. Rows only get added
+//! below what is shown, so the view stays put. Commit ids, times, and parents from a finished load are kept in the
+//! app's cache folder (never in the repository), so the next open skips reading commit objects.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak, mpsc};
+use std::time::{Duration, Instant};
+
+use ctxcairn_graph::{History, Known, Layout, Loader, View};
+use ctxcairn_read::changes::FileChange;
+use ctxcairn_write::{Broker, Cancel, Git, OpLog};
+use notify::Watcher;
+
+use crate::dto::{EventDto, Filter};
+use crate::files::{OpenDiff, OpenFile};
+use crate::texts::Texts;
+
+pub type Event = EventDto;
+type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+type Result<T> = std::result::Result<T, ctxcairn_graph::Error>;
+
+/// Commits read before the first rows are shown when a repository opens.
+const FIRST_ROWS: usize = 5_000;
+/// Commits read per background step.
+const STEP: usize = 50_000;
+/// A reload (after a commit, fetch, or hiding a branch) reads this long before showing anything, so a
+/// medium-sized history is swapped in whole instead of shrinking for a moment.
+const RELOAD_BUDGET: Duration = Duration::from_millis(1000);
+/// How often the background load swaps in a larger snapshot at first. The interval grows to `PUBLISH_SLOWEST`,
+/// since each snapshot copies the whole history read so far.
+const PUBLISH_FIRST: Duration = Duration::from_millis(700);
+const PUBLISH_SLOWEST: Duration = Duration::from_secs(4);
+/// Smaller histories read quickly anyway, so their commit data isn't kept.
+const KNOWN_MIN: usize = 10_000;
+
+/// The history, its unfiltered layout, and its text index. Reused as is when only the filter changes.
+pub struct Pack {
+    pub history: History,
+    pub layout: Layout,
+    texts: OnceLock<Texts>,
+    /// The latest earlier pack whose text index was built. Its text is reused for commits in both.
+    seed: Mutex<Option<Arc<Pack>>>,
+}
+
+impl Pack {
+    fn new(history: History, layout: Layout) -> Self {
+        Self { history, layout, texts: OnceLock::new(), seed: Mutex::new(None) }
+    }
+}
+
+pub struct Snapshot {
+    pub generation: u64,
+    pub pack: Arc<Pack>,
+    /// Older history is still being read in the background.
+    pub loading: bool,
+    pub view: View,
+    pub filter: Filter,
+    pub layout_ms: f64,
+    pub filter_ms: f64,
+    pub total_ms: f64,
+}
+
+pub struct Session {
+    pub id: u32,
+    pub path: PathBuf,
+    pub name: String,
+    pub repo: gix::ThreadSafeRepository,
+    snapshot: RwLock<Arc<Snapshot>>,
+    /// Held while a snapshot is built and swapped in, so a filter change and the background load can't
+    /// overwrite each other's result.
+    installing: Mutex<()>,
+    hidden: Mutex<HashSet<String>>,
+    generation: AtomicU64,
+    fingerprint: Mutex<u64>,
+    /// Commit data the next load starts from: the cache file at first, then what the last finished load read.
+    known: Mutex<Arc<Known>>,
+    /// Where commit data is cached between runs. None when there is no cache folder or the clone is shallow.
+    cache_file: Option<PathBuf>,
+    /// Set to stop the background load that is running, when a newer load replaces it.
+    loading: Mutex<Option<Arc<AtomicBool>>>,
+    this: Weak<Session>,
+    pub open_file: Mutex<Option<OpenFile>>,
+    pub open_diff: Mutex<Option<OpenDiff>>,
+    /// Changed-file list of the last commit viewed. Avoids redoing the tree diff each time one file is picked.
+    pub changes: Mutex<Option<(String, Arc<Vec<FileChange>>)>>,
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Working-folder watcher. Dropped when the user turns it off or the window is hidden.
+    work_watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Present only with a working folder. Bare repositories have no write features.
+    pub git: Option<Git>,
+    pub oplog: OpLog,
+    /// Only one write at a time — so there's no fight over `index.lock`.
+    pub writing: Mutex<()>,
+    /// The fetch, pull, or push currently running. Used to cancel it.
+    pub job: Mutex<Option<Cancel>>,
+    /// Broker that lets the app take the answer when git asks for a password.
+    pub broker: Option<Broker>,
+    emit: OnceLock<Emit>,
+}
+
+impl Session {
+    fn open(id: u32, path: &str, broker: Option<&Broker>, helper: Option<PathBuf>, cache_dir: Option<PathBuf>, emit: Emit) -> Result<Arc<Self>> {
+        let started = Instant::now();
+        let repo = gix::discover(path)?;
+        let cache_file = cache_dir.filter(|_| !repo.is_shallow().unwrap_or(true)).map(|dir| cache_file(&dir, &repo));
+        let known = Arc::new(cache_file.as_deref().and_then(Known::read).unwrap_or_default());
+        let mut loader = Loader::new(repo.clone(), &HashSet::new(), known.clone())?;
+        let mut done = false;
+        while !done && loader.len() < FIRST_ROWS {
+            done = loader.step(FIRST_ROWS)?;
+        }
+        let fingerprint = loader.fingerprint();
+        let (history, layout) = loader.snapshot();
+        let t = Instant::now();
+        let view = View::unfiltered(history.len(), layout.clone());
+        let layout_ms = history.timings.layout_ms + ms(t);
+        // The screen shows the working folder. For a bare repository, the repository folder itself.
+        let shown = repo.workdir().unwrap_or(repo.path()).to_owned();
+        // The program invoked as the helper is the app itself. On launch, the app first checks whether it was invoked as the helper.
+        let envs = match (broker, helper.map_or_else(std::env::current_exe, Ok)) {
+            (Some(b), Ok(exe)) => b.env(&exe),
+            _ => Vec::new(),
+        };
+        let git = repo.workdir().map(|dir| Git::new(dir).with_envs(envs));
+        let oplog = OpLog::new(repo.path());
+        let name = shown.file_name().map_or_else(|| shown.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let snapshot = Snapshot {
+            generation: 1,
+            pack: Arc::new(Pack::new(history, layout)),
+            loading: !done,
+            view,
+            filter: Filter::default(),
+            layout_ms,
+            filter_ms: 0.0,
+            total_ms: ms(started),
+        };
+        let emit_slot = OnceLock::new();
+        let _ = emit_slot.set(emit);
+        let session = Arc::new_cyclic(|this| Self {
+            id,
+            path: shown,
+            name,
+            repo: repo.into_sync(),
+            snapshot: RwLock::new(Arc::new(snapshot)),
+            installing: Mutex::new(()),
+            hidden: Mutex::new(HashSet::new()),
+            generation: AtomicU64::new(1),
+            fingerprint: Mutex::new(fingerprint),
+            known: Mutex::new(known),
+            cache_file,
+            loading: Mutex::new(None),
+            this: this.clone(),
+            open_file: Mutex::new(None),
+            open_diff: Mutex::new(None),
+            changes: Mutex::new(None),
+            watcher: Mutex::new(None),
+            work_watcher: Mutex::new(None),
+            git,
+            oplog,
+            writing: Mutex::new(()),
+            job: Mutex::new(None),
+            broker: broker.cloned(),
+            emit: emit_slot,
+        });
+        session.continue_load(loader, done);
+        Ok(session)
+    }
+
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.snapshot.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Changes hidden refs and the filter and builds a new snapshot. If the hidden set is unchanged, history isn't reread.
+    pub fn set_view(&self, hidden: HashSet<String>, filter: Filter) -> Result<Arc<Snapshot>> {
+        let reload = {
+            let mut current = self.hidden.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = *current != hidden;
+            *current = hidden;
+            changed
+        };
+        self.rebuild(reload, Some(filter))
+    }
+
+    /// Checks whether the repository changed externally and builds a new snapshot if so.
+    /// Only refs are read to find out; history is reread only if they changed.
+    pub(crate) fn refresh_if_changed(&self) -> Result<Option<Arc<Snapshot>>> {
+        let hidden = self.hidden.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let known = self.known.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let loader = Loader::new(self.repo.to_thread_local(), &hidden, known)?;
+        {
+            let mut last = self.fingerprint.lock().unwrap_or_else(|e| e.into_inner());
+            if *last == loader.fingerprint() {
+                return Ok(None); // a change unrelated to the graph, such as only the index changing
+            }
+            *last = loader.fingerprint();
+        }
+        self.reload(loader, None).map(Some)
+    }
+
+    fn rebuild(&self, reload: bool, filter: Option<Filter>) -> Result<Arc<Snapshot>> {
+        if reload {
+            let hidden = self.hidden.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let known = self.known.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let loader = Loader::new(self.repo.to_thread_local(), &hidden, known)?;
+            *self.fingerprint.lock().unwrap_or_else(|e| e.into_inner()) = loader.fingerprint();
+            return self.reload(loader, filter);
+        }
+        let started = Instant::now();
+        let _installing = self.installing.lock().unwrap_or_else(|e| e.into_inner());
+        let current = self.snapshot();
+        Ok(self.install(current.pack.clone(), current.loading, filter, started))
+    }
+
+    /// Reads history again: for up to `RELOAD_BUDGET` here, the rest in the background.
+    fn reload(&self, mut loader: Loader, filter: Option<Filter>) -> Result<Arc<Snapshot>> {
+        let started = Instant::now();
+        // Stop the load still running, if any, before it swaps in a snapshot of the old refs.
+        if let Some(old) = self.loading.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            old.store(true, Ordering::SeqCst);
+        }
+        let mut done = false;
+        while !done && (loader.len() < FIRST_ROWS || started.elapsed() < RELOAD_BUDGET) {
+            done = loader.step(STEP)?;
+        }
+        let (history, layout) = loader.snapshot();
+        let snapshot = {
+            let _installing = self.installing.lock().unwrap_or_else(|e| e.into_inner());
+            self.install(Arc::new(Pack::new(history, layout)), !done, filter, started)
+        };
+        self.continue_load(loader, done);
+        Ok(snapshot)
+    }
+
+    /// Reads the rest of the history on a background thread. When done, keeps what it read for the next load.
+    fn continue_load(&self, mut loader: Loader, done: bool) {
+        if done && !worth_keeping(&loader) {
+            // Nothing left to read and nothing worth keeping — no thread needed.
+            *self.loading.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.loading.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+        let weak = self.this.clone();
+        let hidden_none = self.hidden.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+        let cache_file = self.cache_file.clone();
+        let run = move || {
+            let started = Instant::now();
+            let mut published = Instant::now();
+            let mut interval = PUBLISH_FIRST;
+            let mut done = done;
+            while !done {
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                let failed = match loader.step(STEP) {
+                    Ok(d) => {
+                        done = d;
+                        false
+                    }
+                    Err(e) => {
+                        eprintln!("ctxcairn: reading history stopped: {e}");
+                        true
+                    }
+                };
+                if done || failed || published.elapsed() >= interval {
+                    let Some(session) = weak.upgrade() else { return };
+                    let (history, layout) = loader.snapshot();
+                    let pack = Arc::new(Pack::new(history, layout));
+                    // A failed load shows what it read and stops saying it is loading.
+                    let Some(snapshot) = session.install_unless(&cancel, pack, !done && !failed, started) else { return };
+                    session.notify(Event::RepoChanged { session: session.id, generation: snapshot.generation });
+                    if failed {
+                        return;
+                    }
+                    published = Instant::now();
+                    interval = (interval * 3 / 2).min(PUBLISH_SLOWEST);
+                }
+            }
+            if cancel.load(Ordering::SeqCst) || !worth_keeping(&loader) {
+                return;
+            }
+            // Keep the commit data for the next load, and save it for the next run. Only a full history
+            // (nothing hidden) is saved, so a saved file always covers every branch.
+            let known = Arc::new(loader.known(hidden_none));
+            if let Some(session) = weak.upgrade() {
+                *session.known.lock().unwrap_or_else(|e| e.into_inner()) = known.clone();
+            }
+            if let (Some(file), true) = (cache_file, hidden_none)
+                && let Err(e) = known.write(&file)
+            {
+                eprintln!("ctxcairn: could not save commit data to {}: {e}", file.display());
+            }
+        };
+        std::thread::spawn(run);
+    }
+
+    /// Swaps in a snapshot of `pack` unless `cancel` was set, keeping the current filter.
+    fn install_unless(&self, cancel: &AtomicBool, pack: Arc<Pack>, loading: bool, started: Instant) -> Option<Arc<Snapshot>> {
+        let _installing = self.installing.lock().unwrap_or_else(|e| e.into_inner());
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(self.install(pack, loading, None, started))
+    }
+
+    /// Builds the view and swaps the snapshot in. The caller holds `installing`.
+    fn install(&self, pack: Arc<Pack>, loading: bool, filter: Option<Filter>, started: Instant) -> Arc<Snapshot> {
+        let current = self.snapshot();
+        let filter = filter.unwrap_or_else(|| current.filter.clone());
+        if !Arc::ptr_eq(&current.pack, &pack) {
+            // Hand on the text index of the pack being replaced, so search and filters don't reread every commit.
+            let seed = if current.pack.texts.get().is_some() {
+                Some(current.pack.clone())
+            } else {
+                current.pack.seed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            };
+            *pack.seed.lock().unwrap_or_else(|e| e.into_inner()) = seed;
+        }
+        let t = Instant::now();
+        let (view, filter_ms, layout_ms) = if filter.is_empty() {
+            (View::unfiltered(pack.history.len(), pack.layout.clone()), 0.0, pack.history.timings.layout_ms + ms(t))
+        } else {
+            let keep = self.keep(&pack, &filter);
+            let filter_ms = ms(t);
+            let t = Instant::now();
+            (View::filtered(&pack.history, &keep), filter_ms, ms(t))
+        };
+        let snapshot = Arc::new(Snapshot {
+            generation: self.generation.fetch_add(1, Ordering::SeqCst) + 1,
+            pack,
+            loading,
+            view,
+            filter,
+            layout_ms,
+            filter_ms,
+            total_ms: ms(started),
+        });
+        *self.snapshot.write().unwrap_or_else(|e| e.into_inner()) = snapshot.clone();
+        snapshot
+    }
+
+    pub fn texts<'a>(&self, pack: &'a Pack) -> &'a Texts {
+        pack.texts.get_or_init(|| {
+            let seed = pack.seed.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let seed = seed.as_ref().and_then(|p| Some((&p.history, p.texts.get()?)));
+            Texts::build(&self.repo, &pack.history, seed)
+        })
+    }
+
+    fn keep(&self, pack: &Pack, filter: &Filter) -> Vec<bool> {
+        let text = filter.text.trim().to_lowercase();
+        let author = filter.author.trim().to_lowercase();
+        // No index is built without a text condition — filtering by date only needs the times.
+        let texts = (!text.is_empty() || !author.is_empty()).then(|| self.texts(pack));
+        (0..pack.history.len())
+            .map(|i| {
+                let time = pack.history.time[i];
+                filter.since.is_none_or(|s| time >= s)
+                    && filter.until.is_none_or(|u| time <= u)
+                    && texts.is_none_or(|t| t.matches(i, &text, &author))
+            })
+            .collect()
+    }
+
+    /// Watches `.git`. Changes are batched and reread once — frequent refreshes mean slowness.
+    fn watch(self: &Arc<Self>, emit: Emit) {
+        let (tx, rx) = mpsc::channel::<()>();
+        let handler = move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            // Reads are not changes. Checking refs after an event opens them, which would otherwise set off another check.
+            if is_read(&event.kind) {
+                return;
+            }
+            let relevant = event.paths.iter().any(|p| {
+                let s = p.to_string_lossy();
+                // Lock files and the object store are unrelated to the graph and noisy.
+                !s.ends_with(".lock") && !s.contains("/objects/") && !s.contains("\\objects\\")
+            });
+            if relevant {
+                let _ = tx.send(());
+            }
+        };
+        let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
+        let git_dir = self.repo.to_thread_local().common_dir().to_owned();
+        let _ = watcher.watch(&git_dir, notify::RecursiveMode::NonRecursive);
+        let _ = watcher.watch(&git_dir.join("refs"), notify::RecursiveMode::Recursive);
+        *self.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
+
+        let weak: Weak<Self> = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            // When the session closes and the watcher is dropped, the channel disconnects and the thread ends.
+            while rx.recv().is_ok() {
+                std::thread::sleep(Duration::from_millis(250));
+                while rx.try_recv().is_ok() {}
+                let Some(session) = weak.upgrade() else { break };
+                if let Ok(Some(snapshot)) = session.refresh_if_changed() {
+                    emit(Event::RepoChanged { session: session.id, generation: snapshot.generation });
+                }
+                // Even a change unrelated to the graph (index) may have changed the working-folder status.
+                emit(Event::WorkChanged { session: session.id });
+            }
+        });
+    }
+}
+
+impl Session {
+    /// Starts or stops watching working-folder file changes.
+    ///
+    /// Not creating load comes first.
+    /// - No periodic scanning. Only OS change notifications are used (no notifications, no work)
+    /// - Bursts of notifications are batched into one (300 ms), with a minimum interval between checks
+    /// - The UI is notified only when the status actually changed
+    /// - If notifications keep coming with no change (ignored files like build output), the check interval grows up to 10 s
+    pub(crate) fn set_work_watch(self: &Arc<Self>, enabled: bool, emit: Emit) {
+        let mut slot = self.work_watcher.lock().unwrap_or_else(|e| e.into_inner());
+        if !enabled {
+            // Dropping the watcher disconnects the channel and ends the thread.
+            *slot = None;
+            return;
+        }
+        if slot.is_some() {
+            return;
+        }
+        let Some(git) = self.git.clone() else { return };
+        let (tx, rx) = mpsc::channel::<()>();
+        let handler = move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            // Reads are not changes. The app reading a file to show it, and `git status` reading the tree, would otherwise
+            // each set off another status check.
+            if is_read(&event.kind) {
+                return;
+            }
+            // Changes inside `.git` are handled separately by the repository watcher.
+            let outside_git = event.paths.iter().any(|p| !p.components().any(|c| c.as_os_str() == ".git"));
+            if outside_git {
+                let _ = tx.send(());
+            }
+        };
+        let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
+        if watcher.watch(git.workdir(), notify::RecursiveMode::Recursive).is_err() {
+            return;
+        }
+        *slot = Some(watcher);
+
+        let weak: Weak<Self> = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            const QUIET: Duration = Duration::from_millis(300);
+            const BASE: Duration = Duration::from_millis(700);
+            const SLOWEST: Duration = Duration::from_secs(10);
+            let mut interval = BASE;
+            let mut last = work_fingerprint(&git);
+            let mut checked = Instant::now();
+            while rx.recv().is_ok() {
+                std::thread::sleep(QUIET);
+                let wait = interval.saturating_sub(checked.elapsed());
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+                while rx.try_recv().is_ok() {}
+                let Some(session) = weak.upgrade() else { break };
+                // If it was turned off in the meantime, don't check.
+                if session.work_watcher.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+                    break;
+                }
+                let now = work_fingerprint(&git);
+                checked = Instant::now();
+                if now == last {
+                    interval = (interval * 2).min(SLOWEST);
+                } else {
+                    last = now;
+                    interval = BASE;
+                    emit(Event::WorkChanged { session: session.id });
+                }
+            }
+        });
+    }
+
+    /// Sends an event to the UI.
+    pub(crate) fn notify(&self, event: Event) {
+        if let Some(emit) = self.emit.get() {
+            emit(event);
+        }
+    }
+
+    pub(crate) fn work_watch_enabled(&self) -> bool {
+        self.work_watcher.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+
+/// Same value while the working-folder status is unchanged. The size and modification time of changed files are added
+/// to the `git status` output — editing an already "modified" file again leaves the output the same but changes the diff.
+fn work_fingerprint(git: &Git) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let Ok(status) = ctxcairn_write::status::read(git) else { return 0 };
+    for entry in status.staged.iter().chain(&status.unstaged).chain(&status.untracked).chain(&status.conflicted).take(500) {
+        (&entry.path, entry.code).hash(&mut hasher);
+        if let Ok(meta) = std::fs::metadata(git.workdir().join(&entry.path)) {
+            (meta.len(), meta.modified().ok()).hash(&mut hasher);
+        }
+    }
+    (status.staged.len(), status.unstaged.len(), status.untracked.len(), &status.head, &status.branch).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// An event for opening or reading a file, which changes nothing. Closing a file opened for writing does count.
+fn is_read(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode};
+    matches!(kind, notify::EventKind::Access(access) if !matches!(access, AccessKind::Close(AccessMode::Write)))
+}
+
+/// Whether a finished load read enough commits from objects that keeping its commit data pays off. A small
+/// history reads quickly anyway, and one with a commit-graph file (or mostly known already) reads few objects.
+fn worth_keeping(loader: &Loader) -> bool {
+    loader.len() >= KNOWN_MIN && loader.decoded() >= (loader.len() / 100).max(1000)
+}
+
+/// The cache file for a repository: named by a hash of its git folder's path, inside the app's cache folder.
+fn cache_file(dir: &std::path::Path, repo: &gix::Repository) -> PathBuf {
+    let path = repo.common_dir().canonicalize().unwrap_or_else(|_| repo.common_dir().to_owned());
+    // FNV-1a: the name must stay the same across runs and Rust versions, which `DefaultHasher` doesn't promise.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in path.as_os_str().as_encoded_bytes() {
+        h = (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    dir.join(format!("{h:016x}.commits"))
+}
+
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Open sessions. The app shell and the dev bridge each hold one.
+pub struct Manager {
+    sessions: RwLock<HashMap<u32, Arc<Session>>>,
+    next: AtomicU32,
+    emit: Emit,
+    pub broker: Option<Broker>,
+    helper: Mutex<Option<PathBuf>>,
+    cache_dir: Mutex<Option<PathBuf>>,
+    /// Most-recently-used order (last is most recent). When sessions exceed the limit, they are evicted from the front.
+    recent: Mutex<Vec<u32>>,
+    /// The clone currently running.
+    pub(crate) clone_job: Mutex<Option<ctxcairn_write::Cancel>>,
+}
+
+/// Number of sessions kept open. Kept so switching repositories doesn't reread, but capped so memory isn't used without bound.
+/// A session uses memory proportional to commit count (tens of MB for 50k commits).
+pub const MAX_SESSIONS: usize = 6;
+
+impl Manager {
+    /// `emit` is called when the core has something to tell the UI (from watcher threads).
+    pub fn new(emit: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let emit: Emit = Arc::new(emit);
+        let forward = emit.clone();
+        // Even if the broker can't start (an environment where ports can't be opened), the app still launches. Only the password dialog is missing.
+        let broker = Broker::start(move |prompt| {
+            forward(Event::AuthPrompt {
+                id: prompt.id,
+                kind: prompt.kind.name().to_owned(),
+                text: ctxcairn_write::redact(&prompt.text),
+                target: prompt.target,
+                user: prompt.user,
+            });
+        })
+        .ok();
+        Self {
+            sessions: RwLock::new(HashMap::new()),
+            next: AtomicU32::new(1),
+            emit,
+            broker,
+            helper: Mutex::new(None),
+            cache_dir: Mutex::new(None),
+            recent: Mutex::new(Vec::new()),
+            clone_job: Mutex::new(None),
+        }
+    }
+
+    /// Opens a repository. **If it is already open, that session is returned as is** — switching repositories doesn't
+    /// reread history, and hidden refs and filters persist. External changes made in the meantime are caught up here.
+    pub fn open(&self, path: &str) -> Result<Arc<Session>> {
+        // Repositories are compared by working folder. A subfolder counts as the same repository.
+        let shown = gix::discover(path).map(|repo| repo.workdir().unwrap_or(repo.path()).to_owned()).ok();
+        let cached = shown.and_then(|shown| {
+            self.sessions.read().unwrap_or_else(|e| e.into_inner()).values().find(|s| s.path == shown).cloned()
+        });
+        if let Some(session) = cached {
+            let _ = session.refresh_if_changed();
+            self.touch(session.id);
+            return Ok(session);
+        }
+        let helper = self.helper.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let cache_dir = self.cache_dir.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let session = Session::open(id, path, self.broker.as_ref(), helper, cache_dir, self.emit.clone())?;
+        session.watch(self.emit.clone());
+        self.sessions.write().unwrap_or_else(|e| e.into_inner()).insert(session.id, session.clone());
+        self.touch(session.id);
+        Ok(session)
+    }
+
+    /// Moves the session just used to the end and, past the limit, evicts the least recently used one.
+    fn touch(&self, id: u32) {
+        let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        recent.retain(|x| *x != id);
+        recent.push(id);
+        while recent.len() > MAX_SESSIONS {
+            let old = recent.remove(0);
+            // Sessions with a remote operation running are not evicted. Checked again on the next overflow.
+            let busy = self.get(old).is_some_and(|s| s.job.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+            if busy {
+                recent.insert(0, old);
+                break;
+            }
+            self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&old);
+        }
+    }
+
+    /// Paths of open repositories. Most recently used last.
+    pub fn open_paths(&self) -> Vec<String> {
+        let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        recent.iter().filter_map(|id| self.get(*id)).map(|s| s.path.to_string_lossy().into_owned()).collect()
+    }
+
+    pub(crate) fn emit(&self, event: Event) {
+        (self.emit)(event);
+    }
+
+    pub(crate) fn helper_or(&self, fallback: PathBuf) -> PathBuf {
+        self.helper.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(fallback)
+    }
+
+    /// Sets the helper program git calls when asking for a password. Defaults to the app itself.
+    /// Applies to repositories opened afterwards.
+    pub fn set_askpass_helper(&self, program: PathBuf) {
+        *self.helper.lock().unwrap_or_else(|e| e.into_inner()) = Some(program);
+    }
+
+    /// Sets the folder where commit data of large repositories is cached between runs, so reopening one
+    /// doesn't read every commit again. Nothing is ever written inside a repository. Applies to repositories opened afterwards.
+    pub fn set_cache_dir(&self, dir: PathBuf) {
+        *self.cache_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    pub fn get(&self, id: u32) -> Option<Arc<Session>> {
+        self.sessions.read().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()
+    }
+
+    /// Turns the working-folder watcher on or off. Returns whether it is on.
+    pub fn set_work_watch(&self, id: u32, enabled: bool) -> Option<bool> {
+        let session = self.get(id)?;
+        session.set_work_watch(enabled, self.emit.clone());
+        Some(session.work_watch_enabled())
+    }
+
+    pub fn close(&self, id: u32) {
+        self.recent.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != id);
+        self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+}
