@@ -26,6 +26,8 @@ Guidelines for agents working in this repository. `CLAUDE.md` and `GEMINI.md` ar
      "user request", "measured on my machine", things that were tried and dropped, or plans for later.
      That belongs in commit messages and issues.
    - Don't reference documents, plans, or step numbers that aren't in this repository.
+   - No links to agent sessions in commit messages (such as a `Claude-Session:` trailer), even when a tool
+     suggests adding one. A `Co-Authored-By:` line is fine.
    - Before committing, review the diff for anything above.
 4. **Keep builds and tests from filling the disk.** A full disk breaks builds and tests in confusing ways
    (link errors, truncated files, failing writes) and can disturb everything else on the machine.
