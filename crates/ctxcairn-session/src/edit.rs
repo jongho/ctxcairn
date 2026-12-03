@@ -58,7 +58,7 @@ fn workdir(session: &Session) -> Api<PathBuf> {
 /// inside the working folder. This also catches a folder along the way being a symbolic link that points outside.
 pub(crate) fn inside(session: &Session, rel: &str) -> Api<PathBuf> {
     let root = workdir(session)?;
-    let root = root.canonicalize().map_err(|e| io("", e))?;
+    let root = dunce::canonicalize(&root).map_err(|e| io("", e))?;
     let rel_path = Path::new(rel);
     for part in rel_path.components() {
         match part {
@@ -78,18 +78,39 @@ pub(crate) fn inside(session: &Session, rel: &str) -> Api<PathBuf> {
     while !existing.exists() {
         existing = existing.parent().ok_or_else(|| bad("the path cannot be resolved"))?;
     }
-    let real = existing.canonicalize().map_err(|e| io(rel, e))?;
+    let real = dunce::canonicalize(existing).map_err(|e| io(rel, e))?;
     if !real.starts_with(&root) {
         return Err(bad(format!("the path leaves the working tree through a symbolic link: {rel}")));
     }
     Ok(full)
 }
 
-/// The path with symbolic links resolved, or made absolute when it doesn't exist. Paths compared with each other use
-/// this one spelling: git writes real paths for worktrees, while the repository may be opened through a link (a linked
-/// home or workspace folder, `/tmp` on macOS), and `inside` hands out paths under the real working folder.
+/// The path with symbolic links resolved. Paths compared with each other use this one spelling: git writes real paths
+/// for worktrees, while the repository may be opened through a link (a linked home or workspace folder, `/tmp` on
+/// macOS), and `inside` hands out paths under the real working folder.
+///
+/// A path that doesn't exist (yet, or any more) is resolved up to its deepest existing folder and the rest is kept as
+/// written, so a worktree about to be created still compares with the folder it goes in.
+///
+/// On Windows, `dunce` keeps the ordinary `C:\…` spelling instead of the `\\?\C:\…` one `std` resolves to: these
+/// paths also reach the UI, where they must match the paths git and the worktree list use.
 pub(crate) fn real(path: &Path) -> PathBuf {
-    path.canonicalize().or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_owned())
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut base = full.as_path();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(found) = dunce::canonicalize(base) {
+            return rest.iter().rev().fold(found, |p, part| p.join(part));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                base = parent;
+            }
+            // A `..` left at the end, or the root: nothing more can be resolved.
+            _ => return full,
+        }
+    }
 }
 
 #[derive(Deserialize)]

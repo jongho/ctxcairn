@@ -575,8 +575,9 @@ fn worktrees_are_suggested_added_and_removed() {
     assert_eq!(o.call("worktree_remove", json!({ "path": wt_str, "force": true })).unwrap_err().code, "bad-request");
     assert!(alive(), "a refused removal closed the worktree's session");
     o.call("worktree_lock", json!({ "path": wt_str, "lock": false })).unwrap();
-    // Changes stop a plain removal.
+    // Changes stop a plain removal, also before the worktree's session is closed.
     assert_eq!(o.call("worktree_remove", json!({ "path": wt_str })).unwrap_err().code, "local-changes");
+    assert!(alive(), "a refused removal closed the worktree's session");
     let list = o.call("worktree_remove", json!({ "path": wt_str, "force": true })).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert!(!wt.exists());
@@ -899,4 +900,50 @@ fn a_branch_held_by_a_rebase_elsewhere_is_marked_as_checked_out() {
     assert_eq!(held["worktree"].as_str().map(std::path::Path::new), Some(wt.as_path()), "{list}");
     // The worktree itself still shows as detached.
     assert!(o.call("worktrees", json!({})).unwrap()[1]["branch"].is_null());
+}
+
+/// A session keeps the path it was opened with, while git writes a worktree's real path. Through a symbolic link, one
+/// folder still gets one session, that session is found and closed when its worktree is removed, and a worktree added
+/// under the real spelling of `.worktrees/` still gets the ignore rule.
+#[cfg(unix)]
+#[test]
+fn worktrees_are_matched_through_a_linked_folder() {
+    let o = open("worktree-linked-path");
+    let name = o.fixture.dir.file_name().unwrap().to_string_lossy().into_owned();
+    let link_of = |suffix: &str| o.fixture.dir.with_file_name(format!("{name}-{suffix}"));
+    struct Unlink(Vec<std::path::PathBuf>);
+    impl Drop for Unlink {
+        fn drop(&mut self) {
+            for link in &self.0 {
+                let _ = std::fs::remove_file(link);
+            }
+        }
+    }
+
+    // Opened through a link to the worktree, found again by the real path the worktree list gives.
+    let wt = o.fixture.dir.join("linked-target");
+    o.fixture.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap()]);
+    let wt_link = link_of("wt-link");
+    let _ = std::fs::remove_file(&wt_link);
+    std::os::unix::fs::symlink(&wt, &wt_link).unwrap();
+    let main_link = link_of("link");
+    let _ = std::fs::remove_file(&main_link);
+    std::os::unix::fs::symlink(&o.fixture.dir, &main_link).unwrap();
+    let _unlink = Unlink(vec![wt_link.clone(), main_link.clone()]);
+
+    let other = dispatch(&o.manager, "open_repo", json!({ "path": wt_link })).unwrap();
+    // The same folder by its real path is the same session.
+    assert_eq!(dispatch(&o.manager, "open_repo", json!({ "path": wt })).unwrap()["session"], other["session"]);
+    assert_eq!(dispatch(&o.manager, "open_repo", json!({ "path": main_link })).unwrap()["session"], o.summary["session"]);
+    o.call("worktree_remove", json!({ "path": wt })).unwrap();
+    assert_eq!(dispatch(&o.manager, "summary", json!({ "session": other["session"] })).unwrap_err().code, "not-found");
+
+    // The repository opened only through a link; the new worktree's path typed in its real spelling.
+    let manager = Manager::new(|_| {});
+    let s = dispatch(&manager, "open_repo", json!({ "path": main_link })).unwrap();
+    assert_eq!(s["path"].as_str().map(std::path::Path::new), Some(main_link.as_path()));
+    let real_inside = o.fixture.dir.canonicalize().unwrap().join(".worktrees/real-spelling");
+    dispatch(&manager, "worktree_add", json!({ "session": s["session"], "path": real_inside, "newBranch": "wt/real" })).unwrap();
+    let exclude = std::fs::read_to_string(o.fixture.dir.join(".git/info/exclude")).unwrap();
+    assert!(exclude.contains("/.worktrees/"), "{exclude}");
 }

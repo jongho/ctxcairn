@@ -10,6 +10,8 @@ export default function WorktreeRemove(props: {
   session: number;
   path: string;
   onRemoved: (list: WorktreeInfo[]) => void;
+  /** The worktree list after unlocking from here, so the sidebar's lock icon follows at once. */
+  onUnlocked: (list: WorktreeInfo[]) => void;
   onError: (e: unknown) => void;
   onClose: () => void;
 }) {
@@ -92,7 +94,7 @@ export default function WorktreeRemove(props: {
                     disabled={busy()}
                     onClick={async () => {
                       try {
-                        await api.worktreeLock(props.session, props.path, false);
+                        props.onUnlocked(await api.worktreeLock(props.session, props.path, false));
                         void refetch();
                       } catch (e) {
                         props.onError(e);
