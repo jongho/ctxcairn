@@ -27,6 +27,21 @@ little else works.
 >
 > Where the review leaves a choice open (R2, R3's HTTP client, R6), a recommendation is given below.
 
+> **Re-review / Final opinion (2026-12-04, checked against `15486ad`)** — the responses converge cleanly on every
+> major point (R1–R10). The design is ready to fold into the main sections and move to Phase 1, with four small
+> follow-ups to settle as it is folded in:
+> - **R5 (High):** prefer the `busybox` MinGit variant (once verified against the pinned release's file list) rather
+>   than standard MinGit + hook detection, so `#!/bin/sh` hooks work out of the box; still verify built-in Windows
+>   OpenSSH pickup.
+> - **R2 → Phases:** dropping Decision 2 Step 2 narrows Phase 3 to promoting only low-risk pure reads (`cat-file`,
+>   `ls-files`, `branch_list`) after parity tests, keeping `git status` as the default when git is present.
+> - **R3 (WinHTTP & `git_managed_remove`):** allow HTTPS→HTTPS redirects (`github.com` → `objects.githubusercontent.com`)
+>   while rejecting HTTPS→HTTP downgrades; guard `git_managed_remove` against in-use Windows binaries (`busy` while a
+>   job runs, or mark for pruning on next start).
+> - **R6 & R9 (`locate` state & UI refresh):** `git_locate` must explicitly clear `PROGRAM` to a missing state when
+>   `located.found` is `None` (today `api.rs` leaves the previous path in place), and `App.tsx` should trigger
+>   `refreshWork()` + `refreshWorktrees()` whenever `gitInfo.found` flips between false and true.
+
 ## Goal and scope
 
 In scope:
@@ -198,6 +213,12 @@ Out of scope:
 >   WinHTTP, since the download only exists on Windows and proxied networks are where it most often fails.
 > - **R8 (Agree):** check `ID` then `ID_LIKE`, and return the package manager in `GitInfo`.
 
+> **Final opinion (R3):** agree with WinHTTP (zero TLS crate overhead + automatic Windows system proxy/PAC support).
+> Note two Windows details when implementing: (1) GitHub release downloads redirect to `objects.githubusercontent.com`,
+> so keep HTTPS→HTTPS redirect following enabled and explicitly block HTTPS→HTTP downgrades; (2) `git_managed_remove`
+> can hit Windows file locks if a git command is still running — refuse with `busy` while a remote job runs, or mark
+> the versioned folder for deletion on next start.
+
 ## UI
 
 - **Notice when git is missing:** today's instructions, plus a platform action (Windows download, macOS
@@ -252,6 +273,18 @@ Out of scope:
 >   they started with; the design should say so.
 > - **R10 (Agree).**
 
+> **Final opinion (R5, R6):**
+> - **R5:** agree with raising this to High, and recommend settling on the `busybox` MinGit variant (after checking
+>   the pinned release's file list). It adds only a few MB and makes `#!/bin/sh` hooks (husky, lint-staged) work out of
+>   the box instead of surprising users who clicked "Download Git for CtxCairn", while a failing hook that needs full
+>   Git Bash or Node/Python can still suggest installing full Git for Windows.
+> - **R6:** agree with dynamic `locate::program()` lookup in `Git` (cleaner than reopening sessions, and lets
+>   `changeGitPath` stop closing/reopening the active session). Two small details to include: (1) `git_locate` in
+>   `api.rs` currently leaves `PROGRAM` untouched when `located.found` is `None` — it must explicitly set the missing
+>   state so removing managed git or breaking a custom path enters read-only mode immediately; (2) when `gitInfo.found`
+>   transitions `false → true` (or `true → false`), `App.tsx` should call `refreshWork()` and `refreshWorktrees()` so
+>   the open repository updates its status, branches, and read-only state immediately.
+
 ## Tests
 
 - Parity suite for step 2: for each fixture, `gix` status, ignore checks, and `ls-files` against `git`'s output,
@@ -269,3 +302,8 @@ Out of scope:
 2. **Getting git:** Windows managed MinGit, macOS `xcode-select` action, Linux package dependencies and AppImage
    commands, settings page changes, README updates.
 3. **`gix` reads by default:** the parity suite, then switch the read path over and drop the CLI reads.
+
+> **Final opinion (Phases):** with R2 settled (keeping `git status` as the default when git is present), Phase 3
+> narrows to parity-testing and promoting only the low-risk pure reads (`cat-file`, `ls-files`, `branch_list`), rather
+> than dropping CLI `status`. Once the accepted points (R1–R10) are folded into the sections above with a *Resolution*
+> block at the top, the design is ready for implementation.
