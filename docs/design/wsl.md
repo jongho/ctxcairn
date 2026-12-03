@@ -38,6 +38,50 @@ Linux speed, native Linux `git`, working file watchers, and full worktree suppor
 > Once settled, fold the accepted points into the proposal (Decisions, Core API, Phases) and close the review with
 > one *Resolution* block at the top, as in the worktree code review.
 
+## Tentative resolution
+
+Settles the points left open by the re-review. Each was weighed against at least one other approach; the choice and
+the reason are below. Until they are folded into the sections that follow, this section takes precedence over them
+where the two disagree. Development on WSL support follows this section.
+
+| # | Point | Decision | Alternatives weighed, and why not |
+|---|---|---|---|
+| T1 | Login environment and launch (R1, R6) | **One `wsl.exe` run.** A bootstrap `sh` script installs the worker if missing, captures the login environment into a private file, and `exec`s the worker with `--env-file <file>`. | *A separate probe run*: two `wsl.exe` starts on every cold start. *Running the worker inside `$SHELL -lic`*: the worker's `stdin` is the RPC pipe, so an rc file that reads input would swallow requests, and the shell stays in the way of EOF handling. |
+| T2 | Session bookkeeping (R3) | **Keep each `Manager`'s own limit and eviction rules; mirror them in the router.** Every removal from `Manager.sessions` goes through one private function that emits an internal `SessionClosed { session }`; the router drops the mapping when it sees it. | *A router-owned global limit*: duplicates the linked-worktree-first and busy rules of `Manager::touch`, needs the router to track jobs, and two places would decide eviction. The cost of the chosen way is a limit per backend (6 local, 6 per distro), acceptable since each distro is its own process and VM. |
+| T3 | Absolute paths in inputs (R2) | **`AbsPath` on both sides, converted explicitly on the way in.** Serialization rewrites `/…` to `\\wsl.localhost\<distro>\…` automatically; deserialization only stores the string, and code gets a local path through `AbsPath::local() -> Api<PathBuf>`, which returns `wsl-path-mismatch` for a drive path or another distribution. | *Converting inside `Deserialize`*: a serde error can only surface as `bad-request`, losing the error code. The explicit call is enforced by the type: an `AbsPath` can't be used as a `String`. |
+| T4 | Worker binary (R4) | **`musl` + `mimalloc`**, kept only if `just bench` (open and graph of a large repository) is within 10% of a glibc build. Otherwise a glibc build against an old baseline (2.28, via `cargo-zigbuild`). | *Plain `musl`*: allocator contention under `gix`. *The `ubuntu-22.04` build*: glibc 2.35 doesn't run on Ubuntu 20.04 or Debian 11. |
+| T5 | `wslDistro` (R8) | **A DTO field set by the worker** (`Summary.wsl_distro`, `None` locally), from its canonical distribution name. | *Derived in the router or the UI from the path*: a second parser of the same spelling, and distro-name casing would come from whatever path was typed. |
+| T6 | Windows tests (R7) | **A Windows CI job from Phase 1, in two tiers**: the new code (`WslPath`, router, `AbsPath`) is required from the first run; the existing suite runs non-blocking until it passes on Windows, then becomes required. | *Requiring the full suite at once*: blocks Phase 1 on unrelated cleanup. *Deferring Windows CI*: the new code would ship untested where it runs. |
+
+Details:
+
+- **T1, bootstrap script.** Paths go in as positional arguments, never interpolated. Steps:
+  1. If `$BIN` is missing: copy the bundled binary through `wslpath -u` to a temporary file, `chmod 700`, `mv` into
+     place (falling back to streaming over `stdin` when `/mnt/c` isn't mounted). The architecture is the Windows
+     host's, so no `uname -m` run.
+  2. Capture the environment: `timeout 5 "$SHELL" -lic 'printf "\0CTXCAIRN-ENV\0"; env -0' </dev/null` (falling
+     back to `sh -lc`, then to the environment as it is) into a file created with `umask 077` under
+     `~/.cache/ctxcairn/run/`.
+  3. `exec "$BIN" --env-file "$file"`.
+
+  The worker reads the file after the askpass-helper check and before anything starts a thread (`warm_up()`
+  included), applies the variables after the marker, deletes the file, and reports in its handshake line whether the
+  login environment was used or the fallback, so the UI can warn that hooks may not find their tools. The capture
+  costs one login-shell start per worker start; idle shutdown (60 s in the proposal) is raised to 10 minutes so
+  switching between repositories doesn't pay it repeatedly.
+- **T2, removal points.** Today a session leaves the map in two places: `Manager::close` and eviction in
+  `Manager::touch`. Both call the one function. Closing on the UI's request still goes through `close_repo`; a
+  worker answering `busy` keeps the busy rule in `Manager`.
+- **T3, the inputs to convert.** `open_repo.path`, `repo_badges.paths`, `repo_scan.dir`, `repo_clone.dir`,
+  `worktree_suggest.base`, and `path` of `worktree_add`, `worktree_remove`, `worktree_remove_preview`,
+  `worktree_lock`, and `worktree_repair`. Other `path` arguments (edit, merge, diff) are relative to the working
+  folder and stay `String`. `git_locate` stays local only. A Linux path under `/mnt/<drive>` is rewritten like any
+  other (`\\wsl.localhost\<distro>\mnt\c\…`), never to `C:\…`, so a worktree WSL git made there stays with the
+  worker that can read it. A worker-mode test sends each command above a UNC path, and another walks serialized
+  DTOs for a leaked `/…` path. `AbsPath` is never written to disk.
+- **Phases.** Phase 1 gains `repo_badges` routing with the `wsl-stopped` check (R5, R6) and the T6 CI job; T4's
+  benchmark is due before Phase 3 packaging.
+
 ## Goal and scope
 
 In scope:
