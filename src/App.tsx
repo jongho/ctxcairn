@@ -25,6 +25,8 @@ import History, { opLabel } from "./ui/History";
 import BranchSwitch from "./ui/BranchSwitch";
 import Icon, { type IconName } from "./ui/Icon";
 import Repos, { registerRepo, touchRepo } from "./ui/Repos";
+import WorktreeCreate, { type WorktreeCreateRequest } from "./ui/WorktreeCreate";
+import WorktreeRemove from "./ui/WorktreeRemove";
 import Shortcuts from "./ui/Shortcuts";
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
@@ -101,6 +103,8 @@ export default function App() {
   const [confirming, setConfirming] = createSignal<ConfirmRequest>();
   const [branches, setBranches] = createSignal<BranchList>();
   const [worktrees, setWorktrees] = createSignal<WorktreeInfo[]>([]);
+  const [creatingWorktree, setCreatingWorktree] = createSignal<WorktreeCreateRequest>();
+  const [removingWorktree, setRemovingWorktree] = createSignal<string>();
   // Operation history and the next operations to undo/redo.
   const [ops, setOps] = createSignal<OpHistory>();
   const [showHistory, setShowHistory] = createSignal(false);
@@ -303,8 +307,9 @@ export default function App() {
     });
   }
 
-  async function open(target: string) {
-    if (!target.trim()) return;
+  /// Opens a repository or worktree. Returns whether it opened.
+  async function open(target: string): Promise<boolean> {
+    if (!target.trim()) return false;
     // Save the text being edited before leaving. Going to another repository closes edit-mode tabs.
     await edit?.flush().catch(fail);
     setBusy(true);
@@ -344,8 +349,12 @@ export default function App() {
       void refreshWork();
       void refreshWorktrees();
       setSettings("lastRepo", next.path);
-      registerRepo(next.path);
-      touchRepo(next.path);
+      // A repository and its worktrees are one entry in the list, kept under the main worktree. The entry remembers
+      // which worktree was open last, so opening it goes back there.
+      const home = next.linked && next.main ? next.main : next.path;
+      registerRepo(home);
+      setSettings("repos", (r) => r.path === home, { lastWorktree: home === next.path ? undefined : next.path });
+      touchRepo(home);
       if (view) {
         // Restore the position after handling the graph switching to the new repository.
         requestAnimationFrame(async () => {
@@ -360,12 +369,38 @@ export default function App() {
         });
       }
       setSwitchMs(performance.now() - started);
+      return true;
     } catch (e) {
       fail(e);
+      return false;
     } finally {
       setBusy(false);
     }
   }
+
+  /// Opens a repository-list entry, or a path remembered as last opened. A worktree that no longer opens (removed
+  /// outside the app) falls back to its repository's main worktree.
+  async function openEntry(target: string) {
+    if (await open(target)) return;
+    const owner = settings.repos.find((r) => r.lastWorktree === target);
+    if (!owner) return;
+    setSettings("repos", (r) => r.path === owner.path, { lastWorktree: undefined });
+    if (await open(owner.path)) setError("");
+  }
+
+  /// Forgets everything remembered about a removed worktree, so nothing points at the folder any more.
+  function forgetWorktree(path: string) {
+    views.delete(path);
+    setSettings("recentRepos", (list) => list.filter((p) => p !== path));
+    setSettings("editState", path, undefined!);
+    setSettings("repos", (r) => r.lastWorktree === path, { lastWorktree: undefined });
+  }
+
+  const worktreeActions = {
+    open: (path: string) => void open(path),
+    create: (request: WorktreeCreateRequest) => branches() && setCreatingWorktree(request),
+    remove: (path: string) => setRemovingWorktree(path),
+  };
 
   /// After the graph changes (filter, hide, external commit), restores the previous position and selection.
   async function adopt(next: Summary) {
@@ -945,7 +980,7 @@ export default function App() {
     // git must be chosen before anything runs it.
     await locateGit();
     const initial = (await api.initialRepo().catch(() => null)) ?? settings.lastRepo;
-    if (initial) await open(initial);
+    if (initial) await openEntry(initial);
   });
 
   /// Resizes a panel by dragging its border. `sign` relates the drag direction to the direction the size grows.
@@ -985,7 +1020,14 @@ export default function App() {
         </div>
         <button type="button" class="secondary repo-button" disabled={busy()} title={`${summary()?.path ?? ""}\n${t("repos.title")} (${modKey}O)`} onClick={() => setShowRepos(true)}>
           <Icon name="repo" />
-          <span class="repo-button-name">{summary()?.name ?? t("repos.title")}</span>
+          <span class="repo-button-name">
+            {/* A linked worktree shows which repository it belongs to, so editing the wrong copy is hard to miss. */}
+            <Show when={summary()?.linked} fallback={summary()?.name ?? t("repos.title")}>
+              {summary()!.repoName}
+              <span class="dim"> › </span>
+              <span class="repo-button-worktree">{summary()!.name}</span>
+            </Show>
+          </span>
           <span class="dim"> ▾</span>
         </button>
         {/* The current branch. Click to switch to another. Can't switch during a merge or rebase. */}
@@ -1207,6 +1249,7 @@ export default function App() {
                     summary={s()}
                     branches={branches()}
                     worktrees={worktrees()}
+                    worktreeActions={worktreeActions}
                     currentChanges={work() && (["staged", "unstaged", "untracked", "conflicted"] as const).reduce((n, k) => n + work()![k].length, 0)}
                     newAt={selected()?.id.slice(0, 8)}
                     busy={opBusy()}
@@ -1335,8 +1378,19 @@ export default function App() {
                           ...row.refs
                             // Switching to the current branch, or the remote branch it tracks, changes nothing.
                             .filter((r) => r.kind !== "tag" && !r.head && r.name !== work()?.upstream)
-                            .map((r) => ({ label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches(), run: () => branchActions.switchTo(r.name) })),
+                            .map((r) => {
+                              // Another worktree's HEAD, or a branch checked out there: go to that worktree instead.
+                              const elsewhere = s().refs.find((x) => x.kind === r.kind && x.name === r.name)?.worktree;
+                              return elsewhere && (r.kind === "worktree" || r.kind === "branch")
+                                ? { label: t("worktree.openNamed", { name: elsewhere.split(/[\\/]/).filter(Boolean).pop() ?? elsewhere }), run: (): void => void open(elsewhere) }
+                                : { label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches(), run: (): void => branchActions.switchTo(r.name) };
+                            }),
                           { label: t("menu.newBranchHere"), disabled: !branches() || !settings.showSidebar, run: () => sidebar?.beginCreate() },
+                          {
+                            label: t("worktree.newHere"),
+                            disabled: !branches(),
+                            run: () => worktreeActions.create({ mode: "new", start: row.id, startLabel: row.id.slice(0, 8) }),
+                          },
                           null,
                           { label: t("menu.copyId"), run: () => copyText(row.id) },
                           { label: t("menu.copySubject"), run: () => copyText(row.subject) },
@@ -1513,13 +1567,56 @@ export default function App() {
       </Show>
       <Show when={confirming()}>{(request) => <Confirm request={request()} onClose={() => setConfirming(undefined)} />}</Show>
       <Show when={showBranches() && branches() && summary()}>
-        <BranchSwitch branches={branches()!} refs={summary()!.refs} onPick={(name) => void switchBranch(name)} onClose={() => setShowBranches(false)} />
+        <BranchSwitch
+          branches={branches()!}
+          refs={summary()!.refs}
+          onPick={(name) => void switchBranch(name)}
+          onOpenWorktree={(path) => (setShowBranches(false), void open(path))}
+          onClose={() => setShowBranches(false)}
+        />
+      </Show>
+      <Show when={creatingWorktree() && summary() && branches()}>
+        <WorktreeCreate
+          session={summary()!.session}
+          branches={branches()!}
+          request={creatingWorktree()!}
+          onCreated={(path, openAfter) => {
+            setCreatingWorktree(undefined);
+            void refreshWorktrees();
+            if (openAfter) void open(path);
+          }}
+          onError={fail}
+          onClose={() => setCreatingWorktree(undefined)}
+        />
+      </Show>
+      <Show when={removingWorktree() && summary()}>
+        <WorktreeRemove
+          session={summary()!.session}
+          path={removingWorktree()!}
+          onRemoved={(list) => {
+            forgetWorktree(removingWorktree()!);
+            setRemovingWorktree(undefined);
+            setWorktrees(list);
+            void refreshWork();
+          }}
+          onError={fail}
+          onClose={() => setRemovingWorktree(undefined)}
+        />
       </Show>
       <Show when={showKeys()}>
         <Shortcuts onClose={() => setShowKeys(false)} />
       </Show>
       <Show when={showRepos()}>
-        <Repos current={summary()?.path} onOpen={(p) => void open(p)} onClose={() => setShowRepos(false)} onError={fail} />
+        <Repos
+          current={summary()?.path}
+          home={summary() && (summary()!.linked && summary()!.main ? summary()!.main! : summary()!.path)}
+          worktrees={worktrees()}
+          onOpen={(p) => void openEntry(p)}
+          onOpenWorktree={(p) => void open(p)}
+          onNewWorktree={branches() ? () => (setShowRepos(false), worktreeActions.create({ mode: "new" })) : undefined}
+          onClose={() => setShowRepos(false)}
+          onError={fail}
+        />
       </Show>
       <Show when={showHistory() && ops()}>
         {(history) => (

@@ -1,0 +1,159 @@
+// New worktree dialog. Checks out a new branch, an existing branch, or a commit without a branch, in a new folder.
+// The folder is suggested from the branch name and follows it until the user edits the folder themselves.
+
+import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { api, type BranchList } from "../api";
+import { t } from "../i18n";
+
+export type WorktreeMode = "new" | "existing" | "detached";
+
+export interface WorktreeCreateRequest {
+  mode: WorktreeMode;
+  /** The existing branch to check out, for `existing`. */
+  branch?: string;
+  /** Where a new branch or a detached worktree starts. HEAD when absent. */
+  start?: string;
+  /** How `start` is shown (a short commit id). */
+  startLabel?: string;
+}
+
+export default function WorktreeCreate(props: {
+  session: number;
+  branches: BranchList;
+  request: WorktreeCreateRequest;
+  onCreated: (path: string, open: boolean) => void;
+  onError: (e: unknown) => void;
+  onClose: () => void;
+}) {
+  // A branch already checked out somewhere can't be checked out again.
+  const free = () => props.branches.branches.filter((b) => !b.current && !b.worktree);
+  const [mode, setMode] = createSignal<WorktreeMode>(props.request.mode);
+  const [newName, setNewName] = createSignal("");
+  const [existing, setExisting] = createSignal(props.request.branch ?? free()[0]?.name ?? "");
+  const [path, setPath] = createSignal("");
+  const [edited, setEdited] = createSignal(false);
+  const [openAfter, setOpenAfter] = createSignal(true);
+  const [busy, setBusy] = createSignal(false);
+  let pathBox!: HTMLInputElement;
+
+  const branchName = () => (mode() === "new" ? newName().trim() : mode() === "existing" ? existing() : "");
+  const ready = () => !busy() && !!path().trim() && (mode() !== "new" || !!newName().trim()) && (mode() !== "existing" || !!existing());
+
+  // Suggest a folder for the branch name, unless the user has typed their own. A short pause keeps typing smooth.
+  let timer = 0;
+  createEffect(
+    on([branchName, mode], ([name]) => {
+      if (edited()) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(async () => {
+        try {
+          const suggested = await api.worktreeSuggest(props.session, name || (mode() === "detached" ? "detached" : ""));
+          if (edited()) return;
+          setPath(suggested);
+          // The end of a long path is what tells folders apart, so show that part.
+          queueMicrotask(() => (pathBox.scrollLeft = pathBox.scrollWidth));
+        } catch (e) {
+          props.onError(e);
+        }
+      }, 150);
+    }),
+  );
+
+  async function create() {
+    if (!ready()) return;
+    setBusy(true);
+    try {
+      const target = path().trim();
+      const start = props.request.start;
+      const created = await api.worktreeAdd(
+        props.session,
+        mode() === "new"
+          ? { path: target, newBranch: newName().trim(), start }
+          : mode() === "existing"
+            ? { path: target, branch: existing() }
+            : { path: target, detach: true, start },
+      );
+      props.onCreated(created, openAfter());
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div class="overlay" onClick={props.onClose}>
+      <form
+        class="dialog worktree-create"
+        role="dialog"
+        aria-label={t("worktree.createTitle")}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void create();
+        }}
+        onKeyDown={(e) => e.key === "Escape" && props.onClose()}
+      >
+        <h2>{t("worktree.createTitle")}</h2>
+        <div class="segmented" role="group">
+          <For each={["new", "existing", "detached"] as WorktreeMode[]}>
+            {(m) => (
+              <button type="button" classList={{ on: mode() === m }} onClick={() => setMode(m)}>
+                {t(m === "new" ? "worktree.modeNew" : m === "existing" ? "worktree.modeExisting" : "worktree.modeDetached")}
+              </button>
+            )}
+          </For>
+        </div>
+        <Show when={mode() === "new"}>
+          <label class="field">
+            <span>{t("worktree.branchName")}</span>
+            <input
+              type="text"
+              value={newName()}
+              onInput={(e) => setNewName(e.currentTarget.value)}
+              ref={(el) => queueMicrotask(() => el.focus())}
+              spellcheck={false}
+            />
+          </label>
+        </Show>
+        <Show when={mode() === "existing"}>
+          <label class="field">
+            <span>{t("worktree.pickBranch")}</span>
+            <select value={existing()} onChange={(e) => setExisting(e.currentTarget.value)}>
+              <For each={free()}>{(b) => <option value={b.name}>{b.name}</option>}</For>
+            </select>
+          </label>
+        </Show>
+        <Show when={mode() !== "existing"}>
+          <p class="dim worktree-start">{t("worktree.startAt", { at: props.request.startLabel ?? t("worktree.startHead") })}</p>
+        </Show>
+        <label class="field">
+          <span>{t("worktree.path")}</span>
+          <input
+            ref={pathBox}
+            type="text"
+            value={path()}
+            onInput={(e) => {
+              setEdited(true);
+              setPath(e.currentTarget.value);
+            }}
+            spellcheck={false}
+          />
+        </label>
+        <p class="dim worktree-hint">{t("worktree.pathHint")}</p>
+        <label class="check">
+          <input type="checkbox" checked={openAfter()} onChange={(e) => setOpenAfter(e.currentTarget.checked)} />
+          {t("worktree.openAfter")}
+        </label>
+        <div class="row end">
+          <button type="button" class="secondary" onClick={props.onClose}>
+            {t("confirm.cancel")}
+          </button>
+          <button type="submit" disabled={!ready()}>
+            {busy() ? t("worktree.creating") : t("worktree.create")}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

@@ -12,6 +12,22 @@ generation: number, path: string,
  */
 name: string, 
 /**
+ * The common git folder. Worktrees of one repository share it.
+ */
+common: string, 
+/**
+ * The main worktree's folder. Differs from `path` when a linked worktree is open. None for a bare repository.
+ */
+main: string | null, 
+/**
+ * A linked worktree is open, made by `git worktree add`.
+ */
+linked: boolean, 
+/**
+ * The repository's name: the main worktree's folder name, or the bare repository's.
+ */
+repoName: string, 
+/**
  * Commit count before filtering. While `loading`, the commits read so far.
  */
 commits: number, 

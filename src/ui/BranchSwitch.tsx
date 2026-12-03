@@ -1,6 +1,6 @@
 // Branch switch dialog. Opens from the branch button at the top — so in any mode you can see the current branch and move right away.
 // Type to narrow by name and press Enter to switch. Picking a remote-only branch goes to a local branch tracking it.
-// A branch checked out in another worktree is listed but can't be picked: git won't check it out twice.
+// A branch checked out in another worktree can't be checked out here too, so picking it opens that worktree.
 
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { BranchList, Summary } from "../api";
@@ -17,7 +17,13 @@ interface Item {
   elsewhere: string | null;
 }
 
-export default function BranchSwitch(props: { branches: BranchList; refs: Summary["refs"]; onPick: (name: string) => void; onClose: () => void }) {
+export default function BranchSwitch(props: {
+  branches: BranchList;
+  refs: Summary["refs"];
+  onPick: (name: string) => void;
+  onOpenWorktree: (path: string) => void;
+  onClose: () => void;
+}) {
   const [query, setQuery] = createSignal("");
   const [at, setAt] = createSignal(0);
 
@@ -49,7 +55,7 @@ export default function BranchSwitch(props: { branches: BranchList; refs: Summar
   function pick(item: Item | undefined) {
     if (!item) return;
     if (item.current) return props.onClose();
-    if (item.elsewhere) return;
+    if (item.elsewhere) return props.onOpenWorktree(item.elsewhere);
     props.onPick(item.name);
   }
 

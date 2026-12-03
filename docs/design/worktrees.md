@@ -112,15 +112,16 @@ again. (`busy` already means a remote operation is running.)
 linked worktree becomes a separate registered repository, and removing one leaves a broken entry; if `lastRepo` points
 at it, the next launch fails to open it.
 
-- `RepoBadge` and `Summary` gain `common` (the common git folder) and `main` (the main worktree's path), so the UI can
-  tell which entries belong together.
+- `Summary` gains `common` (the common git folder), `main` (the main worktree's path), `linked`, and `repoName`.
+  `RepoBadge` gains `main`, set only for a linked worktree, which is all the list needs to fold an entry.
 - A linked worktree is never registered on its own. Opening one registers the main worktree and remembers the linked
   worktree as that entry's last opened worktree.
 - Entries registered before this feature that are linked worktrees are folded into their main worktree's entry when
   their badges are read. Their group and favorite settings move to the main entry if it has none.
-- Removing a worktree drops its path from `recentRepos`, `editState`, and the in-memory `views`, and moves `lastRepo` to
-  the main worktree if needed.
-- At launch, if `lastRepo` no longer exists but its family's main worktree does, the main worktree opens.
+- Removing a worktree drops its path from `recentRepos`, `editState`, the in-memory `views`, and any entry's last
+  opened worktree. `lastRepo` never points at it: the worktree being viewed can't be removed.
+- Opening an entry, or `lastRepo` at launch, that names a worktree which no longer opens falls back to the entry's main
+  worktree and forgets the stale path.
 
 ### Cache file
 
@@ -220,6 +221,7 @@ pub struct WorktreeInfo {
 | Command | Behavior |
 |---|---|
 | `worktrees` | Reads the worktrees from files with `ctxcairn_graph::worktrees`, the same reader the graph uses, so paths and `worktree:<path>` names agree; then one `git status` per other worktree for its change count. |
+| `worktree_suggest { branch }` | The folder the create dialog suggests for a branch (see [Default location](#core-api)); numbered when it exists. |
 | `worktree_add { path, branch?, newBranch?, start?, detach }` | `git worktree add [-b <new>] [--detach] [--relative-paths] <path> [<commit-ish>]`. Adds the ignore rule when `path` is under `.worktrees/`. Returns the new path. |
 | `worktree_remove_preview { path }` | Changed files, and the commits on its branch found on no other branch or remote branch, for the confirmation. |
 | `worktree_remove { path, force, deleteBranch }` | Fails with `local-changes` when the worktree has changes and `force` is false. Refused for the session's own worktree and while that worktree's session runs a fetch, pull, or push. Closes that worktree's session first. `deleteBranch` is refused when the preview found commits. |
@@ -257,10 +259,10 @@ run with `Git::new(repo.path())` instead, so a bare repository can still add and
 
 The existing repository button is extended; no new control is added.
 
-- It shows `repository › worktree` when a linked worktree is open, using the family's repository name from `Summary`.
-  Today it shows the session's folder name, which for a linked worktree is the worktree folder.
+- It shows `repository › worktree` when a linked worktree is open, using `Summary.repoName` and `Summary.linked`.
 - Its window (`Repos.tsx`, also Ctrl/⌘ O) lists the current family's worktrees first, with branch and change count,
-  and "New worktree…". Typing matches worktree names and branches as well as repositories.
+  and "New worktree…". Typing matches worktree names and branches as well as repositories. The worktree rows are
+  opened with the mouse; arrow keys move through the entries below them.
 - The branch button's switch dialog marks branches checked out elsewhere (see below).
 
 ### Git mode
@@ -269,7 +271,8 @@ The existing repository button is extended; no new control is added.
   - Each row shows the folder name, the branch, and a change-count badge; the current worktree is highlighted.
   - A checkbox hides it from the graph, like the checkboxes on branches.
   - Clicking a row opens that worktree.
-  - Menu: open, open folder (`open_external`), copy path, lock or unlock, remove.
+  - Menu: open, go to its commit, show or hide in the graph, copy path, remove. Lock and unlock come in phase 3.
+    There is no "open folder": `open_external` only opens web addresses.
   - A row whose folder is gone is dimmed and offers "Prune".
 - **Branches checked out elsewhere,** in the sidebar and in the branch switch dialog (`BranchSwitch.tsx`):
   - An icon, with that worktree's path as a tooltip.
@@ -347,7 +350,7 @@ Each phase leaves the app working as before for repositories without linked work
    - Other worktrees' `HEAD`s in the graph, with badges and hiding.
    - Read-only sidebar group; markers in the sidebar and the branch switch dialog.
    - English "working tree" strings reworded to "working folder".
-2. **Create, open, remove:**
+2. **Create, open, remove (done):**
    - Create dialog, remove confirmation, branch and commit menu items.
    - Top bar name and worktree entries in the repository window.
    - `common` and `main` on `RepoBadge` and `Summary`; repository list, recent repositories, and `lastRepo` handling

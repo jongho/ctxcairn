@@ -37,9 +37,21 @@ fn badge(path: &str) -> RepoBadge {
             changes: (s.staged.len() + s.unstaged.len() + s.untracked.len() + s.conflicted.len()) as u32,
             ahead: s.ahead,
             behind: s.behind,
+            main: main_of_linked(dir),
         },
         Err(_) => missing,
     }
+}
+
+/// The main worktree's folder if `dir` is a linked worktree. Read from files; no git process.
+fn main_of_linked(dir: &Path) -> Option<String> {
+    let repo = gix::discover(dir).ok()?;
+    let list = ctxcairn_graph::worktrees::list(&repo);
+    let current = list.iter().find(|w| w.current)?;
+    if current.main {
+        return None;
+    }
+    list.iter().find(|w| w.main && !w.bare).map(|w| w.path.display().to_string())
 }
 
 fn badges(paths: Vec<String>) -> Vec<RepoBadge> {

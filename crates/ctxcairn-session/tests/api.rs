@@ -477,6 +477,85 @@ fn other_worktrees_head_changes_reach_the_main_session_but_their_index_does_not(
 }
 
 #[test]
+fn worktrees_are_suggested_added_and_removed() {
+    let o = open("worktree-add");
+    let parent = o.fixture.dir.parent().unwrap();
+    let name = o.fixture.dir.file_name().unwrap().to_string_lossy().into_owned();
+
+    // Suggested next to the repository, one folder deep, numbered when taken.
+    let suggested = o.call("worktree_suggest", json!({ "branch": "feature/x y" })).unwrap();
+    assert_eq!(suggested.as_str().map(std::path::Path::new), Some(parent.join(format!("{name}-feature-x-y")).as_path()));
+    let taken = parent.join(format!("{name}-taken"));
+    std::fs::create_dir_all(&taken).unwrap();
+    let numbered = o.call("worktree_suggest", json!({ "branch": "taken" })).unwrap();
+    assert_eq!(numbered.as_str().map(std::path::Path::new), Some(parent.join(format!("{name}-taken-2")).as_path()));
+    std::fs::remove_dir_all(&taken).unwrap();
+
+    // Added with a new branch inside the fixture, so it is cleaned up with it.
+    let wt = o.fixture.dir.join("added");
+    let wt_str = wt.to_str().unwrap();
+    let added = o.call("worktree_add", json!({ "path": wt_str, "newBranch": "wt/new", "start": "topic/a" })).unwrap();
+    assert_eq!(added.as_str(), Some(wt_str));
+    assert_eq!(o.fixture.git_text(&["-C", wt_str, "branch", "--show-current"]).trim(), "wt/new");
+    let summary = o.call("summary", json!({})).unwrap();
+    assert_eq!(summary["main"].as_str().map(std::path::Path::new), Some(o.fixture.dir.as_path()));
+    assert_eq!(summary["repoName"].as_str(), Some(name.as_str()));
+
+    // The linked worktree's own session knows its family.
+    let linked = dispatch(&o.manager, "open_repo", json!({ "path": wt_str })).unwrap();
+    assert_eq!(linked["main"], summary["main"]);
+    assert_eq!(linked["common"], summary["common"]);
+    assert_eq!(linked["name"].as_str(), Some("added"));
+
+    // A change and a commit only this worktree has show in the preview.
+    std::fs::write(wt.join("loose.txt"), "x\n").unwrap();
+    o.fixture.git(&["-C", wt_str, "commit", "-q", "--allow-empty", "-m", "Only on wt/new"]);
+    let preview = o.call("worktree_remove_preview", json!({ "path": wt_str })).unwrap();
+    assert_eq!((preview["branch"].as_str(), preview["unique"].as_u64()), (Some("wt/new"), Some(1)));
+    assert_eq!((preview["changes"][0].as_str(), preview["changesTotal"].as_u64()), (Some("loose.txt"), Some(1)));
+
+    // Changes stop a plain removal; the branch with its own commit is kept even when asked to delete it.
+    assert_eq!(o.call("worktree_remove", json!({ "path": wt_str })).unwrap_err().code, "local-changes");
+    assert_eq!(o.call("worktree_remove", json!({ "path": wt_str, "force": true, "deleteBranch": true })).unwrap_err().code, "bad-request");
+    let list = o.call("worktree_remove", json!({ "path": wt_str, "force": true })).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(!wt.exists());
+    // Its session was closed with it.
+    assert_eq!(dispatch(&o.manager, "summary", json!({ "session": linked["session"] })).unwrap_err().code, "not-found");
+    assert!(o.fixture.git_text(&["branch", "--list", "wt/new"]).contains("wt/new"));
+
+    // A worktree on a branch with nothing of its own can take the branch with it, and undo brings the branch back.
+    o.call("worktree_add", json!({ "path": wt_str, "branch": "topic/b" })).unwrap();
+    let list = o.call("worktree_remove", json!({ "path": wt_str, "deleteBranch": true })).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(o.fixture.git_text(&["branch", "--list", "topic/b"]).is_empty());
+    o.call("op_undo", json!({})).unwrap();
+    assert!(o.fixture.git_text(&["branch", "--list", "topic/b"]).contains("topic/b"));
+
+    // Neither the main worktree nor the one being viewed can be removed from here.
+    let main = o.fixture.dir.to_str().unwrap();
+    assert_eq!(o.call("worktree_remove", json!({ "path": main })).unwrap_err().code, "bad-request");
+}
+
+/// Switching between one repository's worktrees evicts those worktrees' sessions, not another repository's.
+#[test]
+fn worktree_sessions_are_evicted_before_other_repositories() {
+    let other = open("evict-other");
+    let family = support::Fixture::new("evict-family");
+    let main = dispatch(&other.manager, "open_repo", json!({ "path": family.dir })).unwrap();
+    let mut linked = Vec::new();
+    for i in 0..ctxcairn_session::MAX_SESSIONS {
+        let wt = family.dir.join(format!("wt{i}"));
+        family.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap()]);
+        linked.push(dispatch(&other.manager, "open_repo", json!({ "path": wt })).unwrap());
+    }
+    let alive = |s: &Value| dispatch(&other.manager, "summary", json!({ "session": s["session"] })).is_ok();
+    assert!(alive(&other.summary), "the other repository was evicted");
+    assert!(alive(&main) && alive(linked.last().unwrap()));
+    assert!(!alive(&linked[0]), "the oldest linked worktree should have gone first");
+}
+
+#[test]
 fn two_sessions_do_not_mix() {
     let a = open("mix-a");
     let other = support::Fixture::new("mix-b");

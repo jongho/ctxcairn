@@ -3126,11 +3126,7 @@ kbd {
   color: var(--dim);
 }
 
-/* Checked out in another worktree: listed so it isn't a mystery, but it can't be picked. */
-.branch-switch li.elsewhere {
-  cursor: default;
-}
-
+/* Checked out in another worktree. Picking it opens that worktree. */
 .branch-switch li.elsewhere .branch-name {
   color: var(--dim);
 }
@@ -3437,4 +3433,68 @@ kbd {
 
 .md-body mark.md-hit.current {
   background: var(--found);
+}
+
+/* ── Worktree dialogs ─────────────────────────────── */
+
+.worktree-create .segmented {
+  align-self: flex-start;
+}
+
+.worktree-create .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.worktree-create .field input,
+.worktree-create .field select {
+  width: 100%;
+  font-family: var(--mono);
+}
+
+.worktree-create .check,
+.worktree-remove .check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.worktree-start,
+.worktree-hint {
+  margin: 0;
+  font-size: 11px;
+}
+
+.worktree-hint {
+  margin-top: -8px;
+}
+
+.worktree-remove .confirm-body {
+  overflow-wrap: anywhere;
+}
+
+/* A sidebar group title with a button on its right, like the Worktrees group's "+". */
+.sidebar h3.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 8px;
+}
+
+.repos-list h3.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.repos-list h3.group-head button {
+  font: 11px var(--font);
+}
+
+.repo-button-worktree {
+  color: var(--ref-worktree);
 }

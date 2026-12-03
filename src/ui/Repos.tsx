@@ -1,9 +1,13 @@
 // Repository list and quick-switch window. With no query, shown by favorites and groups; once typing starts,
 // narrowed to name matches in most-recently-used order. Badges (branch, change count, ahead/behind) are read once
 // without sessions when the window opens.
+//
+// A repository and its worktrees are one entry, kept under the main worktree; the open repository's worktrees are
+// listed above the entries. Entries saved before that, for a linked worktree, are folded into their repository's
+// entry when the badges show where they belong.
 
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { api, isTauri, pickFolder, type RepoBadge } from "../api";
+import { api, isTauri, pickFolder, type RepoBadge, type WorktreeInfo } from "../api";
 import { t } from "../i18n";
 import { type RepoEntry, setSettings, settings } from "../settings";
 
@@ -45,7 +49,38 @@ export function touchRepo(path: string) {
   setSettings("recentRepos", (list) => [path, ...list.filter((p) => p !== path)].slice(0, 50));
 }
 
-export default function Repos(props: { current?: string; onOpen: (path: string) => void; onClose: () => void; onError: (e: unknown) => void }) {
+/// Moves entries saved for linked worktrees into their main worktree's entry. The main entry keeps its own group and
+/// favorite; if it didn't exist, it takes the linked entry's place, group, and favorite.
+function fold(linked: RepoBadge[]) {
+  setSettings("repos", (list) => {
+    let out = [...list];
+    for (const b of linked) {
+      const at = out.findIndex((r) => r.path === b.path);
+      if (at < 0 || !b.main) continue;
+      const entry = out[at];
+      const main = out.find((r) => r.path === b.main);
+      out.splice(at, 1);
+      if (!main) out.splice(at, 0, { path: b.main, name: nameOf(b.main), group: entry.group, favorite: entry.favorite });
+      else if (!main.group && !main.favorite) out = out.map((r) => (r === main ? { ...r, group: entry.group, favorite: entry.favorite } : r));
+    }
+    return out;
+  });
+}
+
+export default function Repos(props: {
+  /** The open worktree. */
+  current?: string;
+  /** The open repository's entry: its main worktree. */
+  home?: string;
+  /** The open repository's worktrees. */
+  worktrees: WorktreeInfo[];
+  /** Opens an entry. The caller goes to the worktree it remembers, if any. */
+  onOpen: (path: string) => void;
+  onOpenWorktree: (path: string) => void;
+  onNewWorktree?: () => void;
+  onClose: () => void;
+  onError: (e: unknown) => void;
+}) {
   const [query, setQuery] = createSignal("");
   const [badges, setBadges] = createSignal<Record<string, RepoBadge>>({});
   const [at, setAt] = createSignal(0);
@@ -63,6 +98,8 @@ export default function Repos(props: { current?: string; onOpen: (path: string) 
     try {
       const list = await api.repoBadges(paths);
       setBadges(Object.fromEntries(list.map((b) => [b.path, b])));
+      const linked = list.filter((b) => b.main);
+      if (linked.length) fold(linked);
     } catch (e) {
       console.error("repo_badges", e);
     }
@@ -106,6 +143,14 @@ export default function Repos(props: { current?: string; onOpen: (path: string) 
     return out;
   });
   const flat = createMemo(() => sections().flatMap((s) => s.items));
+  /// Where opening an entry goes: the worktree it was last left in.
+  const target = (repo: RepoEntry) => repo.lastWorktree ?? repo.path;
+  /// The open repository's worktrees, narrowed by the query like the entries.
+  const family = createMemo(() => {
+    if (props.worktrees.length < 2) return [];
+    const q = query().trim().toLowerCase();
+    return props.worktrees.filter((w) => !q || w.name.toLowerCase().includes(q) || (w.branch ?? "").toLowerCase().includes(q));
+  });
 
   const update = (path: string, patch: Partial<RepoEntry>) =>
     setSettings("repos", (r) => r.path === path, patch);
@@ -183,7 +228,7 @@ export default function Repos(props: { current?: string; onOpen: (path: string) 
     else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
     else if (e.key === "Enter" && !e.isComposing) {
       const pick = list[at()];
-      if (pick) props.onOpen(pick.path);
+      if (pick) props.onOpen(target(pick));
     } else if (e.key === "Escape") props.onClose();
     else return;
     e.preventDefault();
@@ -206,6 +251,40 @@ export default function Repos(props: { current?: string; onOpen: (path: string) 
           spellcheck={false}
         />
         <div class="repos-list">
+          <Show when={family().length > 0 || (props.onNewWorktree && !query().trim())}>
+            <h3 class="group-head">
+              <span>{t("worktree.listTitle")}</span>
+              <Show when={props.onNewWorktree}>
+                {(create) => (
+                  <button type="button" class="quiet" onClick={() => create()()}>
+                    {t("worktree.new")}
+                  </button>
+                )}
+              </Show>
+            </h3>
+            <For each={family()}>
+              {(wt) => (
+                <div
+                  class="repo-row"
+                  classList={{ current: wt.current, missing: wt.prunable }}
+                  title={wt.path}
+                  onClick={() => !wt.current && !wt.prunable && !wt.bare && props.onOpenWorktree(wt.path)}
+                >
+                  <span class="repo-star" />
+                  <span class="repo-name">{wt.name}</span>
+                  <span class="repo-path dim">{tail(wt.path)}</span>
+                  <span class="repo-badge">
+                    <span class="repo-branch">{wt.branch ?? wt.head?.slice(0, 8) ?? ""}</span>
+                    <Show when={(wt.changes ?? 0) > 0}>
+                      <span class="repo-changes" title={t("repos.changes", { count: wt.changes ?? 0 })}>
+                        ●{wt.changes}
+                      </span>
+                    </Show>
+                  </span>
+                </div>
+              )}
+            </For>
+          </Show>
           <Show when={flat().length > 0} fallback={<p class="dim repos-empty">{settings.repos.length ? t("repos.noMatch") : t("repos.empty")}</p>}>
             <For each={sections()}>
               {(section) => (
@@ -221,7 +300,7 @@ export default function Repos(props: { current?: string; onOpen: (path: string) 
                           class="repo-row"
                           classList={{
                             at: flat()[at()]?.path === repo.path,
-                            current: props.current === repo.path,
+                            current: (props.home ?? props.current) === repo.path,
                             missing: badge()?.ok === false,
                             over: dragging() !== "" && dragging() !== repo.path,
                           }}
@@ -237,7 +316,7 @@ export default function Repos(props: { current?: string; onOpen: (path: string) 
                             move(dragging(), repo.path);
                             setDragging("");
                           }}
-                          onClick={() => props.onOpen(repo.path)}
+                          onClick={() => props.onOpen(target(repo))}
                         >
                           <button
                             type="button"

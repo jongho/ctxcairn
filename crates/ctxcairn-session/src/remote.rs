@@ -25,6 +25,8 @@ pub(crate) fn classify(error: GitError) -> ApiError {
                 // What `reset --keep` says when it backs off (used by undo).
                 || has("not uptodate. Cannot merge")
                 || has("Could not reset index file")
+                // What `git worktree remove` says when the worktree has changes.
+                || has("contains modified or untracked files")
             {
                 // Working changes collide with the switch or pull. git backs off without changing anything.
                 "local-changes"
@@ -128,7 +130,7 @@ pub(crate) fn tip_of(git: &Git, name: &str) -> Option<String> {
 }
 
 /// Asks git whether this is a valid branch name. Names starting with `-` (read as options) are caught here too.
-fn valid_name(git: &Git, name: &str) -> Api<()> {
+pub(crate) fn valid_name(git: &Git, name: &str) -> Api<()> {
     match git.run_raw(&["check-ref-format", "--branch", name], None) {
         Ok((Some(0), _)) if !name.starts_with('-') => Ok(()),
         _ => Err(ApiError::new("bad-request", format!("not a valid branch name: {name}"))),

@@ -52,6 +52,14 @@ pub struct Summary {
     pub path: String,
     /// Repository folder name.
     pub name: String,
+    /// The common git folder. Worktrees of one repository share it.
+    pub common: String,
+    /// The main worktree's folder. Differs from `path` when a linked worktree is open. None for a bare repository.
+    pub main: Option<String>,
+    /// A linked worktree is open, made by `git worktree add`.
+    pub linked: bool,
+    /// The repository's name: the main worktree's folder name, or the bare repository's.
+    pub repo_name: String,
     /// Commit count before filtering. While `loading`, the commits read so far.
     pub commits: u32,
     /// Older history is still being read. More rows are added below, and `RepoChanged` reports each step.
@@ -630,6 +638,25 @@ pub struct WorktreeInfo {
     pub changes: Option<u32>,
 }
 
+/// What removing a worktree would lose. Shown in the remove confirmation.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorktreeRemovePreview {
+    pub path: String,
+    pub name: String,
+    pub main: bool,
+    pub current: bool,
+    pub locked: Option<String>,
+    /// Short branch name. None when detached.
+    pub branch: Option<String>,
+    /// Commits only this worktree reaches (on its branch alone, or on its detached `HEAD`).
+    pub unique: u32,
+    /// Changed files, the first ones only.
+    pub changes: Vec<String>,
+    pub changes_total: u32,
+}
+
 /// What to show in the repository list. Read without opening a session.
 #[derive(Debug, Clone, Default, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -646,6 +673,8 @@ pub struct RepoBadge {
     pub changes: u32,
     pub ahead: u32,
     pub behind: u32,
+    /// The main worktree's folder when `path` is a linked worktree, so the list can fold it into that entry.
+    pub main: Option<String>,
 }
 
 /// One line of the operation history.

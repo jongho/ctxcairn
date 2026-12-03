@@ -1,0 +1,79 @@
+// Remove worktree dialog. Says what would be lost before removing: changed files, and commits nothing else reaches.
+// With changes, the remove button discards them (`--force`). The branch is deleted only on request, and only when
+// it has no commits of its own.
+
+import { createResource, createSignal, For, Show } from "solid-js";
+import { api, type WorktreeInfo } from "../api";
+import { t } from "../i18n";
+
+export default function WorktreeRemove(props: {
+  session: number;
+  path: string;
+  onRemoved: (list: WorktreeInfo[]) => void;
+  onError: (e: unknown) => void;
+  onClose: () => void;
+}) {
+  const [preview] = createResource(
+    () => props.path,
+    (path) => api.worktreeRemovePreview(props.session, path).catch((e) => (props.onError(e), undefined)),
+  );
+  const [deleteBranch, setDeleteBranch] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const canDeleteBranch = () => !!preview()?.branch && preview()!.unique === 0;
+  const force = () => (preview()?.changesTotal ?? 0) > 0;
+
+  async function remove() {
+    setBusy(true);
+    try {
+      props.onRemoved(await api.worktreeRemove(props.session, props.path, force(), deleteBranch() && canDeleteBranch()));
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div class="overlay" onClick={props.onClose}>
+      <div class="dialog worktree-remove" role="alertdialog" aria-label={t("worktree.removeTitle")} onClick={(e) => e.stopPropagation()}>
+        <h2>{t("worktree.removeTitle")}</h2>
+        <p class="confirm-body">{t("worktree.removeBody", { path: props.path })}</p>
+        <Show when={preview()} fallback={<p class="dim">{t("worktree.loading")}</p>}>
+          {(p) => (
+            <>
+              <Show when={p().changesTotal > 0}>
+                <p class="notice warn">{t("worktree.removeChanges", { count: p().changesTotal })}</p>
+                <ul class="confirm-list">
+                  <For each={p().changes.slice(0, 12)}>{(path) => <li>{path}</li>}</For>
+                  <Show when={p().changesTotal > 12}>
+                    <li class="dim">… +{p().changesTotal - 12}</li>
+                  </Show>
+                </ul>
+              </Show>
+              <Show when={p().unique > 0}>
+                <p class="notice warn">{t("worktree.removeUnique", { count: p().unique })}</p>
+              </Show>
+              <Show when={p().locked != null}>
+                <p class="notice warn">{t("worktree.removeLocked")}</p>
+              </Show>
+              <Show when={canDeleteBranch()}>
+                <label class="check">
+                  <input type="checkbox" checked={deleteBranch()} onChange={(e) => setDeleteBranch(e.currentTarget.checked)} />
+                  {t("worktree.deleteBranch", { name: p().branch! })}
+                </label>
+              </Show>
+            </>
+          )}
+        </Show>
+        <div class="row end">
+          <button class="secondary" onClick={props.onClose}>
+            {t("confirm.cancel")}
+          </button>
+          <button class="danger" disabled={busy() || !preview() || preview()!.locked != null} onClick={() => void remove()}>
+            {force() ? t("worktree.removeForce") : t("worktree.removeOk")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

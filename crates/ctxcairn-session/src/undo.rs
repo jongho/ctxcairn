@@ -83,6 +83,8 @@ fn plan(op: &Operation) -> Result<Plan, &'static str> {
         // Deleted files are in the OS trash. The app doesn't restore them.
         "file-delete" => Err("trash"),
         "file-create" | "file-rename" | "file-replace" => Err("file"),
+        // Removing a worktree can lose files, so neither direction is undone.
+        "worktree-add" | "worktree-remove" => Err("worktree"),
         _ => Err("unsupported"),
     }
 }

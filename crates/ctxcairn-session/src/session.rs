@@ -74,6 +74,14 @@ pub struct Session {
     pub id: u32,
     pub path: PathBuf,
     pub name: String,
+    /// The common git folder. Sessions of one repository's worktrees share it.
+    pub common: PathBuf,
+    /// The main worktree's folder. None for a bare repository.
+    pub main: Option<PathBuf>,
+    /// A linked worktree, made by `git worktree add`.
+    pub linked: bool,
+    /// The main worktree's folder name (or the bare repository's), shown when a linked worktree is open.
+    pub repo_name: String,
     pub repo: gix::ThreadSafeRepository,
     snapshot: RwLock<Arc<Snapshot>>,
     /// Held while a snapshot is built and swapped in, so a filter change and the background load can't
@@ -136,6 +144,12 @@ impl Session {
         let git = repo.workdir().map(|dir| Git::new(dir).with_envs(envs));
         let oplog = OpLog::new(repo.path());
         let name = shown.file_name().map_or_else(|| shown.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let worktrees = ctxcairn_graph::worktrees::list(&repo);
+        let linked = worktrees.iter().any(|w| w.current && !w.main);
+        let main_wt = worktrees.into_iter().find(|w| w.main);
+        let common = main_wt.as_ref().map_or_else(|| repo.common_dir().to_owned(), |w| w.git_dir.clone());
+        let main = main_wt.as_ref().filter(|w| !w.bare).map(|w| w.path.clone());
+        let repo_name = main_wt.map_or_else(|| name.clone(), |w| w.name());
         let snapshot = Snapshot {
             generation: 1,
             pack: Arc::new(Pack::new(history, layout)),
@@ -152,6 +166,10 @@ impl Session {
             id,
             path: shown,
             name,
+            common,
+            main,
+            linked,
+            repo_name,
             repo: repo.into_sync(),
             snapshot: RwLock::new(Arc::new(snapshot)),
             installing: Mutex::new(()),
@@ -682,11 +700,21 @@ impl Manager {
         recent.retain(|x| *x != id);
         recent.push(id);
         while recent.len() > MAX_SESSIONS {
-            let old = recent.remove(0);
+            // Switching between one repository's worktrees mustn't push other repositories out, so a linked worktree's
+            // session whose repository has another session open goes first. Otherwise the least recently used one.
+            let at = {
+                let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+                let shared = |s: &Session| sessions.values().any(|o| o.id != s.id && o.common == s.common);
+                recent[..recent.len() - 1]
+                    .iter()
+                    .position(|id| sessions.get(id).is_some_and(|s| s.linked && shared(s)))
+                    .unwrap_or(0)
+            };
+            let old = recent.remove(at);
             // Sessions with a remote operation running are not evicted. Checked again on the next overflow.
             let busy = self.get(old).is_some_and(|s| s.job.lock().unwrap_or_else(|e| e.into_inner()).is_some());
             if busy {
-                recent.insert(0, old);
+                recent.insert(at, old);
                 break;
             }
             self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&old);
@@ -728,6 +756,11 @@ impl Manager {
         let session = self.get(id)?;
         session.set_work_watch(enabled, self.emit.clone());
         Some(session.work_watch_enabled())
+    }
+
+    /// The open session showing this working folder, if any.
+    pub(crate) fn find(&self, path: &std::path::Path) -> Option<Arc<Session>> {
+        self.sessions.read().unwrap_or_else(|e| e.into_inner()).values().find(|s| s.path == path).cloned()
     }
 
     pub fn close(&self, id: u32) {

@@ -71,6 +71,8 @@ export interface RepoEntry {
   /** Group name. Empty string if none. */
   group: string;
   favorite: boolean;
+  /** The worktree of this repository opened last. Opening the entry goes there. Absent for the main one. */
+  lastWorktree?: string;
 }
 
 export type Theme = "system" | "light" | "dark";

@@ -15,4 +15,8 @@ branch: string, head: string,
 /**
  * Number of changed files (staged, unstaged, untracked, conflicted).
  */
-changes: number, ahead: number, behind: number, };
+changes: number, ahead: number, behind: number, 
+/**
+ * The main worktree's folder when `path` is a linked worktree, so the list can fold it into that entry.
+ */
+main: string | null, };
