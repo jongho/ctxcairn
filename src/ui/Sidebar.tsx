@@ -19,8 +19,11 @@ export interface BranchActions {
 
 interface Props {
   summary: Summary;
+  /** Branches, also read for a bare repository so worktrees can be made from them. */
   branches: BranchList | undefined;
-  /** Worktrees of the repository. The group shows only when there is more than the main one. */
+  /** The open repository has a working folder. Switching, creating, renaming, deleting, and merging branches need one. */
+  working: boolean;
+  /** Worktrees of the repository. The group shows when there is more than the main one, or the main one is bare. */
   worktrees: WorktreeInfo[];
   worktreeActions: {
     open: (path: string) => void;
@@ -63,7 +66,11 @@ export default function Sidebar(props: Props) {
   // The branch being dragged. Dropping it on the current branch merges.
   const [dragging, setDragging] = createSignal("");
   const [dropOver, setDropOver] = createSignal(false);
-  const matches = (r: RefDto) => r.name.toLowerCase().includes(pattern().trim().toLowerCase());
+  const hit = (text: string | null | undefined) => (text ?? "").toLowerCase().includes(pattern().trim().toLowerCase());
+  /// A worktree's ref is named after its folder, but its row in the list matches its branch too. "Show only" keeps the
+  /// same worktrees the list shows.
+  const matches = (r: RefDto) =>
+    hit(r.name) || (r.kind === "worktree" && hit(props.worktrees.find((wt) => wt.path === r.worktree)?.branch));
   const shown = createMemo(() => props.summary.refs.filter(matches));
   const hidden = () => props.summary.refs.filter((r) => r.hidden).map((r) => r.fullName);
   const info = (ref: RefDto): BranchInfo | undefined => props.branches?.branches.find((b) => b.fullName === ref.fullName);
@@ -72,7 +79,7 @@ export default function Sidebar(props: Props) {
   /// The graph's ref for another worktree's `HEAD`. Absent for the one being viewed, or one with no commit.
   const worktreeRef = (wt: WorktreeInfo) => props.summary.refs.find((r) => r.kind === "worktree" && r.worktree === wt.path);
   const worktreesShown = createMemo(() =>
-    props.worktrees.filter((wt) => wt.name.toLowerCase().includes(pattern().trim().toLowerCase()) || (wt.branch ?? "").toLowerCase().includes(pattern().trim().toLowerCase())),
+    props.worktrees.filter((wt) => hit(wt.name) || hit(wt.branch)),
   );
 
   function toggle(ref: RefDto) {
@@ -91,7 +98,7 @@ export default function Sidebar(props: Props) {
 
   /// Context menu for one ref row. Same actions as the buttons shown on hover, plus copy and hide.
   function refMenu(event: MouseEvent, ref: RefDto) {
-    const can = !!props.branches && !props.busy;
+    const can = !!props.branches && props.working && !props.busy;
     const items: (MenuItem | null)[] = [];
     const other = elsewhere(ref);
     if (other) {
@@ -100,7 +107,8 @@ export default function Sidebar(props: Props) {
       items.push({ label: t("branch.switch"), disabled: !can || ref.head, run: () => props.actions.switchTo(ref.name) });
       items.push({
         label: t("worktree.newFromBranch"),
-        disabled: !can || ref.head,
+        // A bare repository's HEAD branch isn't checked out anywhere, so a worktree can take it.
+        disabled: !props.branches || props.busy || (ref.head && props.working),
         run: () => props.worktreeActions.create({ mode: "existing", branch: ref.name }),
       });
     } else if (ref.kind === "remote") {
@@ -157,7 +165,7 @@ export default function Sidebar(props: Props) {
             {t("refs.showAll")}
           </button>
         </div>
-        <Show when={props.branches}>
+        <Show when={props.branches && props.working}>
           <Show
             when={editing()}
             fallback={
@@ -237,7 +245,7 @@ export default function Sidebar(props: Props) {
                           }}
                           aria-current={ref.head ? "true" : undefined}
                           // Dragging a branch onto the current branch merges it.
-                          draggable={group.kind !== "tag" && !ref.head && !ref.hidden && !!props.branches}
+                          draggable={group.kind !== "tag" && !ref.head && !ref.hidden && !!props.branches && props.working}
                           onDragStart={(e) => {
                             setDragging(ref.name);
                             e.dataTransfer?.setData("text/plain", ref.name);
@@ -310,7 +318,7 @@ export default function Sidebar(props: Props) {
                               </span>
                             )}
                           </Show>
-                          <Show when={props.branches && group.kind !== "tag"}>
+                          <Show when={props.branches && props.working && group.kind !== "tag"}>
                             <span class="ref-actions">
                               <Show
                                 when={elsewhere(ref)}
@@ -349,7 +357,7 @@ export default function Sidebar(props: Props) {
             );
           }}
         </For>
-        <Show when={props.worktrees.length > 1 && worktreesShown().length > 0}>
+        <Show when={(props.worktrees.length > 1 || props.worktrees.some((wt) => wt.bare)) && worktreesShown().length > 0}>
           <section class="worktrees">
             <h3 class="group-head">
               <span>
@@ -365,12 +373,16 @@ export default function Sidebar(props: Props) {
               <For each={worktreesShown()}>
                 {(wt) => {
                   const ref = () => worktreeRef(wt);
+                  // The list is reread only when worktrees change, but a commit in another worktree moves its HEAD
+                  // through a shared branch. The graph's ref for that HEAD follows every repository change, so it wins.
+                  const head = () => ref()?.target ?? wt.head;
                   const changes = () => (wt.current ? props.currentChanges : wt.changes) ?? 0;
                   const title = () =>
                     [
                       wt.path,
                       wt.current ? t("worktree.current") : "",
                       wt.nested ? t("worktree.nested") : "",
+                      wt.bare ? t("worktree.bareWhy") : "",
                       wt.locked != null ? (wt.locked ? t("worktree.lockedWhy", { reason: wt.locked }) : t("worktree.locked")) : "",
                       wt.movedTo ? t("worktree.moved", { path: wt.movedTo }) : wt.prunable ? t("worktree.prunable") : "",
                     ]
@@ -381,13 +393,13 @@ export default function Sidebar(props: Props) {
                       classList={{
                         head: wt.current,
                         off: !!ref()?.hidden || wt.prunable,
-                        same: !wt.current && !ref()?.hidden && !!wt.head && wt.head === props.selectedCommit,
+                        same: !wt.current && !ref()?.hidden && !!head() && head() === props.selectedCommit,
                       }}
                       aria-current={wt.current ? "true" : undefined}
                       onContextMenu={(e) =>
                         props.menu(e, [
                           { label: t("worktree.open"), disabled: wt.current || wt.bare || wt.prunable, run: () => props.worktreeActions.open(wt.path) },
-                          { label: t("worktree.jump"), disabled: !wt.head || !!ref()?.hidden, run: () => wt.head && props.onJump(wt.head) },
+                          { label: t("worktree.jump"), disabled: !head() || !!ref()?.hidden, run: () => void (head() && props.onJump(head()!)) },
                           ...(ref() ? [null, { label: ref()!.hidden ? t("menu.show") : t("menu.hide"), run: () => toggle(ref()!) }] : []),
                           null,
                           { label: t("menu.copyPath"), run: () => copyText(wt.path) },
@@ -425,7 +437,7 @@ export default function Sidebar(props: Props) {
                           </span>
                         </Show>
                         {wt.name}
-                        <span class="dim worktree-branch"> {wt.main ? `${wt.branch ?? t("worktree.detached")} · ${t("worktree.main")}` : (wt.branch ?? t("worktree.detached"))}</span>
+                        <span class="dim worktree-branch"> {wt.main ? `${wt.branch ?? t("worktree.detached")} · ${t(wt.bare ? "worktree.bare" : "worktree.main")}` : (wt.branch ?? t("worktree.detached"))}</span>
                       </button>
                       <span class="track">
                         <Show when={wt.locked != null}>

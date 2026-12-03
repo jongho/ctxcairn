@@ -31,6 +31,8 @@ pub fn list(session: &Session) -> Vec<WorktreeInfo> {
         snapshot.pack.history.refs.iter().any(|r| r.full_name == name && r.hidden)
     };
     let main_dir = all.iter().find(|w| w.main && !w.bare).map(|w| w.path.clone());
+    // Compared in one spelling: the main folder may be spelled through a link, the others as git wrote them.
+    let main_real = main_dir.as_deref().map(crate::edit::real);
     let moved = main_dir.as_deref().map(moved_folders).unwrap_or_default();
     let changes = counts(&all);
     all.iter()
@@ -51,7 +53,7 @@ pub fn list(session: &Session) -> Vec<WorktreeInfo> {
                 .flatten()
                 .and_then(|id| moved.iter().find(|(of, _)| of == id))
                 .map(|(_, folder)| folder.display().to_string()),
-            nested: !wt.main && main_dir.as_deref().is_some_and(|m| wt.path.starts_with(m)),
+            nested: !wt.main && main_real.as_deref().is_some_and(|m| crate::edit::real(&wt.path).starts_with(m)),
             hidden: hidden(wt),
             changes,
         })
@@ -68,8 +70,9 @@ fn moved_folders(main: &Path) -> Vec<(std::ffi::OsString, std::path::PathBuf)> {
         .filter_map(|e| {
             let text = std::fs::read_to_string(e.path().join(".git")).ok()?;
             let target = Path::new(text.strip_prefix("gitdir:")?.trim());
-            // Still linked correctly: not moved.
-            if target.exists() {
+            // Still linked correctly: not moved. A relative link (`worktree.useRelativePaths`) is relative to the
+            // worktree folder; joining leaves an absolute one as it is.
+            if e.path().join(target).exists() {
                 return None;
             }
             Some((target.file_name()?.to_owned(), e.path()))
@@ -78,9 +81,11 @@ fn moved_folders(main: &Path) -> Vec<(std::ffi::OsString, std::path::PathBuf)> {
 }
 
 /// Changed-file counts of the other worktrees, in order. The current one is left out: the UI has its status already.
+/// So is a prunable one: a folder still there without its link (`.git` file deleted) isn't a worktree any more, and
+/// `git status` in it would walk up and count the repository around it.
 fn counts(all: &[Worktree]) -> Vec<Option<u32>> {
     let wanted: Vec<Option<&Path>> =
-        all.iter().map(|w| (!w.current && !w.bare && w.path.is_dir()).then_some(w.path.as_path())).collect();
+        all.iter().map(|w| (!w.current && !w.bare && !w.prunable && w.path.is_dir()).then_some(w.path.as_path())).collect();
     let mut out = Vec::with_capacity(all.len());
     for chunk in wanted.chunks(PARALLEL) {
         let done: Vec<Option<u32>> = std::thread::scope(|scope| {
@@ -98,7 +103,7 @@ fn count(dir: &Path) -> Option<u32> {
 }
 
 /// Runs worktree commands. A bare repository has no working folder, so git runs in its git folder.
-fn runner(session: &Session) -> Git {
+pub(crate) fn runner(session: &Session) -> Git {
     session.git.clone().unwrap_or_else(|| Git::new(&session.common))
 }
 
@@ -280,8 +285,9 @@ pub struct RemoveIn {
     delete_branch: bool,
 }
 
-/// `git worktree remove`. Not for the main worktree or the one this session shows, and not while that worktree's
-/// own session runs a fetch, pull, or push. Its session is closed first. Returns the worktree list.
+/// `git worktree remove`. Not for the main worktree or the one this session shows, not for a locked one, and not
+/// while that worktree's own session runs a fetch, pull, push, or a change such as a commit. Its session is closed
+/// just before removing, once nothing else can refuse, so a refused removal leaves it open. Returns the worktree list.
 pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Value> {
     let wt = find(session, &input.path)?;
     if wt.main {
@@ -290,11 +296,8 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
     if wt.current {
         return Err(ApiError::new("bad-request", "the worktree being viewed can't be removed from inside itself"));
     }
-    if let Some(open) = manager.find(&wt.path) {
-        if open.job.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-            return Err(ApiError::new("busy", "a remote operation is running in that worktree"));
-        }
-        manager.close(open.id);
+    if wt.locked.is_some() {
+        return Err(ApiError::new("bad-request", "the worktree is locked; unlock it first"));
     }
     let git = runner(session);
     let branch = wt.head_ref.as_deref().and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned);
@@ -304,6 +307,18 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
     }
     let path = wt.path.display().to_string();
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(open) = manager.find(&wt.path) {
+        if open.job.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return Err(ApiError::new("busy", "a remote operation is running in that worktree"));
+        }
+        // Only tried, never waited for: two sessions removing each other's worktrees would otherwise each hold their
+        // own lock and wait for the other's.
+        if matches!(open.writing.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+            return Err(ApiError::new("busy", "that worktree is being changed right now"));
+        }
+        // Closed, and its watchers dropped with it, before git deletes the folder they watch.
+        manager.close(open.id);
+    }
     let before = Before::take(&git);
     let mut args = vec!["worktree", "remove"];
     if input.force {

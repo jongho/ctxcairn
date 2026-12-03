@@ -84,6 +84,9 @@ pub struct RowRef {
     pub name: String,
     pub kind: String,
     pub head: bool,
+    /// For a branch, the path of another worktree that has it checked out. For a worktree, its own path. Two worktrees
+    /// can share a folder name, so the path, not the name, says which one.
+    pub worktree: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -671,6 +674,8 @@ pub struct RepoBadge {
     pub name: String,
     /// False if the folder is missing or is not a git repository.
     pub ok: bool,
+    /// A bare repository: no working folder, so no changes or ahead/behind, only the branch `HEAD` names.
+    pub bare: bool,
     /// Empty for a detached HEAD; `head` then holds the first 8 characters of the commit.
     pub branch: String,
     pub head: String,

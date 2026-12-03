@@ -142,6 +142,7 @@ export default function App() {
     "local-changes": "error.localChanges",
     "branch-in-worktree": "error.branchInWorktree",
     "lock-held": "error.lockHeld",
+    "holds-worktree": "error.holdsWorktree",
     busy: "error.busy",
     changed: "error.changed",
     "no-worktree": "error.noWorktree",
@@ -245,6 +246,12 @@ export default function App() {
     batch(() => {
       setWork(next);
       setWorkRev((r) => r + 1);
+      // The worktree list is reread only when worktrees change, but a branch switch or commit here moves this
+      // worktree's branch and HEAD. The status has both, so the current row follows without asking git again.
+      const here = worktrees().find((w) => w.current);
+      if (here && (here.branch !== next.branch || here.head !== next.head)) {
+        setWorktrees((list) => list.map((w) => (w.current ? { ...w, branch: next.branch, head: next.head } : w)));
+      }
       const picked = workFile();
       if (picked) {
         const list = picked.staged ? next.staged : [...next.conflicted, ...next.unstaged, ...next.untracked];
@@ -261,7 +268,8 @@ export default function App() {
       const list = await api.worktrees(s.session);
       if (summary()?.session === s.session) setWorktrees(list);
     } catch (e) {
-      setWorktrees([]);
+      // A late failure from a repository already left must not empty the one now open.
+      if (summary()?.session === s.session) setWorktrees([]);
       console.error("worktrees", e);
     }
   }
@@ -273,10 +281,12 @@ export default function App() {
       adoptWork(await api.status(s.session));
       setBranches(await api.branches(s.session));
     } catch (e) {
-      // A repository without a working folder (bare) has no staging screen at all.
+      // A repository without a working folder (bare) has no staging screen at all. Its branches are still read:
+      // creating and removing worktrees needs them, and a bare repository is the usual base of worktrees.
       setWork(undefined);
-      setBranches(undefined);
-      if (!(e instanceof Error && "code" in e && e.code === "no-worktree")) console.error("status", e);
+      const bare = e instanceof Error && "code" in e && e.code === "no-worktree";
+      setBranches(bare ? await api.branches(s.session).catch(() => undefined) : undefined);
+      if (!bare) console.error("status", e);
     }
   }
 
@@ -892,7 +902,10 @@ export default function App() {
       if (event.type === "worktreesChanged") {
         // Branch markers come with the branch list.
         void refreshWorktrees();
-        return void api.branches(s.session).then(setBranches, () => undefined);
+        return void api.branches(s.session).then(
+          (list) => summary()?.session === s.session && setBranches(list),
+          () => undefined,
+        );
       }
       if (event.type === "jobProgress") return void setJob((j) => j && { ...j, phase: event.phase, percent: event.percent });
       if (event.type !== "repoChanged" || event.generation <= s.generation) return;
@@ -1300,9 +1313,11 @@ export default function App() {
                   <Sidebar
                     summary={s()}
                     branches={branches()}
+                    working={!!work()}
                     worktrees={worktrees()}
                     worktreeActions={worktreeActions}
-                    currentChanges={work() && (["staged", "unstaged", "untracked", "conflicted"] as const).reduce((n, k) => n + work()![k].length, 0)}
+                    // The lists stop at a limit; the totals don't, and the work strip counts with them too.
+                    currentChanges={work() && work()!.stagedTotal + work()!.unstagedTotal + work()!.untrackedTotal + work()!.conflicted.length}
                     newAt={selected()?.id.slice(0, 8)}
                     busy={opBusy()}
                     selectedCommit={workMode() ? undefined : selected()?.id}
@@ -1432,12 +1447,12 @@ export default function App() {
                             .filter((r) => r.kind !== "tag" && !r.head && r.name !== work()?.upstream)
                             .map((r) => {
                               // Another worktree's HEAD, or a branch checked out there: go to that worktree instead.
-                              const elsewhere = s().refs.find((x) => x.kind === r.kind && x.name === r.name)?.worktree;
+                              const elsewhere = r.worktree;
                               return elsewhere && (r.kind === "worktree" || r.kind === "branch")
                                 ? { label: t("worktree.openNamed", { name: elsewhere.split(/[\\/]/).filter(Boolean).pop() ?? elsewhere }), run: (): void => void open(elsewhere) }
-                                : { label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches(), run: (): void => branchActions.switchTo(r.name) };
+                                : { label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches() || !work(), run: (): void => branchActions.switchTo(r.name) };
                             }),
-                          { label: t("menu.newBranchHere"), disabled: !branches() || !settings.showSidebar, run: () => sidebar?.beginCreate() },
+                          { label: t("menu.newBranchHere"), disabled: !branches() || !work() || !settings.showSidebar, run: () => sidebar?.beginCreate() },
                           {
                             label: t("worktree.newHere"),
                             disabled: !branches(),
@@ -1631,7 +1646,7 @@ export default function App() {
         <WorktreeCreate
           session={summary()!.session}
           location={settings.worktreeLocation === "sibling" ? "sibling" : "inside"}
-          base={settings.worktreeLocation === "custom" && settings.worktreeBase ? settings.worktreeBase : undefined}
+          base={settings.worktreeLocation === "custom" && settings.worktreeBase.trim() ? settings.worktreeBase.trim() : undefined}
           onSettings={() => (setCreatingWorktree(undefined), setShowSettings(true))}
           branches={branches()!}
           request={creatingWorktree()!}
@@ -1863,6 +1878,9 @@ export default function App() {
                   value={settings.worktreeBase}
                   placeholder={t("settings.worktreeBaseHint")}
                   spellcheck={false}
+                  // Kept on every keystroke: closing Settings with Escape removes the input without a `change` event.
+                  // Trimmed only when done, so a space can still be typed inside a folder name.
+                  onInput={(e) => setSettings("worktreeBase", e.currentTarget.value)}
                   onChange={(e) => setSettings("worktreeBase", e.currentTarget.value.trim())}
                 />
               </label>
