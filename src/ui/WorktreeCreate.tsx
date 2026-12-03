@@ -19,8 +19,12 @@ export interface WorktreeCreateRequest {
 
 export default function WorktreeCreate(props: {
   session: number;
-  /** The folder chosen in settings for new worktrees. Next to the repository when absent. */
+  /** Where new worktrees go, from settings. */
+  location: "inside" | "sibling";
+  /** The folder chosen in settings for new worktrees. Overrides `location`. */
   base?: string;
+  /** Opens settings, where the location is chosen. */
+  onSettings: () => void;
   branches: BranchList;
   request: WorktreeCreateRequest;
   onCreated: (path: string, open: boolean) => void;
@@ -49,7 +53,7 @@ export default function WorktreeCreate(props: {
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
         try {
-          const suggested = await api.worktreeSuggest(props.session, name || (mode() === "detached" ? "detached" : ""), props.base);
+          const suggested = await api.worktreeSuggest(props.session, name || (mode() === "detached" ? "detached" : ""), props.location, props.base);
           if (edited()) return;
           setPath(suggested);
           // The end of a long path is what tells folders apart, so show that part.
@@ -142,7 +146,17 @@ export default function WorktreeCreate(props: {
             spellcheck={false}
           />
         </label>
-        <p class="dim worktree-hint">{t("worktree.pathHint")}</p>
+        <p class="dim worktree-hint">
+          {t("worktree.pathHint")}
+          {/* Inside the repository is the default; say what that means for other tools, and where to change it. */}
+          <Show when={props.location === "inside" && !props.base}>
+            {" "}
+            {t("worktree.insideHint")}{" "}
+            <button type="button" class="link" onClick={props.onSettings}>
+              {t("worktree.changeLocation")}
+            </button>
+          </Show>
+        </p>
         <label class="check">
           <input type="checkbox" checked={openAfter()} onChange={(e) => setOpenAfter(e.currentTarget.checked)} />
           {t("worktree.openAfter")}

@@ -28,6 +28,7 @@ interface Props {
     remove: (path: string) => void;
     lock: (path: string, lock: boolean) => void;
     prune: () => void;
+    repair: (path: string) => void;
   };
   /** Changed files in the worktree being viewed, from its live status. */
   currentChanges: number | undefined;
@@ -371,7 +372,7 @@ export default function Sidebar(props: Props) {
                       wt.current ? t("worktree.current") : "",
                       wt.nested ? t("worktree.nested") : "",
                       wt.locked != null ? (wt.locked ? t("worktree.lockedWhy", { reason: wt.locked }) : t("worktree.locked")) : "",
-                      wt.prunable ? t("worktree.prunable") : "",
+                      wt.movedTo ? t("worktree.moved", { path: wt.movedTo }) : wt.prunable ? t("worktree.prunable") : "",
                     ]
                       .filter(Boolean)
                       .join("\n");
@@ -400,8 +401,10 @@ export default function Sidebar(props: Props) {
                               ]),
                           ...(wt.main || wt.current
                             ? []
-                            : wt.prunable
-                              ? [{ label: t("worktree.prune"), run: () => props.worktreeActions.prune() }]
+                            : wt.movedTo
+                              ? [{ label: t("worktree.repair"), run: () => props.worktreeActions.repair(wt.path) }]
+                              : wt.prunable
+                                ? [{ label: t("worktree.prune"), run: () => props.worktreeActions.prune() }]
                               : [{ label: t("worktree.remove"), disabled: !props.branches, danger: true, run: () => props.worktreeActions.remove(wt.path) }]),
                         ])
                       }

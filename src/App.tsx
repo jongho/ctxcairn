@@ -409,6 +409,15 @@ export default function App() {
         fail(e);
       }
     },
+    repair: async (path: string) => {
+      const s = summary();
+      if (!s) return;
+      try {
+        setWorktrees(await api.worktreeRepair(s.session, path));
+      } catch (e) {
+        fail(e);
+      }
+    },
     /// Shows what `git worktree prune` would forget, then does it on confirmation.
     prune: async () => {
       const s = summary();
@@ -420,6 +429,10 @@ export default function App() {
           title: t("worktree.pruneTitle"),
           body: t("worktree.pruneBody"),
           items: lines,
+          // Pruning a worktree that only moved with the repository loses what "Repair" could have kept.
+          note: worktrees().some((w) => w.movedTo)
+            ? t("worktree.pruneMoved", { names: worktrees().filter((w) => w.movedTo).map((w) => w.name).join(", ") })
+            : undefined,
           ok: t("worktree.pruneOk"),
           safe: true,
           run: async () => {
@@ -1617,7 +1630,9 @@ export default function App() {
       <Show when={creatingWorktree() && summary() && branches()}>
         <WorktreeCreate
           session={summary()!.session}
+          location={settings.worktreeLocation === "sibling" ? "sibling" : "inside"}
           base={settings.worktreeLocation === "custom" && settings.worktreeBase ? settings.worktreeBase : undefined}
+          onSettings={() => (setCreatingWorktree(undefined), setShowSettings(true))}
           branches={branches()!}
           request={creatingWorktree()!}
           onCreated={(path, openAfter) => {
@@ -1832,9 +1847,10 @@ export default function App() {
                 <small class="dim">{t("settings.worktreeLocationHint")}</small>
               </span>
               <select
-                value={settings.worktreeLocation || "sibling"}
-                onChange={(e) => setSettings("worktreeLocation", e.currentTarget.value as "sibling" | "custom")}
+                value={settings.worktreeLocation || "inside"}
+                onChange={(e) => setSettings("worktreeLocation", e.currentTarget.value as "inside" | "sibling" | "custom")}
               >
+                <option value="inside">{t("settings.worktreeInside")}</option>
                 <option value="sibling">{t("settings.worktreeSibling")}</option>
                 <option value="custom">{t("settings.worktreeCustom")}</option>
               </select>

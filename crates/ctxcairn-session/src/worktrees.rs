@@ -31,6 +31,7 @@ pub fn list(session: &Session) -> Vec<WorktreeInfo> {
         snapshot.pack.history.refs.iter().any(|r| r.full_name == name && r.hidden)
     };
     let main_dir = all.iter().find(|w| w.main && !w.bare).map(|w| w.path.clone());
+    let moved = main_dir.as_deref().map(moved_folders).unwrap_or_default();
     let changes = counts(&all);
     all.iter()
         .zip(changes)
@@ -44,9 +45,34 @@ pub fn list(session: &Session) -> Vec<WorktreeInfo> {
             bare: wt.bare,
             locked: wt.locked.clone(),
             prunable: wt.prunable,
+            moved_to: wt
+                .prunable
+                .then(|| wt.git_dir.file_name())
+                .flatten()
+                .and_then(|id| moved.iter().find(|(of, _)| of == id))
+                .map(|(_, folder)| folder.display().to_string()),
             nested: !wt.main && main_dir.as_deref().is_some_and(|m| wt.path.starts_with(m)),
             hidden: hidden(wt),
             changes,
+        })
+        .collect()
+}
+
+/// Folders in `.worktrees/` whose `.git` file names a worktree id that doesn't point back at them: what's left when the
+/// repository was moved with its worktrees inside. Each comes with the id from its `.git` file
+/// (`gitdir: <old common>/worktrees/<id>`).
+fn moved_folders(main: &Path) -> Vec<(std::ffi::OsString, std::path::PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(main.join(INSIDE)) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let text = std::fs::read_to_string(e.path().join(".git")).ok()?;
+            let target = Path::new(text.strip_prefix("gitdir:")?.trim());
+            // Still linked correctly: not moved.
+            if target.exists() {
+                return None;
+            }
+            Some((target.file_name()?.to_owned(), e.path()))
         })
         .collect()
 }
@@ -89,22 +115,37 @@ fn find(session: &Session, path: &str) -> Api<Worktree> {
 pub struct SuggestIn {
     #[serde(default)]
     branch: String,
-    /// The folder to put worktrees in, chosen in settings. Next to the repository when absent.
+    /// `inside` (the default): `.worktrees/<branch>` in the repository. `sibling`: next to the repository.
+    #[serde(default)]
+    location: String,
+    /// The folder to put worktrees in, chosen in settings. Overrides `location`.
     base: Option<String>,
 }
 
-/// Where the create dialog suggests a new worktree: a folder named `<repository>-<branch>` next to the repository, or
-/// in the folder chosen in settings, numbered if that folder exists.
+/// The folder in the main worktree that holds worktrees made there.
+pub(crate) const INSIDE: &str = ".worktrees";
+
+/// Where the create dialog suggests a new worktree, numbered if that folder exists:
+/// - `.worktrees/<branch>` inside the repository, by default. A bare repository has no working folder, so it falls
+///   back to the next one.
+/// - `<repository>-<branch>` next to the repository.
+/// - `<repository>-<branch>` in the folder chosen in settings.
 pub fn suggest(session: &Session, input: SuggestIn) -> Api<Value> {
     let chosen = input.base.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(Path::new);
     if chosen.is_some_and(|b| !b.is_absolute()) {
         return Err(ApiError::new("bad-request", "the worktree folder in settings must be absolute"));
     }
-    let next_to = session.main.as_deref().unwrap_or(&session.common).parent();
-    let parent = chosen.or(next_to).ok_or_else(|| ApiError::new("bad-request", "the repository has no parent folder"))?;
     let repo = session.repo_name.strip_suffix(".git").unwrap_or(&session.repo_name);
     let slug = slug(&input.branch);
-    let stem = if slug.is_empty() { format!("{repo}-worktree") } else { format!("{repo}-{slug}") };
+    let inside = session.main.as_deref().filter(|_| chosen.is_none() && input.location != "sibling").map(|m| m.join(INSIDE));
+    let (parent, stem) = match inside {
+        Some(dir) => (dir, if slug.is_empty() { "worktree".to_owned() } else { slug }),
+        None => {
+            let next_to = session.main.as_deref().unwrap_or(&session.common).parent();
+            let parent = chosen.or(next_to).ok_or_else(|| ApiError::new("bad-request", "the repository has no parent folder"))?;
+            (parent.to_owned(), if slug.is_empty() { format!("{repo}-worktree") } else { format!("{repo}-{slug}") })
+        }
+    };
     let mut path = parent.join(&stem);
     let mut n = 2;
     while path.exists() {
@@ -163,6 +204,12 @@ pub fn add(session: &Session, input: AddIn) -> Api<Value> {
         _ => args.extend(input.start.as_deref()),
     }
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    // Without an ignore rule, the main worktree would list `.worktrees/` as untracked. Added before the folder exists.
+    if let Some(main) = &session.main
+        && Path::new(path).starts_with(main.join(INSIDE))
+    {
+        ignore_inside(session, main).map_err(|e| ApiError::new("io", format!("info/exclude: {e}")))?;
+    }
     let before = Before::take(&git);
     git.run(&args, None).map_err(classify)?;
     let extra = Extra { branch: input.new_branch.clone().or(input.branch.clone()), ..Default::default() };
@@ -272,7 +319,37 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
         git.run(&["branch", "-D", "--", &name], None).map_err(classify)?;
         record_with(session, "branch-delete", &[], before, false, name.clone(), Extra { branch: Some(name), tip, ..Default::default() });
     }
+    tidy_inside(session);
     json(list(session))
+}
+
+/// Adds `/.worktrees/` to `<common>/info/exclude` unless a rule already ignores it. That file is the repository's own,
+/// never committed, and shared by all its worktrees. The rule is never taken out again: it may serve the user too.
+fn ignore_inside(session: &Session, main: &Path) -> std::io::Result<()> {
+    let probe = Git::new(main);
+    let pattern = format!("{INSIDE}/");
+    // Exit 0: ignored already. 1: not ignored.
+    if matches!(probe.run_raw(&["check-ignore", "-q", "--no-index", "--", &pattern], None), Ok((Some(0), _))) {
+        return Ok(());
+    }
+    let file = session.common.join("info").join("exclude");
+    std::fs::create_dir_all(file.parent().unwrap_or(&session.common))?;
+    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!("/{INSIDE}/\n"));
+    std::fs::write(&file, text)
+}
+
+/// Removes `.worktrees/` once the last worktree in it is gone. A folder holding anything else is left alone.
+fn tidy_inside(session: &Session) {
+    if let Some(main) = &session.main {
+        let dir = main.join(INSIDE);
+        if std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+            let _ = std::fs::remove_dir(&dir);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -297,6 +374,7 @@ pub fn prune(session: &Session, input: PruneIn) -> Api<Value> {
         && !lines.is_empty()
     {
         record_with(session, "worktree-prune", &[], before, false, lines.join("; "), Extra::default());
+        tidy_inside(session);
     }
     json(lines)
 }
@@ -329,5 +407,22 @@ pub fn lock(session: &Session, input: LockIn) -> Api<Value> {
     git.run(&args, None).map_err(classify)?;
     let kind = if input.lock { "worktree-lock" } else { "worktree-unlock" };
     record_with(session, kind, &[], before, false, path, Extra::default());
+    json(list(session))
+}
+
+/// `git worktree repair` for a worktree whose folder was found in `.worktrees/` after the repository moved. It
+/// rewrites the links both ways. Returns the worktree list.
+pub fn repair(session: &Session, input: PathIn) -> Api<Value> {
+    let listed = list(session);
+    let folder = listed
+        .iter()
+        .find(|w| w.path == input.path)
+        .and_then(|w| w.moved_to.clone())
+        .ok_or_else(|| ApiError::new("not-found", format!("no moved folder found for {}", input.path)))?;
+    let git = runner(session);
+    let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let before = Before::take(&git);
+    git.run(&["worktree", "repair", "--", &folder], None).map_err(classify)?;
+    record_with(session, "worktree-repair", &[], before, false, folder, Extra::default());
     json(list(session))
 }

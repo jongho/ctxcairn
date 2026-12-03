@@ -36,6 +36,10 @@ It stays responsive on large repositories and needs no sign-in.
 - Commit details, diff viewer (unified and side-by-side, syntax highlighting), file viewer
 - Staging by file, hunk, or line; commit and amend
 - Create, switch, rename, and delete branches; fetch, pull, and push
+- Worktrees: create, open, lock, and remove them, and see in the graph and branch lists what each has checked out.
+  New worktrees go in the repository's `.worktrees` folder, which Git is told to ignore through `.git/info/exclude`
+  (nothing is committed). Build tools and file watchers that don't follow Git's ignore rules may still look inside it,
+  so settings offer a folder next to the repository or one you choose instead
 - Merge and rebase, with conflict resolution
 - Undo and redo, with an operation history
 - Register multiple repositories and switch between them

@@ -30,7 +30,8 @@ Out of scope:
 | Repository list | A repository and its worktrees form one entry; worktrees are listed when it is expanded. No separate favorites or groups for worktrees. | Keeps the list from filling up with worktrees. |
 | Worktrees made by other tools | Listed and drawn like any other, and can be hidden from the graph the same way branches are. | Tools may create many worktrees; showing them all by default must not crowd the graph. |
 | Name | English "Worktree", Korean "워크트리". | Korean UI already uses "작업 폴더" for the working folder, and "작업 트리" would read the same. |
-| Git version | No new minimum. Reading worktrees needs no git command at all, and write commands use only options git has had for years, except `--relative-paths`, which is used only when supported. | Older git keeps working. |
+| Git version | No new minimum. Reading worktrees needs no git command at all, and write commands use only options git has had for years. | Older git keeps working. |
+| Relative worktree paths | Not used. A moved repository's worktrees are repaired instead (see [Worktrees inside the repository](#worktrees-inside-the-repository-worktrees)). | `git worktree add --relative-paths` turns on the `relativeWorktrees` repository extension (`repositoryformatversion = 1`), and git older than 2.48, such as one bundled with another tool, then refuses to open the repository. |
 | Undoing worktree creation | Not supported. Add and remove are recorded in the history only. | Removing a worktree can lose files, which undo must never do silently. |
 | Deleting the branch on removal | Optional, off by default, offered only when the branch has no commits found nowhere else. | Removal shouldn't lose work by default. |
 
@@ -180,10 +181,11 @@ about nested worktrees applies; in addition:
 - **Moving the repository.** A linked worktree and its entry in `<common>/worktrees/<id>/` point at each other by
   absolute path, so moving a repository with worktrees inside breaks those links, even though the folders moved
   together.
-  - Worktrees are created with `--relative-paths` when the git version supports it, so moving the repository keeps
-    them working.
-  - Otherwise, a broken link shows up as prunable. Before offering "Prune", the app checks whether the worktree's
-    folder still exists inside the repository and offers "Repair" (`git worktree repair`) instead.
+  - A broken link shows up as prunable. The worktree list looks in `.worktrees/` for a folder whose `.git` file names
+    that worktree's id but no longer leads back (`WorktreeInfo.movedTo`), and the sidebar offers "Repair"
+    (`git worktree repair <folder>`) instead of "Prune" for it.
+  - Pruning while such a worktree exists would make it unrepairable, so the prune confirmation says so.
+  - `--relative-paths` would avoid the breakage, but isn't used (see [Decisions](#decisions)).
 - **Other tools.** Build tools, file watchers, and test runners that don't honor git's ignore rules may walk into
   `.worktrees/`. The READMEs say so where they describe the setting, and the create dialog's location hint links to
   the setting for switching to `sibling`.
@@ -223,12 +225,12 @@ pub struct WorktreeInfo {
 |---|---|
 | `worktrees` | Reads the worktrees from files with `ctxcairn_graph::worktrees`, the same reader the graph uses, so paths and `worktree:<path>` names agree; then one `git status` per other worktree for its change count. |
 | `worktree_suggest { branch }` | The folder the create dialog suggests for a branch (see [Default location](#core-api)); numbered when it exists. |
-| `worktree_add { path, branch?, newBranch?, start?, detach }` | `git worktree add [-b <new>] [--detach] [--relative-paths] <path> [<commit-ish>]`. Adds the ignore rule when `path` is under `.worktrees/`. Returns the new path. |
+| `worktree_add { path, branch?, newBranch?, start?, detach }` | `git worktree add [-b <new>] [--detach] <path> [<commit-ish>]`. Adds the ignore rule first when `path` is under `.worktrees/`. Returns the new path. |
 | `worktree_remove_preview { path }` | Changed files, and the commits on its branch found on no other branch or remote branch, for the confirmation. |
 | `worktree_remove { path, force, deleteBranch }` | Fails with `local-changes` when the worktree has changes and `force` is false. Refused for the session's own worktree and while that worktree's session runs a fetch, pull, or push. Closes that worktree's session first. `deleteBranch` is refused when the preview found commits. |
 | `worktree_suggest { branch, base? }` | `base` is the folder chosen in settings; it must be absolute. |
 | `worktree_prune { dryRun }` | `git worktree prune --verbose`, with `--dry-run` for the preview. Returns git's report, one line per worktree (git prints it on stderr). |
-| `worktree_repair { path }` | `git worktree repair <path>`, for a worktree whose folder exists but whose link broke. |
+| `worktree_repair { path }` | For a worktree with `movedTo`: `git worktree repair <movedTo>`, which rewrites the links both ways. Returns the worktree list. |
 | `worktree_lock { path, lock, reason? }` | `git worktree lock [--reason]` or `unlock`, one command. Refused for the main worktree. Returns the worktree list. |
 
 New error codes: `branch-in-worktree` and `lock-held`. The UI already knows which worktree has a branch from
@@ -335,9 +337,8 @@ description.
 - Edit mode: a nested worktree's `.git` file is rejected; the main worktree's watcher adds no watch inside the nested
   folder, and still notices a top-level folder created after it started.
 - `.worktrees/`: creating the first worktree there adds the ignore rule once; the main worktree's status, quick open,
-  and find in files don't list it; removing the last worktree removes the empty folder; a worktree made with
-  `--relative-paths` still opens after the repository folder is moved; without it, the moved worktree is offered
-  "Repair", not "Prune".
+  and find in files don't list it; removing the last worktree removes the empty folder; after the repository folder
+  is moved, the worktree is found again (`movedTo`) and repaired, and opens on its own afterwards.
 - Default location: each `worktreeLocation` value suggests the expected path; `inside` falls back to `sibling` for a
   bare repository.
 - Operation log entries after add and remove; undo reports them as not undoable.
@@ -364,8 +365,8 @@ Each phase leaves the app working as before for repositories without linked work
    - Nested worktrees in edit mode: tree marking, `.git` rejection, and the working-folder watcher that skips them.
    - `worktreeLocation` setting with `sibling` (default) and `custom`.
    - Cache temporary file named per session.
-4. **`.worktrees/` as the default location** (after phase 3 is complete):
+4. **`.worktrees/` as the default location (done):**
    - `inside` value for `worktreeLocation`, made the default.
    - Ignore rule in `<common>/info/exclude`, empty-folder cleanup.
-   - `--relative-paths` when supported; `worktree_repair` and the "Repair" offer for moved repositories.
+   - `worktree_repair` and the "Repair" offer for moved repositories.
    - README text on the setting and on tools that don't honor git's ignore rules.

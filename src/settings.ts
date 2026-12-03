@@ -31,10 +31,10 @@ export interface Settings {
   /** Notice working-folder file changes immediately. When off, reread only when returning to the app window. */
   watchWorktree: boolean;
   /**
-   * Where new worktrees are suggested. Empty until the user picks one, meaning the current default (next to the
-   * repository), so a later change of default reaches everyone who never chose.
+   * Where new worktrees are suggested. Empty until the user picks one, meaning the current default (`.worktrees/` in
+   * the repository), so a change of default reaches everyone who never chose.
    */
-  worktreeLocation: "" | "sibling" | "custom";
+  worktreeLocation: "" | "inside" | "sibling" | "custom";
   /** The folder new worktrees go in when `worktreeLocation` is `custom`. */
   worktreeBase: string;
   /** Current screen mode. */

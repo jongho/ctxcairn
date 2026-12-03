@@ -29,6 +29,11 @@ locked: string | null,
  */
 prunable: boolean, 
 /**
+ * For a prunable worktree: its folder, found in `.worktrees/` after the repository was moved. `worktree_repair`
+ * links it up again.
+ */
+movedTo: string | null, 
+/**
  * Inside the main worktree's working folder.
  */
 nested: boolean, 

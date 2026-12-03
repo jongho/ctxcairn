@@ -482,12 +482,12 @@ fn worktrees_are_suggested_added_and_removed() {
     let parent = o.fixture.dir.parent().unwrap();
     let name = o.fixture.dir.file_name().unwrap().to_string_lossy().into_owned();
 
-    // Suggested next to the repository, one folder deep, numbered when taken.
-    let suggested = o.call("worktree_suggest", json!({ "branch": "feature/x y" })).unwrap();
+    // Next to the repository when asked, one folder deep, numbered when taken.
+    let suggested = o.call("worktree_suggest", json!({ "branch": "feature/x y", "location": "sibling" })).unwrap();
     assert_eq!(suggested.as_str().map(std::path::Path::new), Some(parent.join(format!("{name}-feature-x-y")).as_path()));
     let taken = parent.join(format!("{name}-taken"));
     std::fs::create_dir_all(&taken).unwrap();
-    let numbered = o.call("worktree_suggest", json!({ "branch": "taken" })).unwrap();
+    let numbered = o.call("worktree_suggest", json!({ "branch": "taken", "location": "sibling" })).unwrap();
     assert_eq!(numbered.as_str().map(std::path::Path::new), Some(parent.join(format!("{name}-taken-2")).as_path()));
     std::fs::remove_dir_all(&taken).unwrap();
 
@@ -585,6 +585,69 @@ fn worktrees_are_locked_unlocked_and_pruned() {
     assert_eq!(o.call("worktrees", json!({})).unwrap().as_array().unwrap().len(), 2);
     o.call("worktree_prune", json!({})).unwrap();
     assert_eq!(o.call("worktrees", json!({})).unwrap().as_array().unwrap().len(), 1);
+}
+
+/// Worktrees go to `.worktrees/` inside the repository by default, which git is told to ignore.
+#[test]
+fn worktrees_inside_the_repository_are_ignored_and_tidied_up() {
+    let o = open("worktree-inside");
+    let inside = o.fixture.dir.join(".worktrees");
+    let suggested = o.call("worktree_suggest", json!({ "branch": "feature/x" })).unwrap();
+    assert_eq!(suggested.as_str().map(std::path::Path::new), Some(inside.join("feature-x").as_path()));
+    let sibling = o.call("worktree_suggest", json!({ "branch": "feature/x", "location": "sibling" })).unwrap();
+    assert!(!std::path::Path::new(sibling.as_str().unwrap()).starts_with(&o.fixture.dir));
+
+    let a = inside.join("a");
+    let b = inside.join("b");
+    o.call("worktree_add", json!({ "path": a, "newBranch": "wt/a" })).unwrap();
+    o.call("worktree_add", json!({ "path": b, "newBranch": "wt/b" })).unwrap();
+    // One rule, added once, in the repository's own exclude file; the main worktree doesn't see the folder.
+    let exclude = std::fs::read_to_string(o.fixture.dir.join(".git/info/exclude")).unwrap();
+    assert_eq!(exclude.matches("/.worktrees/").count(), 1, "{exclude}");
+    let status = o.call("status", json!({})).unwrap();
+    assert!(status["untracked"].as_array().unwrap().iter().all(|e| !e["path"].as_str().unwrap().starts_with(".worktrees")));
+
+    // Removing the last one takes the empty folder with it.
+    o.call("worktree_remove", json!({ "path": a })).unwrap();
+    assert!(inside.exists());
+    o.call("worktree_remove", json!({ "path": b })).unwrap();
+    assert!(!inside.exists());
+}
+
+/// Moving a repository with its worktrees inside breaks their absolute links. The folder is found again in
+/// `.worktrees/` and repaired, not pruned.
+#[test]
+fn worktrees_moved_with_the_repository_can_be_repaired() {
+    let fixture = support::Fixture::new("worktree-moved");
+    let wt = fixture.dir.join(".worktrees/inner");
+    fixture.git(&["worktree", "add", "-q", "-b", "wt/inner", wt.to_str().unwrap()]);
+    // Moved back when done, so the fixture cleans up after itself.
+    struct Moved(std::path::PathBuf, std::path::PathBuf);
+    impl Drop for Moved {
+        fn drop(&mut self) {
+            let _ = std::fs::rename(&self.1, &self.0);
+        }
+    }
+    let moved = Moved(fixture.dir.clone(), fixture.dir.with_file_name(format!("{}-moved", fixture.dir.file_name().unwrap().to_string_lossy())));
+    std::fs::rename(&moved.0, &moved.1).unwrap();
+
+    let manager = Manager::new(|_| {});
+    let s = dispatch(&manager, "open_repo", json!({ "path": moved.1 })).unwrap();
+    let call = |command: &str, mut input: Value| {
+        input["session"] = s["session"].clone();
+        dispatch(&manager, command, input)
+    };
+    let list = call("worktrees", json!({})).unwrap();
+    let broken = &list[1];
+    assert_eq!(broken["prunable"], true);
+    let new_place = moved.1.join(".worktrees/inner");
+    assert_eq!(broken["movedTo"].as_str().map(std::path::Path::new), Some(new_place.as_path()));
+
+    let list = call("worktree_repair", json!({ "path": broken["path"] })).unwrap();
+    assert_eq!((list[1]["prunable"].as_bool(), list[1]["movedTo"].is_null()), (Some(false), true));
+    assert_eq!(list[1]["path"].as_str().map(std::path::Path::new), Some(new_place.as_path()));
+    // The worktree works again on its own.
+    assert!(dispatch(&manager, "open_repo", json!({ "path": new_place })).is_ok());
 }
 
 #[test]

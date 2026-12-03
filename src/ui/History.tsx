@@ -40,6 +40,7 @@ const KINDS: Record<string, MessageKey> = {
   "worktree-prune": "opkind.worktreePrune",
   "worktree-lock": "opkind.worktreeLock",
   "worktree-unlock": "opkind.worktreeUnlock",
+  "worktree-repair": "opkind.worktreeRepair",
 };
 
 const REASONS: Record<string, MessageKey> = {

@@ -632,6 +632,9 @@ pub struct WorktreeInfo {
     pub locked: Option<String>,
     /// git may prune it: its folder is gone or its link can't be read.
     pub prunable: bool,
+    /// For a prunable worktree: its folder, found in `.worktrees/` after the repository was moved. `worktree_repair`
+    /// links it up again.
+    pub moved_to: Option<String>,
     /// Inside the main worktree's working folder.
     pub nested: bool,
     /// Its `HEAD` is hidden from the graph.

@@ -3444,6 +3444,8 @@ kbd {
 .worktree-create .field {
   display: flex;
   flex-direction: column;
+  /* Dialog labels center their content by default; a stacked field reads from the left. */
+  align-items: stretch;
   gap: 4px;
   font-size: 12px;
   text-align: left;

@@ -145,7 +145,8 @@ export const api = {
   commit: (session: number, message: string, amend: boolean) => rpc<CommitResult>("commit", { session, message, amend }),
   branches: (session: number) => rpc<BranchList>("branches", { session }),
   worktrees: (session: number) => rpc<WorktreeInfo[]>("worktrees", { session }),
-  worktreeSuggest: (session: number, branch: string, base?: string) => rpc<string>("worktree_suggest", { session, branch, base }),
+  worktreeSuggest: (session: number, branch: string, location: "inside" | "sibling", base?: string) =>
+    rpc<string>("worktree_suggest", { session, branch, location, base }),
   worktreeAdd: (session: number, add: { path: string; branch?: string; newBranch?: string; start?: string; detach?: boolean }) =>
     rpc<string>("worktree_add", { session, ...add }),
   worktreeRemovePreview: (session: number, path: string) => rpc<WorktreeRemovePreview>("worktree_remove_preview", { session, path }),
@@ -155,6 +156,8 @@ export const api = {
   worktreePrune: (session: number, dryRun: boolean) => rpc<string[]>("worktree_prune", { session, dryRun }),
   worktreeLock: (session: number, path: string, lock: boolean, reason?: string) =>
     rpc<WorktreeInfo[]>("worktree_lock", { session, path, lock, reason }),
+  /** Links up a worktree found in `.worktrees/` after the repository was moved. */
+  worktreeRepair: (session: number, path: string) => rpc<WorktreeInfo[]>("worktree_repair", { session, path }),
   branchCreate: (session: number, name: string, at: string | null, doSwitch: boolean) =>
     rpc<OpResult>("branch_create", { session, name, at, switch: doSwitch }),
   branchSwitch: (session: number, name: string) => rpc<OpResult>("branch_switch", { session, name }),
