@@ -143,6 +143,7 @@ export default function App() {
     "branch-in-worktree": "error.branchInWorktree",
     "lock-held": "error.lockHeld",
     "holds-worktree": "error.holdsWorktree",
+    "unsafe-repository": "error.unsafeRepository",
     busy: "error.busy",
     changed: "error.changed",
     "no-worktree": "error.noWorktree",

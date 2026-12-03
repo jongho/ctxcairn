@@ -18,6 +18,17 @@ pub(crate) fn lock_held(output: &str) -> bool {
     output.contains(".lock': File exists") || (output.contains("Unable to create '") && output.contains(".lock'"))
 }
 
+/// git refused the repository because its folder belongs to someone else — usual for a WSL folder opened from Windows
+/// or a network share. git lifts that only for folders listed in `safe.directory`, a choice left to the user.
+pub(crate) fn unsafe_repository(output: &str) -> bool {
+    output.contains("detected dubious ownership")
+}
+
+/// The command git suggests for trusting the folder, as git wrote it.
+pub(crate) fn safe_directory_command(output: &str) -> Option<String> {
+    output.lines().map(str::trim).find(|line| line.starts_with("git config") && line.contains("safe.directory")).map(str::to_owned)
+}
+
 /// Classifies git failures by kind. The UI attaches friendly wording per kind and still shows git's original text.
 pub(crate) fn classify(error: GitError) -> ApiError {
     let text = error.to_string();
@@ -25,7 +36,10 @@ pub(crate) fn classify(error: GitError) -> ApiError {
         GitError::Cancelled => "cancelled",
         GitError::Failed { output, .. } => {
             let has = |needle: &str| output.contains(needle);
-            if has("would be overwritten by checkout")
+            if unsafe_repository(output) {
+                // Checked first: git says nothing else, and nothing else works until the folder is trusted.
+                "unsafe-repository"
+            } else if has("would be overwritten by checkout")
                 || has("would be overwritten by merge")
                 // What `reset --keep` says when it backs off (used by undo).
                 || has("not uptodate. Cannot merge")
@@ -407,6 +421,12 @@ mod tests {
         assert_eq!(classify(failed("error: cannot delete branch 'topic' checked out at '/tmp/wt'")).code, "branch-in-worktree");
         assert_eq!(classify(failed("fatal: Unable to create '/tmp/r/.git/packed-refs.lock': File exists.")).code, "lock-held");
         assert_eq!(classify(failed("fatal: not a git repository")).code, "git");
+        let dubious = "fatal: detected dubious ownership in repository at '//wsl.localhost/U/r'\n'//wsl.localhost/U/r' may refer to a non-local directory\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory '%(prefix)///wsl.localhost/U/r'\n";
+        assert_eq!(classify(failed(dubious)).code, "unsafe-repository");
+        assert_eq!(
+            safe_directory_command(dubious).as_deref(),
+            Some("git config --global --add safe.directory '%(prefix)///wsl.localhost/U/r'")
+        );
         assert_eq!(classify(GitError::Cancelled).code, "cancelled");
     }
 }
