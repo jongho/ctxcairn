@@ -16,6 +16,16 @@ Linux speed, native Linux `git`, working file watchers, and full worktree suppor
 > Medium: R4 `musl` allocator speed, R5 the Phase 1 interim for WSL entries in the repository list, R6 cold-start cost
 > (stopped distros, bootstrap), R7 Windows CI tests. Low: R8 trash wording, R9 old worker binaries, R10 one-time settings migration.
 
+> **Response** — all ten review points hold. Every point is accepted below, with concrete refinements on:
+> - R1: capture the login environment in a bounded, non-blocking probe (`</dev/null`, timeout, fallback) rather than
+>   running the long-lived worker inside an interactive shell, while still keeping the `stdout` handshake line.
+> - R2: also caught `CommitDto.refs[].worktree` (`commit_detail`); perform `AbsPath` rewriting automatically inside
+>   `ctxcairn-wsl` during serde serialization/deserialization so `src-tauri` needs no hand-maintained field table.
+> - R3: combine router-owned global `MAX_SESSIONS` eviction with a worker-to-router `SessionClosed` notice, because
+>   `worktree_remove` inside a worker also closes target sessions directly.
+> - R6: fold bootstrap + launch into a single `wsl.exe` invocation by leveraging the host architecture match and
+>   `wslpath -u` (with stdin streaming as fallback when automount is disabled).
+
 ## Goal and scope
 
 In scope:
@@ -65,6 +75,19 @@ Out of scope:
 > R4 (Medium), on *Binary packaging*: `musl`'s default allocator is slow under heavy multi-threaded allocation, which is
 > what `gix` graph and diff work does. Measure with `just bench` against a glibc build; use mimalloc with `musl`, or
 > build against an old glibc baseline (for example with `cargo-zigbuild`) instead.
+
+> **Response** —
+> - **R1 (Agree, with refinement):** `--exec` losing `PATH` additions and `SSH_AUTH_SOCK` would break hooks and
+>   `ssh-agent`. Two practical cautions with `$SHELL -lic 'env -0'`: (a) interactive rc files can hang if they prompt
+>   or auto-attach a multiplexer, and (b) non-POSIX shells (`fish`, `nushell`) differ in `printf`/quoting syntax.
+>   Prefer probing the login environment with `stdin` closed (`</dev/null`), a short timeout (e.g. 3–5 s), a unique
+>   marker before `env -0`, and a fallback chain (`$SHELL -lic` for `bash`/`zsh`/`fish` → `sh -lc` → default env).
+>   Keep the worker itself spawned directly via `--exec` (no lingering parent shell) and apply the captured env in an
+>   initial `init` step on the main thread before spawning worker threads.
+> - **R4 (Agree):** `musl`'s default allocator is a known bottleneck under multi-threaded `gix` workloads. Benchmark
+>   `musl` + `mimalloc` against an `ubuntu-22.04` glibc build (already used in `.github/workflows/release.yml`) using
+>   `just bench` before Phase 3; `musl` + `mimalloc` is preferred if throughput matches glibc, since it also works on
+>   non-glibc distros such as Alpine.
 
 ## Terms
 
@@ -167,6 +190,11 @@ A new binary crate `crates/ctxcairn-wsl` wraps `ctxcairn_session::Manager` and `
 > files that print anything break the NDJSON stream. Have the worker write one handshake line (protocol version, `git
 > --version`) first, and let the router ignore everything on `stdout` before it.
 
+> **Response** — **R1 continued (Agree):** even when the worker launches via `--exec` (or a thin bootstrap wrapper
+> that `exec`s it), having the worker emit a single handshake line (`{"hello":{"protocol":1,"git":…}}`) and skipping
+> any preceding `stdout` noise makes startup resilient against MOTD/shell output and doubles as the per-distro `git`
+> availability check.
+
 ### Router and ID mapping (`src-tauri`)
 
 On non-Windows platforms, `src-tauri` continues to call `ctxcairn_session::dispatch` directly with zero overhead.
@@ -192,6 +220,14 @@ Event forwarding from a `WslWorker`:
 > an entry for a session that no longer exists, and the overall limit becomes 6 per backend instead of 6. Either let
 > the worker report a closed session (a new event the router maps and drops), or keep the limit in the router alone
 > and have it call `close` on the right backend.
+
+> **Response** — **R3 (Agree; both mechanisms are needed):**
+> 1. Make `MAX_SESSIONS` configurable on `Manager` (disabled inside a worker and on `local` when behind `Router`) and
+>    enforce the single global cap of 6 in the `Router`, preserving the linked-worktree-first and busy-session rules
+>    from `Manager::touch` (using `Summary.linked` / `Summary.common` and tracking in-flight remote ops).
+> 2. Also emit an internal worker-to-router `SessionClosed { session }` message whenever `Manager::close` runs inside
+>    a worker, because `worktrees::remove` closes the target worktree's session directly without going through
+>    `close_repo`. That guarantees the router's `sessions` map can never drift out of sync.
 
 ### Request and response path rewriting
 
@@ -226,6 +262,18 @@ after substituting `session`.
 > A table kept by hand breaks silently when a DTO gains a path field. Mark absolute paths in the DTOs with a newtype
 > (for example `AbsPath`) so the router rewrites by type, and add a test that walks every DTO and fails on an
 > unconverted `/…` path.
+
+> **Response** — **R2 (Agree, with an additional catch and implementation detail):**
+> - Confirmed: `Summary.common` was omitted, and `CommitDto.refs[].worktree` (`commit_detail`) was also missing from
+>   the table (`Summary.refs[].worktree` was already listed as `RefDto.worktree` on `Summary`). And `RefDto.fullName`
+>   (`worktree:<path>`) must stay an opaque `String` so `set_view.hidden` round-trips cleanly.
+> - **How `AbsPath` works across the JSON boundary:** because `dispatch` exchanges untyped `serde_json::Value` over
+>   stdio, `src-tauri` cannot see Rust newtypes on the wire. Instead, give `AbsPath(pub String)` (`#[ts(type = "string")]`)
+>   a scoped path-mapper in `ctxcairn-session` (no-op locally; active inside `ctxcairn-wsl` with its distro name).
+>   Then `AbsPath::deserialize` converts incoming `\\wsl.localhost\<distro>\…` → `/…` and `AbsPath::serialize` converts
+>   outgoing `/…` → `\\wsl.localhost\<distro>\…` automatically for every DTO field and bare-path return value —
+>   eliminating the hand-maintained rewrite table completely, while keeping `RefDto.fullName` untouched as a plain
+>   `String`. Pair this with the suggested test walking serialized DTOs for leaked `/…` paths.
 
 ### Multi-backend commands
 
@@ -266,6 +314,16 @@ after substituting `session`.
 >
 > R9 (Low): `~/.cache/ctxcairn/bin/<version>-<short-hash>/` gathers one folder per release. Remove other versions'
 > folders when a worker starts.
+
+> **Response** —
+> - **R6 (Agree, with refinement):** WSL2 matches the Windows host CPU architecture (`x86_64` on x64 Windows, `aarch64`
+>   on ARM64 Windows), so the Windows build already knows the target architecture without a `uname -m` round trip.
+>   Bootstrap and launch can be folded into **one** `wsl.exe` invocation: a small `sh` script checks
+>   `[ -x "$BIN" ]`, otherwise copies the bundled binary via `wslpath -u "$WIN_BIN"` into a temp file + `chmod 700` +
+>   atomic `mv`, and finishes with `exec "$BIN"`. Only when `/mnt/c` automount is disabled in `/etc/wsl.conf` does it
+>   fall back to streaming the binary over `stdin`.
+> - **R9 (Agree):** have `ctxcairn-wsl` remove sibling version folders under `~/.cache/ctxcairn/bin/` on startup
+>   (ignoring busy/in-use errors).
 
 ## Core API
 
@@ -313,6 +371,10 @@ The UI stays almost identical between Windows and WSL repositories, with minimal
 > **Review comment (2026-12-04, checked against `a88583b`)** — R10 (Low): normalize saved `\\wsl$\…` entries to `\\wsl.localhost\…`
 > once, as a settings migration, rather than on every load.
 
+> **Response** — **R10 (Agree):** add a one-time migration in `src/settings.ts` (covering `repos[].path`,
+> `repos[].lastWorktree`, `recentRepos`, `lastRepo`, `editState` keys, and `worktreeBase`, deduplicating if both
+> spellings existed). Keep `WslPath::parse` normalizing newly entered `\\wsl$\…` paths at the input boundary.
+
 ## Edge cases
 
 - **Mixed case in UNC prefix and distro name:** `\\WSL.LOCALHOST\ubuntu\…` and `\\wsl.localhost\Ubuntu\…` must map
@@ -354,6 +416,12 @@ The UI stays almost identical between Windows and WSL repositories, with minimal
 > R8 (Low), on *Trash in WSL edit mode*: the WSL trash isn't the Windows Recycle Bin. Say where a deleted file goes in
 > the confirmation for WSL repositories.
 
+> **Response** —
+> - **R6 (Agree):** settled now — `repo_badges` checks `wsl.exe -l --running` first and returns a dedicated
+>   `wsl-stopped` badge ("WSL stopped — open to start") for stopped distributions without booting them.
+> - **R8 (Agree):** show a WSL-specific delete note in `EditMode.tsx` (`~/.local/share/Trash` inside `<distro>`) when
+>   `summary.wslDistro` is set.
+
 ## Tests
 
 - **Path conversion unit tests (run on all OSes):**
@@ -376,6 +444,9 @@ The UI stays almost identical between Windows and WSL repositories, with minimal
 > **Review comment (2026-12-04, checked against `a88583b`)** — R7 (Medium): CI builds the Windows app but runs no tests on Windows
 > (`.github/workflows/release.yml`). Add a Windows test job in Phase 1 so `WslPath`, the router, and the path rewriting
 > run where they ship; it also covers the `dunce` path spelling in `edit::real`.
+
+> **Response** — **R7 (Agree):** add a Windows `cargo test --workspace` CI job in Phase 1 (alongside Linux) so
+> `WslPath`, `Router`, `AbsPath` rewriting, and `dunce` behavior in `edit::real` are verified on Windows from the start.
 
 ## Phases
 
@@ -403,3 +474,7 @@ Each phase leaves local Windows, macOS, and Linux behavior unchanged.
 > repositories are read by the Windows core, which reports them as `unsafe-repository` and suggests `safe.directory` —
 > the hybrid route this design rejects. Move WSL path detection for badges into Phase 1 (route them, or at least show a
 > "WSL repository — open to read" badge instead), and add R7's Windows test job to Phase 1 as well.
+
+> **Response** — **R5 (Agree):** valid gap — opening a WSL repo in Phase 1 registers it in `settings.repos`, so leaving
+> `repo_badges` unrouted would immediately trigger Windows `git.exe` `unsafe-repository` errors. Move WSL partitioning
+> in `repo_badges` (including the R6 `wsl-stopped` check for stopped distros) and the R7 Windows test job into Phase 1.
