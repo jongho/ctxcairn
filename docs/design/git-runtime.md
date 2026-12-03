@@ -42,6 +42,35 @@ little else works.
 >   `located.found` is `None` (today `api.rs` leaves the previous path in place), and `App.tsx` should trigger
 >   `refreshWork()` + `refreshWorktrees()` whenever `gitInfo.found` flips between false and true.
 
+## Tentative resolution
+
+Settles R1–R10 and the final opinion (checked against `11de521`). Until these points are folded into the sections
+below, this section takes precedence where the two disagree. Development follows this section.
+
+| # | Point | Decision |
+|---|---|---|
+| G1 | Write engine | The `git` CLI, unchanged (Decision 1). |
+| G2 | `gix` reads (R1, R2) | `gix` is the **fallback when no git is found**, never a replacement for `git status` while git is present. Phase 3 narrows to promoting only low-risk pure reads (`cat-file`, `ls-files`, `branch_list`) to the default, each after a parity test. |
+| G3 | Read-only mode (R1) | Covers status, ignore checks, `ls-files`, `cat-file`, badges, and `branch_list` through `gix`; `file_history` through a `gix` walk **without rename following**, labeled so in the UI; `conflict_read` disabled. Writes answer `git-missing`. A repository owned by another user opens with `gix`'s reduced trust and shows no `unsafe-repository` badge in this mode; no repository config runs, so this is safe. |
+| G4 | "No git" state (R9, R6) | `locate` gains an explicit missing state, and `git_locate` sets it whenever nothing is found (today the previous path is left in place). Write commands then fail with `git-missing` without spawning a process. |
+| G5 | Which program runs (R6) | `Git` looks up `locate::program()` **each time it runs**, unless a path was pinned for it. Open sessions follow a change of git at once, replacing the rule that they keep the git they opened with; `changeGitPath` stops closing and reopening the session. When `gitInfo.found` flips either way, the UI calls `refreshWork()` and `refreshWorktrees()`. |
+| G6 | Managed git on Windows (R3, R5) | The **`busybox` MinGit variant**, so `#!/bin/sh` hooks work, pinned by version and SHA-256 after checking its file list (`sh`, SSH, credential manager, arm64 build). Downloaded only with consent: an outdated copy is announced, not replaced. Unpacked into `managed-git/<version>/`; old versions are pruned on a later start. A hook that needs more than `sh` (Node, Python, full Git Bash) fails with a suggestion to install full Git for Windows. |
+| G7 | Download (R3) | WinHTTP: system proxy and PAC, no TLS crate. HTTPS→HTTPS redirects followed (`github.com` → `objects.githubusercontent.com`), any HTTPS→HTTP downgrade refused. Single-flight (`busy`) and cancellable (`git_managed_cancel`). Progress through a sessionless `GitInstallProgress` event. |
+| G8 | Removing the managed copy (R3) | `git_managed_remove` answers `busy` while a git command or job is running; if files are still locked, the folder is marked and pruned on the next start. |
+| G9 | Versions (R4) | Hard floor **2.23** (`switch`, `restore`), shown as a warning in settings. Soft floor **2.38**, mentioned only next to merge preview. Only the leading `major.minor.patch` is compared (`2.47.1.windows.1`, `2.39.5 (Apple Git-154)`). |
+| G10 | Linux packages (R7, R8) | `Recommends: git` where the Tauri bundler supports it for `.deb` and `.rpm`, `Depends` otherwise, after checking that declared dependencies are added to, not swapped for, the bundler's own. The AppImage picks the install command from `/etc/os-release` (`ID`, then `ID_LIKE`); `GitInfo` carries the package manager. |
+| G11 | macOS and WSL | Unchanged: an `xcode-select --install` button on macOS; `wsl-git-missing` with the distribution's install command in WSL. |
+| G12 | License (R10) | Settings links to the Git for Windows release and its license notices, which cover git and its bundled components. |
+
+Phases, as settled:
+
+1. **Read-only mode:** G2–G5 and G9: the `gix` fallbacks, the missing state, dynamic program lookup, UI refresh on a
+   change of git, `git-missing`, the read-only indicator, version floors.
+2. **Getting git:** G6–G8 and G10–G12: managed MinGit with WinHTTP, macOS and Linux actions, package dependencies,
+   settings page, both READMEs.
+3. **Low-risk `gix` reads by default:** parity tests, then `cat-file`, `ls-files`, and `branch_list` move to `gix`;
+   `git status` stays on the CLI.
+
 ## Goal and scope
 
 In scope:
