@@ -10,6 +10,7 @@ base64 = "0.23.1"
 ctxcairn-graph.workspace = true
 ctxcairn-read.workspace = true
 ctxcairn-write.workspace = true
+dunce = "1.0.5"
 gix.workspace = true
 memchr = "2.8.3"
 notify = "9.0.0"

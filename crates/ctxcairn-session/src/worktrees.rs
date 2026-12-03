@@ -210,8 +210,10 @@ pub fn add(session: &Session, input: AddIn) -> Api<Value> {
     }
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
     // Without an ignore rule, the main worktree would list `.worktrees/` as untracked. Added before the folder exists.
+    // Compared with links resolved: the path may be typed in its real spelling while the repository was opened through
+    // a link, or the other way round.
     if let Some(main) = &session.main
-        && Path::new(path).starts_with(main.join(INSIDE))
+        && crate::edit::real(Path::new(path)).starts_with(crate::edit::real(&main.join(INSIDE)))
     {
         ignore_inside(session, main).map_err(|e| ApiError::new("io", format!("info/exclude: {e}")))?;
     }
@@ -305,19 +307,32 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
     if doomed.is_some() && unique(&git, &wt) > 0 {
         return Err(ApiError::new("bad-request", "the branch has commits found nowhere else, so it is kept"));
     }
+    // git refuses to remove a worktree with changes unless forced. Asked here first, so that refusal too comes before
+    // the worktree's session is closed. A status that can't be read is left for git to judge, and so is a prunable one,
+    // where `git status` would read the repository around it.
+    if !input.force
+        && !wt.prunable
+        && let Ok(s) = status::read(&Git::new(&wt.path))
+        && !(s.staged.is_empty() && s.unstaged.is_empty() && s.untracked.is_empty() && s.conflicted.is_empty())
+    {
+        return Err(ApiError::new("local-changes", "the worktree has changes that removing it would lose"));
+    }
     let path = wt.path.display().to_string();
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(open) = manager.find(&wt.path) {
-        if open.job.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+    let open = manager.find(&wt.path);
+    for target in &open {
+        if target.job.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return Err(ApiError::new("busy", "a remote operation is running in that worktree"));
         }
         // Only tried, never waited for: two sessions removing each other's worktrees would otherwise each hold their
         // own lock and wait for the other's.
-        if matches!(open.writing.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+        if matches!(target.writing.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
             return Err(ApiError::new("busy", "that worktree is being changed right now"));
         }
-        // Closed, and its watchers dropped with it, before git deletes the folder they watch.
-        manager.close(open.id);
+    }
+    // Closed, and their watchers dropped with them, before git deletes the folder they watch.
+    for target in open {
+        manager.close(target.id);
     }
     let before = Before::take(&git);
     let mut args = vec!["worktree", "remove"];

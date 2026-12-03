@@ -443,6 +443,17 @@ fn working_folder_watch_skips_nested_worktrees() {
     let before = work_events();
     std::fs::write(fixture.dir.join("later/new.txt"), "x").unwrap();
     assert!(wait_for(before), "a file in a folder made later didn't raise work-changed");
+
+    // A folder moved in from outside arrives as a rename alone, never as a creation. It is watched too.
+    let outside = fixture.dir.with_file_name(format!("{}-outside", fixture.dir.file_name().unwrap().to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("first.txt"), "x").unwrap();
+    std::fs::rename(&outside, fixture.dir.join("moved-in")).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let before = work_events();
+    std::fs::write(fixture.dir.join("moved-in/second.txt"), "x").unwrap();
+    assert!(wait_for(before), "a file in a folder moved in didn't raise work-changed");
 }
 
 /// A lock left by another git command (another worktree's fetch, an editor's git) is told apart from other failures,

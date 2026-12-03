@@ -797,11 +797,10 @@ impl Manager {
     /// Opens a repository. **If it is already open, that session is returned as is** — switching repositories doesn't
     /// reread history, and hidden refs and filters persist. External changes made in the meantime are caught up here.
     pub fn open(&self, path: &str) -> Result<Arc<Session>> {
-        // Repositories are compared by working folder. A subfolder counts as the same repository.
+        // Repositories are compared by working folder. A subfolder counts as the same repository, and so does the same
+        // folder reached through a link: one folder never gets two sessions.
         let shown = gix::discover(path).map(|repo| repo.workdir().unwrap_or(repo.path()).to_owned()).ok();
-        let cached = shown.and_then(|shown| {
-            self.sessions.read().unwrap_or_else(|e| e.into_inner()).values().find(|s| s.path == shown).cloned()
-        });
+        let cached = shown.and_then(|shown| self.find(&shown).into_iter().next());
         if let Some(session) = cached {
             let _ = session.refresh_if_changed();
             self.touch(session.id);
@@ -881,9 +880,12 @@ impl Manager {
         Some(session.work_watch_enabled())
     }
 
-    /// The open session showing this working folder, if any.
-    pub(crate) fn find(&self, path: &std::path::Path) -> Option<Arc<Session>> {
-        self.sessions.read().unwrap_or_else(|e| e.into_inner()).values().find(|s| s.path == path).cloned()
+    /// The open sessions showing this working folder. Compared with links resolved: a session keeps the path it was
+    /// opened with, while a worktree's path comes from git, which writes the real one. `open` keeps it to one session,
+    /// but all are returned, so a caller about to delete the folder can't miss one.
+    pub(crate) fn find(&self, path: &std::path::Path) -> Vec<Arc<Session>> {
+        let path = crate::edit::real(path);
+        self.sessions.read().unwrap_or_else(|e| e.into_inner()).values().filter(|s| crate::edit::real(&s.path) == path).cloned().collect()
     }
 
     pub fn close(&self, id: u32) {
