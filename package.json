@@ -1,6 +1,6 @@
 {
   "name": "ctxcairn",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "CtxCairn — a lightweight cross-platform Git GUI",
   "type": "module",
   "scripts": {
