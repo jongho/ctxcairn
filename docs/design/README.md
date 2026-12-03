@@ -14,3 +14,4 @@ Each document covers:
 | Feature | Document | Status |
 |---|---|---|
 | Worktrees | [worktrees.md](worktrees.md) | Done (phases 0–4) |
+| WSL support on Windows | [wsl.md](wsl.md) | Proposed |

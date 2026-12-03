@@ -1,0 +1,334 @@
+# WSL Support on Windows
+
+Lets the Windows build of CtxCairn open, inspect, edit, and write to Git repositories stored inside Windows
+Subsystem for Linux (WSL) distributions — paths such as `\\wsl.localhost\Ubuntu\home\hana\project` — with native
+Linux speed, native Linux `git`, working file watchers, and full worktree support.
+
+## Goal and scope
+
+In scope:
+
+- Open any repository inside a WSL distribution from the Windows app via `\\wsl.localhost\<distro>\…` or
+  `\\wsl$\<distro>\…` (folder picker, pasted path, command-line argument, or `CTXCAIRN_REPO`).
+- Run all repository reads (`gix`), Git writes (`git` CLI), file watching (`inotify`), edit-mode file operations,
+  and worktree operations inside the target WSL distribution at native Linux filesystem speed.
+- Keep the user's WSL Git environment intact: Linux `~/.gitconfig`, `.git/hooks/*`, `~/.ssh`, `ssh-agent`,
+  credential helpers, `core.filemode`, symlinks, and line endings.
+- Show Windows repositories and WSL repositories side by side in the repository list (`Repos`), with live badges,
+  folder scanning, cloning, and family folding.
+- Support password and SSH passphrase prompts from WSL Git through the existing Windows UI dialog (`AuthDialog`),
+  regardless of whether WSL uses NAT or mirrored networking.
+- Support multiple WSL distributions at once (one headless core process per active distribution).
+
+Out of scope:
+
+- Remote SSH hosts or Docker dev containers. The transport is designed cleanly enough not to preclude them, but
+  authentication, discovery, and deployment for non-WSL remotes are separate features.
+- Running a separate Linux GUI window under WSLg. Users can already install the Linux package inside WSLg on
+  their own; this feature makes the native Windows WebView2 app handle WSL folders directly.
+- Windows repositories accessed from inside WSL via `/mnt/c/…`. Those are Windows filesystems and should be opened
+  directly by their Windows path (`C:\…`).
+
+## Decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Architecture | Run a headless Linux core binary (`ctxcairn-wsl`) inside each active WSL distribution and route RPCs from `src-tauri` over `stdio` (NDJSON). | Eliminates all six cross-OS failure modes at once: 9P I/O slowdown, Windows `git.exe` ownership/index/hook mismatches, worktree Linux `gitdir` paths, broken `ReadDirectoryChangesW` on 9P, UNC `trash`/`canonicalize` issues, and NAT loopback askpass failures. |
+| Rejected alternative: hybrid (`git` via `wsl.exe`, reads over 9P) | Not chosen. | Leaves `gix` graph/diff/file reads on slow 9P I/O, requires polling instead of watchers, and forces every feature (worktrees, edit mode, `repos.rs`) to carry cross-OS path translation and UNC edge cases. |
+| Transport | `wsl.exe -d <distro> --exec <bin>` `stdin`/`stdout` with newline-delimited JSON (NDJSON). | Zero port conflicts, zero Windows Firewall prompts, independent of WSL NAT vs. mirrored networking, no local-port exposure to other processes, and automatic worker exit on parent EOF. |
+| External path spelling | Keep `\\wsl.localhost\<distro>\<path>` in the UI and saved settings; translate at the router boundary only. | Matches what the Windows folder picker (`@tauri-apps/plugin-dialog`) and File Explorer produce, keeps frontend components almost unchanged, and normalizes legacy `\\wsl$\…` and `\\?\UNC\…` inputs into one key. |
+| Binary packaging | Bundle `ctxcairn-wsl` compiled against `musl` (`x86_64-unknown-linux-musl`, plus `aarch64-unknown-linux-musl` where supported) in Windows Tauri resources; copy once into the distro cache on first use. | Static `musl` avoids glibc version mismatches across old and new distributions. Copying into `~/.cache/ctxcairn/bin/` avoids loading a binary over 9P and avoids locking the Windows install folder during app updates. |
+| Askpass | Run `Broker` and the askpass helper inside `ctxcairn-wsl` (Linux `127.0.0.1`), and forward `Event::AuthPrompt` / `auth_answer` over the existing stdio stream. | Works identically in NAT and mirrored WSL networking modes without touching `WSLENV` or cross-OS TCP. |
+| Git executable in WSL | Use the distribution's own `git` on `PATH` (independent of Windows `settings.gitPath`). | Windows `C:\Program Files\Git\…` cannot run inside Linux; a separate per-WSL or default-`PATH` lookup avoids breaking either side. |
+| Trash in edit mode | Use XDG Trash inside WSL (`~/.local/share/Trash`) via the existing `trash` crate; if unavailable or failing, return a clear error rather than deleting permanently. | Preserves CtxCairn's "never delete outright" rule in edit mode without inventing a silent permanent-delete fallback. |
+
+## Terms
+
+- **WSL path:** a Windows UNC path referring to a WSL distribution's Linux filesystem:
+  `\\wsl.localhost\<distro>\<rest>`, `\\wsl$\<distro>\<rest>`, or their verbatim forms
+  `\\?\UNC\wsl.localhost\<distro>\<rest>` and `\\?\UNC\wsl$\<distro>\<rest>`.
+- **Canonical external path:** the normalized Windows spelling `\\wsl.localhost\<distro>\<rest>` stored in
+  `settings` (`repos`, `recentRepos`, `lastRepo`, `editState`) and shown in the UI.
+- **Linux path:** the POSIX path inside the distribution (for example `/home/hana/project`), used everywhere
+  inside `ctxcairn-wsl`.
+- **WSL worker:** one `ctxcairn-wsl` process started for a specific `<distro>` via `wsl.exe`.
+- **Router:** the dispatch layer in `src-tauri` (Windows only) that routes each RPC and event between the local
+  Windows `Manager` and active WSL workers.
+
+## Why opening WSL folders directly over 9P fails today
+
+When the Windows build opens `\\wsl.localhost\Ubuntu\home\hana\project` directly with the current code:
+
+1. **9P I/O overhead:** every `gix` pack/ref/object read, `git.exe status` stat walk, and `edit::dir_list` call
+   crosses the Windows-to-WSL2 9P boundary, degrading open and status times by an order of magnitude on large
+   repositories.
+2. **Windows `git.exe` vs. Linux repository:** `git.exe` ([git.rs](../../crates/ctxcairn-write/src/git.rs)) triggers
+   `dubious ownership` (`unsafe-repository`), disagrees with Linux `git` on `core.filemode`, `core.autocrlf`,
+   symlinks, and index format, and cannot run Linux `.git/hooks/*` or read WSL `~/.ssh` / `~/.gitconfig`.
+3. **Broken worktrees:** WSL `git worktree add` writes Linux paths (`/home/hana/project/.git/worktrees/…`) into
+   `.git` and `gitdir`. Windows `gix` ([ctxcairn-graph/src/worktrees.rs](../../crates/ctxcairn-graph/src/worktrees.rs))
+   misinterprets those paths under Windows drive rules; conversely, Windows `git.exe worktree add` writes UNC paths
+   that Linux `git` cannot use.
+4. **Unreliable watchers:** Windows `notify` (`ReadDirectoryChangesW`) drops or fails to deliver events on 9P UNC
+   shares, breaking both `Session::watch` and `set_work_watch` ([session.rs](../../crates/ctxcairn-session/src/session.rs)).
+5. **UNC `trash` and `canonicalize`:** Windows `trash::delete` ([edit.rs](../../crates/ctxcairn-session/src/edit.rs))
+   fails on UNC paths because there is no Recycle Bin; `std::fs::canonicalize` produces `\\?\UNC\…` forms that
+   `dunce` does not simplify to drive letters.
+6. **Askpass boundary:** `Broker` ([askpass.rs](../../crates/ctxcairn-write/src/askpass.rs)) listens on Windows
+   `127.0.0.1`, which a Linux process inside WSL2 cannot reach under default NAT networking.
+
+## Current code and required changes
+
+### Already well suited
+
+- The UI talks to the core exclusively through a single `rpc(command, args)` command and a single `ctxcairn-event`
+  stream ([src-tauri/src/lib.rs](../../src-tauri/src/lib.rs)). The dev bridge
+  ([ctxcairn-devserver/src/main.rs](../../crates/ctxcairn-devserver/src/main.rs)) already proves the core is
+  completely transport-agnostic.
+- `ctxcairn-session`, `ctxcairn-graph`, `ctxcairn-read`, and `ctxcairn-write` have no GUI or Tauri dependencies,
+  and already build and pass their full test suite natively on Linux.
+- All in-repository file paths (`FileChange.path`, `DirEntryDto.path`, diff paths, edit tabs) are already relative
+  POSIX paths (`src/main.rs`), requiring no cross-OS conversion.
+- `Session::watch` and `work_watch_plan` are already tuned for Linux `inotify` limits, including skipping nested
+  worktrees.
+- `Repos.tsx` and `Sidebar.tsx` already extract folder names with `split(/[\\/]/)`, handling both Windows and
+  POSIX separators.
+
+### Path parsing and rewriting (`WslPath`)
+
+A dedicated helper module (compiled on Windows, with unit tests runnable on all platforms) parses and converts
+between external Windows UNC paths and `(distro, linux_path)`:
+
+- **Accepted inputs:**
+  - `\\wsl.localhost\<distro>` or `\\wsl.localhost\<distro>\<rest>`
+  - `\\wsl$\<distro>` or `\\wsl$\<distro>\<rest>`
+  - `\\?\UNC\wsl.localhost\<distro>[\<rest>]` and `\\?\UNC\wsl$\<distro>[\<rest>]`
+  - Case-insensitive prefix matching (`\\WSL.LOCALHOST\…`), preserving `<distro>` casing as given (canonicalized
+    against `wsl.exe -l -q` when available so `ubuntu` and `Ubuntu` share one worker).
+- **Conversion:**
+  - `\\wsl.localhost\Ubuntu\home\hana\project` ↔ `("Ubuntu", "/home/hana/project")`
+  - Trailing separators are stripped except for the filesystem root (`/`).
+  - Distribution root `\\wsl.localhost\Ubuntu` maps to `("Ubuntu", "/")`.
+- **Non-WSL UNC paths** (`\\fileserver\share\…`) do not match and stay on the local Windows `Manager`.
+
+### Headless WSL core (`crates/ctxcairn-wsl`)
+
+A new binary crate `crates/ctxcairn-wsl` wraps `ctxcairn_session::Manager` and `ctxcairn_session::dispatch` over
+`stdin`/`stdout`:
+
+- Calls `ctxcairn_session::run_askpass_helper()` on startup, before opening stdio RPC, so the binary acts as its
+  own `GIT_ASKPASS`/`SSH_ASKPASS` helper when spawned by Linux `git`.
+- Sets the commit cache directory to `$XDG_CACHE_HOME/ctxcairn/commits` (falling back to
+  `$HOME/.cache/ctxcairn/commits`), keeping cache I/O inside Linux ext4.
+- Calls `ctxcairn_session::warm_up()` on startup.
+- Reads one NDJSON request per line from `stdin`:
+  ```json
+  {"id": 1, "command": "open_repo", "args": {"path": "/home/hana/project"}}
+  ```
+- Dispatches each request on a worker thread (so slow commands like `fetch`, `open_repo`, or `repo_badges` never
+  block fast commands like `rows` or `cancel_job`) and writes one NDJSON response line to `stdout` under a write
+  mutex:
+  ```json
+  {"id": 1, "ok": { ... }}
+  {"id": 1, "error": {"code": "not-found", "message": "..."}}
+  ```
+- Emits `Manager` events onto the same mutex-guarded `stdout`:
+  ```json
+  {"event": {"type": "repoChanged", "session": 1, "generation": 2}}
+  ```
+- Exits cleanly when `stdin` reaches EOF (parent closed or crashed), dropping `Manager` and all watchers.
+- Logs diagnostics only to `stderr` so `stdout` remains strictly valid NDJSON.
+
+### Router and ID mapping (`src-tauri`)
+
+On non-Windows platforms, `src-tauri` continues to call `ctxcairn_session::dispatch` directly with zero overhead.
+On Windows, `src-tauri` manages a `Router` holding:
+
+- `local: Arc<Manager>` — the existing Windows session manager.
+- `workers: Mutex<HashMap<String, Arc<WslWorker>>>` — keyed by canonical distribution name (lazy-started on first
+  use).
+- `sessions: RwLock<HashMap<u32, Target>>` — maps global UI session IDs to `Local(u32)` or
+  `Wsl { distro, remote_id: u32 }`.
+- `prompts: RwLock<HashMap<u32, PromptTarget>>` — maps global `AuthPrompt.id` values to `Local(u32)` or
+  `Wsl { distro, remote_id: u32 }`, so `auth_answer` and `auth_cancel` reach the exact `Broker` waiting for them.
+
+Event forwarding from a `WslWorker`:
+
+1. Read each `{"event": …}` frame on a dedicated reader thread.
+2. Rewrite `event.session` from `remote_id` to the global session ID (dropping events for already-closed sessions).
+3. For `Event::AuthPrompt`, allocate a global prompt ID and record its mapping in `prompts`.
+4. Emit the rewritten event through `app.emit("ctxcairn-event", event)` — identical to local events.
+
+### Request and response path rewriting
+
+The router translates only the path fields that cross the Windows/WSL boundary:
+
+| Command | Request fields (Windows → Linux) | Response fields (Linux → Windows) |
+|---|---|---|
+| `open_repo` | `path` | `Summary.path`, `Summary.main`, `Summary.refs[].worktree` |
+| `summary` / `set_view` / `rows` | — | `Summary.path`, `Summary.main`, `Summary.refs[].worktree`, `RowRef.worktree` |
+| `branches` / branch & remote ops (`OpResult`) | — | `BranchInfo.worktree` |
+| `worktrees` / `worktree_lock` / `worktree_repair` / `worktree_remove` | `path` (where present) | `WorktreeInfo.path`, `WorktreeInfo.movedTo` |
+| `worktree_suggest` | `base` (must be in same distro; see [Edge cases](#edge-cases)) | returned path string |
+| `worktree_add` | `path` | returned path string |
+| `worktree_remove_preview` | `path` | `WorktreeRemovePreview.path` |
+| `dir_list` | — (`path` is repo-relative) | `DirEntryDto.worktree` |
+| `repo_badges` | `paths[]` (partitioned by local vs. distro) | `RepoBadge.path`, `RepoBadge.main` |
+| `repo_scan` | `dir` | returned path strings `[]` |
+| `repo_clone` | `dir` | returned path string |
+| `open_sessions` | — | merged local + active distro paths `[]` |
+
+All other session-scoped commands (`diff`, `file_diff`, `status`, `stage`, `commit`, `text_read`, `text_write`,
+`search`, `locate`, `undo`, `redo`, etc.) operate on repo-relative paths or commit IDs and pass straight through
+after substituting `session`.
+
+### Multi-backend commands
+
+- **`repo_badges { paths }`:** partitions `paths` into local Windows paths and one bucket per referenced WSL
+  distro, dispatches each bucket in parallel, rewrites Linux paths back to `\\wsl.localhost\<distro>\…`, and
+  reassembles results in the original request order. If a distro is stopped or missing, only its entries return
+  `ok: false` with a clear problem code (`wsl-unavailable`) instead of failing the whole list.
+- **`auth_remembered` / `auth_forget` / `auth_reset_remote`:**
+  - `auth_remembered` merges remembered credentials from `local` and all active WSL workers.
+  - `auth_forget` forwards to `local` and all active WSL workers.
+  - `auth_reset_remote` routes by `session`.
+- **`git_locate`:** keeps locating Windows `git.exe` for local repositories. Each WSL worker checks its own
+  Linux `git` once on startup (or via an optional distro-scoped probe) using the distro's `PATH`; Windows
+  `settings.gitPath` is never sent to WSL.
+
+### Worker bootstrap, packaging, and lifecycle
+
+1. **Packaging (Windows release build):**
+   - CI builds `ctxcairn-wsl` for `x86_64-unknown-linux-musl` (and `aarch64-unknown-linux-musl` when ARM64 Windows
+     bundles are built) and places the binaries in `src-tauri/resources/wsl/`.
+   - Local development on Windows can point `CTXCAIRN_WSL_BIN` at a locally built Linux binary.
+2. **Bootstrap on first connection to `<distro>`:**
+   - Run `wsl.exe -d <distro> -- uname -m` (with `CREATE_NO_WINDOW`) to pick the matching architecture binary.
+   - Target path inside the distro: `~/.cache/ctxcairn/bin/<version>-<short-hash>/ctxcairn-wsl`.
+   - If missing, stream the bundled binary into the distro via `wsl.exe -d <distro> -- sh -c 'mkdir -p … && cat > … && chmod 700 …'`
+     using an atomic temp file + `mv` so two concurrent opens cannot corrupt it.
+   - Spawn `wsl.exe -d <distro> --exec <target>` with `CREATE_NO_WINDOW` and piped `stdin`/`stdout`/`stderr`.
+3. **Lifecycle and recovery:**
+   - **Idle shutdown:** if a worker has zero open sessions and no pending RPCs for 60 seconds, close its `stdin` so
+     it exits cleanly and does not keep an otherwise unused WSL distro alive.
+   - **Unexpected exit (`wsl --shutdown` / distro terminated):** the reader thread fails all in-flight RPCs with
+     `wsl-disconnected`, removes the dead worker and its session mappings, and emits a session-closed / disconnect
+     notice so the UI can prompt to reopen rather than hanging.
+   - **App exit:** dropping `Router` closes every worker's `stdin`, terminating all `ctxcairn-wsl` processes cleanly.
+
+## Core API
+
+Existing commands keep their names and shapes; no breaking change to the UI protocol.
+
+### New / extended DTO fields and error codes
+
+- **`Summary` (`dto.rs`):** optional `pub wsl_distro: Option<String>` (or derived in the router from the external
+  path) so the UI can show a compact distro indicator without reparsing paths in multiple places.
+- **`RepoBadge` (`dto.rs`):** `problem` may additionally carry `"wsl-unavailable"` when the target distribution
+  does not exist or fails to start.
+- **New `ApiError` codes:**
+  - `wsl-unavailable` — WSL is not installed, the named distribution does not exist, or `ctxcairn-wsl` could not
+    be started.
+  - `wsl-git-missing` — the distribution started, but `git` is not installed inside it (message suggests installing
+    `git` inside that distribution).
+  - `wsl-disconnected` — the WSL distribution stopped while a session was open (for example after `wsl --shutdown`).
+  - `wsl-path-mismatch` — a cross-OS path was supplied for an operation inside a WSL repository (for example a
+    `C:\…` folder in `worktreeBase` or `worktree_add` for a WSL repository, or a path in a different distribution).
+- **Optional discovery command (Phase 3):**
+  - `wsl_distros {}` → `Vec<WslDistroDto>` (`{ name, default, running }`) parsed from `wsl.exe -l -v`, enabling a
+    quick-browse entry in `Repos.tsx` without forcing users to remember `\\wsl.localhost\…`.
+
+## UI
+
+The UI stays almost identical between Windows and WSL repositories, with minimal targeted additions:
+
+- **Top bar:** when a WSL repository is open, show a subtle pill next to the repository name (for example
+  `WSL · Ubuntu`) so a repository opened from WSL is never confused with a Windows checkout of the same project.
+- **Repository list (`Repos.tsx`):**
+  - WSL entries display the same `WSL · <distro>` pill alongside branch/change badges.
+  - Entries saved under legacy `\\wsl$\<distro>\…` are normalized to `\\wsl.localhost\<distro>\…` when loaded so
+    duplicates do not appear.
+  - If a distro is unavailable, show a concise error badge (`wsl-unavailable`) instead of "Missing".
+  - (Phase 3) Show detected WSL distributions as quick shortcuts in the "Scan folder" / "Add repository" flow.
+- **Worktrees (`WorktreeCreate.tsx`):**
+  - When `settings.worktreeLocation === "custom"` holds a Windows drive path (`C:\…`), opening `WorktreeCreate` on
+    a WSL repository ignores the Windows `worktreeBase` (falling back to `inside` or `sibling`) and notes why,
+    rather than failing on every keystroke of `worktree_suggest`.
+- **Error messages (`src/i18n/en.ts`, `src/i18n/ko.ts`):** add localized messages for `wsl-unavailable`,
+  `wsl-git-missing`, `wsl-disconnected`, and `wsl-path-mismatch`.
+- **Documentation:** when the feature ships, update both `README.md` and `README.ko.md` in the same commit with
+  matching sections describing WSL support.
+
+## Edge cases
+
+- **Mixed case in UNC prefix and distro name:** `\\WSL.LOCALHOST\ubuntu\…` and `\\wsl.localhost\Ubuntu\…` must map
+  to the same worker and the same saved repository entry. Resolve the canonical distro name via `wsl.exe -l -q`
+  (UTF-16LE output on Windows — decode explicitly rather than assuming UTF-8).
+- **Windows path passed to a WSL repository (`worktree_add`, `worktree_suggest`):** reject with `wsl-path-mismatch`
+  (or ignore Windows `worktreeBase` in `worktree_suggest`) so `git worktree add` never creates a worktree across
+  the `/mnt/c` boundary by accident.
+- **Different distribution path passed to a WSL repository:** e.g. creating a worktree in `Debian` from a repository
+  in `Ubuntu` — reject with `wsl-path-mismatch`.
+- **Distribution root (`\\wsl.localhost\Ubuntu`):** `open_repo` returns `not-found` / `git` error cleanly; folder
+  name extraction must not panic or return an empty string.
+- **`wsl.exe` output encoding:** `wsl.exe -l` writes UTF-16LE by default unless `WSL_UTF8=1` is set in the
+  environment. Always set `WSL_UTF8=1` when invoking `wsl.exe` for listing/probing, and strip any NUL bytes as a
+  fallback.
+- **Slow first boot of a stopped WSL distro:** cold-starting a stopped WSL2 VM can take 1–5 seconds. `open_repo`
+  already runs asynchronously on Tauri's thread pool; `repo_badges` should not cold-boot stopped distros
+  unexpectedly unless desired, or should apply a bounded startup timeout so opening the repository list stays
+  responsive.
+- **Stopped distro during `repo_badges`:** polling badges for registered repositories inside a stopped WSL distro
+  would boot that distro every time the user opens `Repos`. Decision to confirm during Phase 2: either query
+  `wsl.exe -l --running` first and show a "WSL stopped (open to start)" badge for stopped distros, or start on
+  demand with an opt-in. Skipping cold boot for stopped distros in `repo_badges` keeps `Repos` instant and avoids
+  waking idle VMs.
+- **Trash in WSL edit mode:** `trash::delete` on Linux moves files to `$XDG_DATA_HOME/Trash`
+  (`~/.local/share/Trash`). If that fails (for instance on a read-only or unusual mount), return the existing `io`
+  error and never silently unlink.
+- **Symlinks inside WSL:** resolved entirely by Linux `dunce::canonicalize` / `edit::real` inside `ctxcairn-wsl`,
+  so `dir_list`, `work_watch_plan`, `Manager::open`, and `worktrees::remove` behave identically to native Linux.
+- **Spaces and non-ASCII (Hangul) paths inside WSL:** UTF-8 end to end over NDJSON; never pass paths through shell
+  word splitting (`wsl.exe --exec` avoids shell interpolation for arguments, and bootstrap scripts quote paths or
+  pass them via positional args `"$1"`).
+
+## Tests
+
+- **Path conversion unit tests (run on all OSes):**
+  - `\\wsl.localhost\Ubuntu\home\hana\repo`, `\\wsl$\Ubuntu\home\hana\repo`,
+    `\\?\UNC\wsl.localhost\Ubuntu\home\hana\repo`, mixed case, trailing slashes, spaces, Hangul segments, distro
+    root, and non-WSL UNC paths (`\\server\share\repo`) left untouched.
+  - Round-trip rewrite tests for every DTO containing paths (`Summary`, `RowRef`, `BranchInfo`, `WorktreeInfo`,
+    `WorktreeRemovePreview`, `DirEntryDto`, `RepoBadge`).
+- **NDJSON protocol & router tests (run on Linux and Windows without needing WSL):**
+  - Spawn the native `ctxcairn-wsl` binary directly as a child process over stdio in integration tests (using a
+    pluggable transport trait behind `WslWorker`), testing concurrent RPCs, event streaming (`RepoChanged`,
+    `WorkChanged`, `WorktreesChanged`), session ID remapping, `AuthPrompt` / `auth_answer` round trip, `repo_badges`
+    fan-out/fan-in across two mock workers + local manager, and clean failure with `wsl-disconnected` when the
+    child process is killed mid-flight.
+- **Windows + WSL manual / CI smoke test:**
+  - Open a repository inside an active WSL distro, verify graph speed, staging/commit with a POSIX hook,
+    worktree create/open/lock/remove/repair, edit-mode file save/rename/delete, external terminal changes raising
+    live watcher events, HTTPS/SSH askpass dialog in NAT mode, and recovery after `wsl --shutdown`.
+
+## Phases
+
+Each phase leaves local Windows, macOS, and Linux behavior unchanged.
+
+1. **Core protocol, worker, and single-repository support:**
+   - `WslPath` parser/normalizer and DTO path rewriter.
+   - `crates/ctxcairn-wsl` headless binary with NDJSON stdio server and embedded askpass helper.
+   - Windows `Router` in `src-tauri` with session ID mapping, event forwarding, and `AuthPrompt` routing.
+   - `open_repo`, graph, diff, staging/commit, branch/remote ops, undo, edit mode, and live `inotify` watchers
+     working inside WSL.
+   - Protocol and router integration tests using direct stdio spawning (no WSL required in CI).
+2. **Worktrees, repository list, and UI polish:**
+   - `repo_badges` fan-out/fan-in (respecting stopped distros without unintended cold boots), `repo_scan`,
+     `repo_clone`, and `open_sessions` merging.
+   - Worktree create/open/remove/lock/prune/repair path rewriting and cross-OS `worktreeBase` handling.
+   - `WSL · <distro>` pill in top bar and `Repos.tsx`; localized strings (`en.ts`, `ko.ts`) for WSL errors.
+3. **Packaging, lifecycle hardening, and discovery:**
+   - CI `musl` cross-build of `ctxcairn-wsl` bundled in Windows Tauri resources and automatic cached bootstrap into
+     each distro.
+   - Idle worker shutdown and `wsl --shutdown` disconnect recovery.
+   - `wsl_distros` quick entry in `Repos.tsx` and synced `README.md` / `README.ko.md` documentation.
