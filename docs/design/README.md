@@ -13,4 +13,4 @@ Each document covers:
 
 | Feature | Document | Status |
 |---|---|---|
-| Worktrees | [worktrees.md](worktrees.md) | Phase 0 done |
+| Worktrees | [worktrees.md](worktrees.md) | Phases 0–1 done |

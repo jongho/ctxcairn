@@ -41,7 +41,7 @@ const MAX_LINE_BYTES: usize = 5000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
-    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes`
+    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held`
     pub code: &'static str,
     pub message: String,
 }
@@ -132,6 +132,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "apply_lines" => crate::work::apply_lines(s, args(input)?),
         "commit" => crate::work::commit(s, args(input)?),
         "branches" => json(crate::remote::branch_list(s)?),
+        "worktrees" => json(crate::worktrees::list(s)),
         "branch_create" => crate::remote::branch_create(s, args(input)?),
         "branch_switch" => crate::remote::branch_switch(s, args(input)?),
         "branch_delete" => crate::remote::branch_delete(s, args(input)?),
@@ -256,6 +257,7 @@ fn kind_name(kind: RefKind) -> &'static str {
         RefKind::Branch => "branch",
         RefKind::Remote => "remote",
         RefKind::Tag => "tag",
+        RefKind::Worktree => "worktree",
     }
 }
 
@@ -281,6 +283,7 @@ fn summary(session: &Session, snapshot: &Snapshot) -> Summary {
                 kind: kind_name(r.kind).to_owned(),
                 target: r.target.to_string(),
                 hidden: r.hidden,
+                worktree: r.worktree.clone(),
             })
             .collect(),
         filter: snapshot.filter.clone(),

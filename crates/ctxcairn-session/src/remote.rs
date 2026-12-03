@@ -28,6 +28,16 @@ pub(crate) fn classify(error: GitError) -> ApiError {
             {
                 // Working changes collide with the switch or pull. git backs off without changing anything.
                 "local-changes"
+            } else if has("already used by worktree at")
+                || has("is already checked out at")
+                || has("used by worktree at")
+                || has("checked out at '")
+            {
+                // The branch is checked out in another worktree, so git won't switch to or delete it here.
+                "branch-in-worktree"
+            } else if has(".lock': File exists") || (has("Unable to create '") && has(".lock'")) {
+                // Another git command (perhaps another worktree's) holds a lock in the shared git folder.
+                "lock-held"
             } else if has("divergent branches") || has("Not possible to fast-forward") {
                 // My commits and the remote's have diverged and no reconcile method is configured. The UI asks which.
                 "pull-diverged"
@@ -54,6 +64,12 @@ pub fn branch_list(session: &Session) -> Api<BranchList> {
     // Read in one go — git is not called per branch.
     let format = "--format=%(refname)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)";
     let out = git.run(&["for-each-ref", format, "refs/heads"], None).map_err(classify)?;
+    // Read from files rather than with `%(worktreepath)`, which older git versions don't know.
+    let elsewhere: Vec<(String, String)> = ctxcairn_graph::worktrees::list(&session.repo.to_thread_local())
+        .into_iter()
+        .filter(|w| !w.current)
+        .filter_map(|w| Some((w.head_ref?, w.path.display().to_string())))
+        .collect();
     let branches = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| {
@@ -74,6 +90,7 @@ pub fn branch_list(session: &Session) -> Api<BranchList> {
                 behind: number("behind").unwrap_or(0),
                 gone: track.contains("gone"),
                 current: head == "*",
+                worktree: elsewhere.iter().find(|(name, _)| name == full).map(|(_, path)| path.clone()),
             })
         })
         .collect();
@@ -374,6 +391,11 @@ mod tests {
         assert_eq!(classify(failed("git@h: Permission denied (publickey).")).code, "auth");
         assert_eq!(classify(failed("hint: You have divergent branches and need to specify how to reconcile them.")).code, "pull-diverged");
         assert_eq!(classify(failed("error: Your local changes to the following files would be overwritten by checkout:")).code, "local-changes");
+        assert_eq!(classify(failed("fatal: 'topic' is already used by worktree at '/tmp/wt'")).code, "branch-in-worktree");
+        assert_eq!(classify(failed("fatal: 'topic' is already checked out at '/tmp/wt'")).code, "branch-in-worktree");
+        assert_eq!(classify(failed("error: cannot delete branch 'topic' used by worktree at '/tmp/wt'")).code, "branch-in-worktree");
+        assert_eq!(classify(failed("error: cannot delete branch 'topic' checked out at '/tmp/wt'")).code, "branch-in-worktree");
+        assert_eq!(classify(failed("fatal: Unable to create '/tmp/r/.git/packed-refs.lock': File exists.")).code, "lock-held");
         assert_eq!(classify(failed("fatal: not a git repository")).code, "git");
         assert_eq!(classify(GitError::Cancelled).code, "cancelled");
     }

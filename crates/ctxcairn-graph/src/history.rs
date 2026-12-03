@@ -15,6 +15,8 @@ pub enum RefKind {
     Branch,
     Remote,
     Tag,
+    /// Another worktree's `HEAD`. Not a git ref: named `worktree:<path>` so it can be hidden like one.
+    Worktree,
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +28,8 @@ pub struct RefInfo {
     pub kind: RefKind,
     pub target: ObjectId,
     pub hidden: bool,
+    /// For a branch, the path of another worktree that has it checked out. For a worktree, its own path.
+    pub worktree: Option<String>,
 }
 
 /// Time per stage (ms). Kept in the struct because these numbers measure the performance budget.
@@ -170,7 +174,24 @@ pub(crate) fn read_refs(repo: &gix::Repository, hidden: &HashSet<String>) -> Res
             continue;
         }
         let hidden = hidden.contains(&full);
-        refs.push(RefInfo { full_name: full, name, kind, target: id, hidden });
+        refs.push(RefInfo { full_name: full, name, kind, target: id, hidden, worktree: None });
+    }
+    // Other worktrees' `HEAD`s are walked too, as `git log --all` does, so a commit made on a detached `HEAD` there
+    // shows up here. Their branches are marked with where they are checked out.
+    for wt in crate::worktrees::list(repo) {
+        if wt.current || wt.bare {
+            continue;
+        }
+        let path = wt.path.display().to_string();
+        if let Some(branch) = wt.head_ref.as_deref().and_then(|name| refs.iter_mut().find(|r| r.full_name == name)) {
+            branch.worktree = Some(path.clone());
+        }
+        let Some(id) = wt.head else { continue };
+        if !matches!(repo.find_header(id), Ok(h) if h.kind() == gix::object::Kind::Commit) {
+            continue;
+        }
+        let full = wt.ref_name();
+        refs.push(RefInfo { hidden: hidden.contains(&full), full_name: full, name: wt.name(), kind: RefKind::Worktree, target: id, worktree: Some(path) });
     }
     refs.sort_by(|a, b| a.full_name.cmp(&b.full_name));
 

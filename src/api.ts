@@ -39,6 +39,7 @@ import type { UndoResult } from "./bindings/UndoResult";
 import type { RememberedAuth } from "./bindings/RememberedAuth";
 import type { WorkStatus } from "./bindings/WorkStatus";
 import type { GitInfo } from "./bindings/GitInfo";
+import type { WorktreeInfo } from "./bindings/WorktreeInfo";
 
 export type { CommitDto, CommitFiles, DiffTokens, EventDto, FileDiffDto, FileInfo, FileKey, FileLines, FileSearch, Filter, Rows, SearchResult, Summary };
 export type { DiffHunk } from "./bindings/DiffHunk";
@@ -50,7 +51,7 @@ export type { WorkEntry } from "./bindings/WorkEntry";
 export type { BranchInfo } from "./bindings/BranchInfo";
 export type { ConflictSegment } from "./bindings/ConflictSegment";
 export type { RepoState } from "./bindings/RepoState";
-export type { GitInfo };
+export type { GitInfo, WorktreeInfo };
 export type { BranchList, CommitResult, ConflictFile, MergePreview, DirEntryDto, FileCommit, FileHistory, GrepResult, MdRendered, OpHistory, OpResult, RememberedAuth, LineMark, LineMarks, RepoBadge, ReplaceResult, TextFile, TextView, UndoResult, WorkStatus };
 
 export type ConflictPick = "ours" | "theirs" | "both" | "both-theirs-first" | "base" | "text";
@@ -142,6 +143,7 @@ export const api = {
   ) => rpc<WorkStatus>("apply_lines", { session, path, action, context, token, lines }),
   commit: (session: number, message: string, amend: boolean) => rpc<CommitResult>("commit", { session, message, amend }),
   branches: (session: number) => rpc<BranchList>("branches", { session }),
+  worktrees: (session: number) => rpc<WorktreeInfo[]>("worktrees", { session }),
   branchCreate: (session: number, name: string, at: string | null, doSwitch: boolean) =>
     rpc<OpResult>("branch_create", { session, name, at, switch: doSwitch }),
   branchSwitch: (session: number, name: string) => rpc<OpResult>("branch_switch", { session, name }),

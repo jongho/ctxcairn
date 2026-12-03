@@ -365,6 +365,117 @@ fn linked_worktree_head_change_raises_repo_changed() {
     wait_for(|e| matches!(e, Event::WorkChanged { .. }), "work-changed after the worktree's index changed");
 }
 
+/// Waits until an event matching `want` has arrived.
+fn wait_for(events: &Mutex<Vec<Event>>, want: impl Fn(&Event) -> bool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !events.lock().unwrap().iter().any(&want) {
+        assert!(Instant::now() < deadline, "{what} didn't arrive within 5 s");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn worktrees_are_listed_drawn_and_hideable() {
+    let o = open("worktrees");
+    let wt = o.fixture.dir.join("linked");
+    let wt_arg = wt.to_str().unwrap();
+    o.fixture.git(&["worktree", "add", "-q", wt_arg, "topic/a"]);
+    // A commit only the linked worktree's detached HEAD reaches.
+    o.fixture.git(&["-C", wt_arg, "switch", "-q", "--detach"]);
+    std::fs::write(wt.join("only-here.txt"), "x\n").unwrap();
+    o.fixture.git(&["-C", wt_arg, "add", "only-here.txt"]);
+    o.fixture.git(&["-C", wt_arg, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Only on the linked worktree"]);
+    std::fs::write(wt.join("dirty.txt"), "y\n").unwrap();
+    let only = o.fixture.git_text(&["-C", wt_arg, "rev-parse", "HEAD"]).trim().to_owned();
+
+    // Listed: main first and current, then the linked one with its change count.
+    let list = o.call("worktrees", json!({})).unwrap();
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[0]["main"].as_bool(), list[0]["current"].as_bool(), list[0]["branch"].as_str()), (Some(true), Some(true), Some("main")));
+    assert_eq!(list[0]["changes"], Value::Null);
+    assert_eq!(list[1]["path"].as_str().map(std::path::Path::new), Some(wt.as_path()));
+    assert_eq!((list[1]["name"].as_str(), list[1]["branch"].as_str()), (Some("linked"), None));
+    assert_eq!((list[1]["nested"].as_bool(), list[1]["hidden"].as_bool()), (Some(true), Some(false)));
+    assert_eq!(list[1]["changes"], 1);
+
+    // Drawn: the commit only the other worktree's HEAD reaches is in the graph, with a worktree badge.
+    let want = o.summary["commits"].as_u64().unwrap() + 1;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let s = loop {
+        let s = o.call("summary", json!({})).unwrap();
+        if s["commits"] == want {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "the other worktree's commit wasn't drawn within 5 s: {}", s["commits"]);
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let badge = s["refs"].as_array().unwrap().iter().find(|r| r["kind"] == "worktree").expect("a worktree ref").clone();
+    assert_eq!((badge["name"].as_str(), badge["target"].as_str()), (Some("linked"), Some(only.as_str())));
+    let row = o.call("locate", json!({ "ids": [only] })).unwrap()["rows"][0].as_u64().unwrap();
+    let rows = o.call("graph_rows", json!({ "generation": s["generation"], "offset": row, "limit": 1 })).unwrap();
+    assert!(rows["rows"][0]["refs"].as_array().unwrap().iter().any(|r| r["kind"] == "worktree" && r["name"] == "linked"));
+
+    // Hideable like a branch: the commit leaves the graph.
+    let hidden = o.call("set_view", json!({ "hidden": [badge["fullName"]] })).unwrap();
+    assert_eq!(hidden["commits"], o.summary["commits"]);
+    assert_eq!(o.call("worktrees", json!({})).unwrap()[1]["hidden"], true);
+}
+
+#[test]
+fn branches_checked_out_elsewhere_are_marked_and_refused() {
+    let o = open("worktree-branch");
+    let wt = o.fixture.dir.join("linked");
+    o.fixture.git(&["worktree", "add", "-q", wt.to_str().unwrap(), "topic/a"]);
+
+    let list = o.call("branches", json!({})).unwrap();
+    let by_name = |name: &str| list["branches"].as_array().unwrap().iter().find(|b| b["name"] == name).unwrap().clone();
+    assert_eq!(by_name("topic/a")["worktree"].as_str().map(std::path::Path::new), Some(wt.as_path()));
+    assert_eq!(by_name("topic/b")["worktree"], Value::Null);
+    // The current branch is checked out here, not elsewhere.
+    assert_eq!(by_name("main")["worktree"], Value::Null);
+    // The graph learns of the new worktree from the watcher.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let refs = o.call("summary", json!({})).unwrap()["refs"].clone();
+        let topic = refs.as_array().unwrap().iter().find(|r| r["fullName"] == "refs/heads/topic/a").unwrap().clone();
+        if topic["worktree"].as_str().map(std::path::Path::new) == Some(wt.as_path()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "topic/a wasn't marked within 5 s: {topic}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    assert_eq!(o.call("branch_switch", json!({ "name": "topic/a" })).unwrap_err().code, "branch-in-worktree");
+    assert_eq!(o.call("branch_delete", json!({ "name": "topic/a", "force": true })).unwrap_err().code, "branch-in-worktree");
+}
+
+#[test]
+fn other_worktrees_head_changes_reach_the_main_session_but_their_index_does_not() {
+    let o = open("worktree-watch");
+    let wt = o.fixture.dir.join("linked");
+    let wt_arg = wt.to_str().unwrap();
+    // Added after the session opened: `<common>/worktrees` didn't exist yet.
+    o.fixture.git(&["worktree", "add", "-q", wt_arg, "topic/a"]);
+    wait_for(&o.events, |e| matches!(e, Event::WorktreesChanged { .. }), "worktrees-changed after adding a worktree");
+
+    // Their index: nothing for this session.
+    std::thread::sleep(Duration::from_millis(600));
+    o.events.lock().unwrap().clear();
+    std::fs::write(wt.join("staged.txt"), "y\n").unwrap();
+    o.fixture.git(&["-C", wt_arg, "add", "staged.txt"]);
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(o.events.lock().unwrap().is_empty(), "another worktree's index raised {:?}", o.events.lock().unwrap());
+
+    // Their HEAD: the worktree list and the branch markers change.
+    o.fixture.git(&["-C", wt_arg, "switch", "-q", "topic/b"]);
+    wait_for(&o.events, |e| matches!(e, Event::WorktreesChanged { .. }), "worktrees-changed after another worktree switched");
+    wait_for(&o.events, |e| matches!(e, Event::RepoChanged { .. }), "repo-changed after a branch moved to another worktree");
+    let refs = o.call("summary", json!({})).unwrap()["refs"].clone();
+    let marked = |name: &str| refs.as_array().unwrap().iter().find(|r| r["fullName"] == name).unwrap()["worktree"].is_string();
+    assert!(marked("refs/heads/topic/b") && !marked("refs/heads/topic/a"));
+}
+
 #[test]
 fn two_sessions_do_not_mix() {
     let a = open("mix-a");

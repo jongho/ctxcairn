@@ -3,7 +3,7 @@
 /**
  * Events the core sends to the UI.
  */
-export type EventDto = { "type": "repoChanged", session: number, generation: number, } | { "type": "workChanged", session: number, } | { "type": "authPrompt", id: number, 
+export type EventDto = { "type": "repoChanged", session: number, generation: number, } | { "type": "workChanged", session: number, } | { "type": "worktreesChanged", session: number, } | { "type": "authPrompt", id: number, 
 /**
  * `username` (password is collected too) · `password` · `passphrase` · `confirm` · `other`
  */

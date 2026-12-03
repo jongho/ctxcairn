@@ -2,6 +2,10 @@
 
 export type RefDto = { fullName: string, name: string, 
 /**
- * `branch` · `remote` · `tag`
+ * `branch` · `remote` · `tag` · `worktree` (another worktree's `HEAD`, named `worktree:<path>`)
  */
-kind: string, target: string, hidden: boolean, head: boolean, };
+kind: string, target: string, hidden: boolean, head: boolean, 
+/**
+ * For a branch, the path of another worktree that has it checked out. For a worktree, its own path.
+ */
+worktree: string | null, };

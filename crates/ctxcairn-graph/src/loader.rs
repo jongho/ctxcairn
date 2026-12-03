@@ -606,7 +606,8 @@ pub(crate) fn fingerprint(refs: &[RefInfo], head_ref: Option<&str>, head: Option
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for r in refs {
-        (&r.full_name, r.target.as_bytes(), r.hidden).hash(&mut hasher);
+        // Where a branch is checked out shows in the branch list, so moving it counts as a change too.
+        (&r.full_name, r.target.as_bytes(), r.hidden, &r.worktree).hash(&mut hasher);
     }
     head_ref.hash(&mut hasher);
     head.hash(&mut hasher);

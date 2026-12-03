@@ -8,4 +8,8 @@ upstream: string | null, ahead: number, behind: number,
 /**
  * The upstream remote branch is gone.
  */
-gone: boolean, current: boolean, };
+gone: boolean, current: boolean, 
+/**
+ * The path of another worktree that has this branch checked out. git won't switch to or delete it here.
+ */
+worktree: string | null, };

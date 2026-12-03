@@ -32,11 +32,13 @@ impl Filter {
 pub struct RefDto {
     pub full_name: String,
     pub name: String,
-    /// `branch` · `remote` · `tag`
+    /// `branch` · `remote` · `tag` · `worktree` (another worktree's `HEAD`, named `worktree:<path>`)
     pub kind: String,
     pub target: String,
     pub hidden: bool,
     pub head: bool,
+    /// For a branch, the path of another worktree that has it checked out. For a worktree, its own path.
+    pub worktree: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -402,6 +404,8 @@ pub struct BranchInfo {
     /// The upstream remote branch is gone.
     pub gone: bool,
     pub current: bool,
+    /// The path of another worktree that has this branch checked out. git won't switch to or delete it here.
+    pub worktree: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -598,6 +602,34 @@ pub struct GrepResult {
     pub truncated: bool,
 }
 
+/// One worktree of the open repository.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WorktreeInfo {
+    pub path: String,
+    /// Folder name.
+    pub name: String,
+    /// Short branch name. None when detached.
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    /// The main working folder, or the bare repository itself.
+    pub main: bool,
+    /// The worktree this session has open.
+    pub current: bool,
+    pub bare: bool,
+    /// Lock reason; empty when locked without one. None when not locked.
+    pub locked: Option<String>,
+    /// git may prune it: its folder is gone or its link can't be read.
+    pub prunable: bool,
+    /// Inside the main worktree's working folder.
+    pub nested: bool,
+    /// Its `HEAD` is hidden from the graph.
+    pub hidden: bool,
+    /// Changed files. None for the current worktree (the UI has its status already), a bare one, or a missing folder.
+    pub changes: Option<u32>,
+}
+
 /// What to show in the repository list. Read without opening a session.
 #[derive(Debug, Clone, Default, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -718,6 +750,9 @@ pub enum EventDto {
     /// The index or HEAD changed. Time to reread the working-folder status.
     #[serde(rename_all = "camelCase")]
     WorkChanged { session: u32 },
+    /// Another worktree of the repository switched branches, or a worktree was added or removed.
+    #[serde(rename_all = "camelCase")]
+    WorktreesChanged { session: u32 },
     /// git is asking for a password. Show a dialog, then reply with `auth_answer` or `auth_cancel`.
     #[serde(rename_all = "camelCase")]
     AuthPrompt {

@@ -1,7 +1,7 @@
 // Screen assembly. Holds one repository's state (summary, selection, filter, search) and connects the panels.
 
 import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { ApiError, api, type BranchList, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus } from "./api";
+import { ApiError, api, type BranchList, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, formatNumber, type Language, languages, t } from "./i18n";
 import { type Mode, setSettings, settings, type Theme } from "./settings";
@@ -100,6 +100,7 @@ export default function App() {
   const [workFile, setWorkFile] = createSignal<WorkSelection>();
   const [confirming, setConfirming] = createSignal<ConfirmRequest>();
   const [branches, setBranches] = createSignal<BranchList>();
+  const [worktrees, setWorktrees] = createSignal<WorktreeInfo[]>([]);
   // Operation history and the next operations to undo/redo.
   const [ops, setOps] = createSignal<OpHistory>();
   const [showHistory, setShowHistory] = createSignal(false);
@@ -135,6 +136,8 @@ export default function App() {
     auth: "error.auth",
     "push-rejected": "error.pushRejected",
     "local-changes": "error.localChanges",
+    "branch-in-worktree": "error.branchInWorktree",
+    "lock-held": "error.lockHeld",
     busy: "error.busy",
     changed: "error.changed",
     "no-worktree": "error.noWorktree",
@@ -246,6 +249,19 @@ export default function App() {
     });
   }
 
+  /// Rereads the worktree list. Only on opening and when the worktrees change — each other worktree costs a `git status`.
+  async function refreshWorktrees() {
+    const s = summary();
+    if (!s) return setWorktrees([]);
+    try {
+      const list = await api.worktrees(s.session);
+      if (summary()?.session === s.session) setWorktrees(list);
+    } catch (e) {
+      setWorktrees([]);
+      console.error("worktrees", e);
+    }
+  }
+
   async function refreshWork() {
     const s = summary();
     if (!s) return;
@@ -320,11 +336,13 @@ export default function App() {
         setQuery(view?.query ?? "");
         setHits([]);
         setWork(undefined);
+        setWorktrees([]);
         setWorkMode(view?.workMode ?? false);
         setWorkFile(undefined);
         setShowRepos(false);
       });
       void refreshWork();
+      void refreshWorktrees();
       setSettings("lastRepo", next.path);
       registerRepo(next.path);
       touchRepo(next.path);
@@ -785,6 +803,11 @@ export default function App() {
       }
       if (!s || event.session !== s.session) return;
       if (event.type === "workChanged") return void refreshWork();
+      if (event.type === "worktreesChanged") {
+        // Branch markers come with the branch list.
+        void refreshWorktrees();
+        return void api.branches(s.session).then(setBranches, () => undefined);
+      }
       if (event.type === "jobProgress") return void setJob((j) => j && { ...j, phase: event.phase, percent: event.percent });
       if (event.type !== "repoChanged" || event.generation <= s.generation) return;
       try {
@@ -1183,6 +1206,8 @@ export default function App() {
                   <Sidebar
                     summary={s()}
                     branches={branches()}
+                    worktrees={worktrees()}
+                    currentChanges={work() && (["staged", "unstaged", "untracked", "conflicted"] as const).reduce((n, k) => n + work()![k].length, 0)}
                     newAt={selected()?.id.slice(0, 8)}
                     busy={opBusy()}
                     selectedCommit={workMode() ? undefined : selected()?.id}

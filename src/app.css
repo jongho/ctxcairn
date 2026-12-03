@@ -30,6 +30,7 @@
   --ref-branch: #2f6fca;
   --ref-remote: #6b7480;
   --ref-tag: #a8791a;
+  --ref-worktree: #1b7a6e;
   /* Colors for changed file and folder names in the tree. */
   --git-modified: #9a6700;
   --git-added: #1a7f37;
@@ -81,6 +82,7 @@
     --ref-branch: #2f6fca;
     --ref-remote: #55606c;
     --ref-tag: #96690f;
+    --ref-worktree: #1b7a6e;
     --git-modified: #e2c08d;
     --git-added: #73c991;
     --git-conflict: #f07c78;
@@ -127,6 +129,7 @@
   --ref-branch: #2f6fca;
   --ref-remote: #55606c;
   --ref-tag: #96690f;
+  --ref-worktree: #1b7a6e;
   --git-modified: #e2c08d;
   --git-added: #73c991;
   --git-conflict: #f07c78;
@@ -624,6 +627,27 @@ button.link:active:not(:disabled),
   background: var(--row-alt);
 }
 
+/* A branch checked out in another worktree. git won't switch to or delete it here. */
+.in-worktree {
+  display: inline-flex;
+  color: var(--ref-worktree);
+}
+
+/* Keeps worktree rows without a checkbox (the one being viewed) aligned with the others. */
+.sidebar .checkbox-space {
+  flex: none;
+  width: 13px;
+  margin: 3px 3px 3px 4px;
+}
+
+.worktree-branch {
+  font-size: 11px;
+}
+
+.sidebar .worktrees li.head .worktree-branch {
+  font-weight: 400;
+}
+
 /* ── Commit details ─────────────────────────────── */
 
 .detail {
@@ -699,6 +723,10 @@ code {
 
 .badge-tag {
   background: var(--ref-tag);
+}
+
+.badge-worktree {
+  background: var(--ref-worktree);
 }
 
 .files header {
@@ -3096,6 +3124,21 @@ kbd {
 
 .branch-name.remote {
   color: var(--dim);
+}
+
+/* Checked out in another worktree: listed so it isn't a mystery, but it can't be picked. */
+.branch-switch li.elsewhere {
+  cursor: default;
+}
+
+.branch-switch li.elsewhere .branch-name {
+  color: var(--dim);
+}
+
+.branch-switch li.elsewhere .branch-note {
+  color: var(--ref-worktree);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .branch-note {

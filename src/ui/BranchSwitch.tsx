@@ -1,5 +1,6 @@
 // Branch switch dialog. Opens from the branch button at the top — so in any mode you can see the current branch and move right away.
 // Type to narrow by name and press Enter to switch. Picking a remote-only branch goes to a local branch tracking it.
+// A branch checked out in another worktree is listed but can't be picked: git won't check it out twice.
 
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { BranchList, Summary } from "../api";
@@ -12,6 +13,8 @@ interface Item {
   remote: boolean;
   current: boolean;
   note: string;
+  /** Path of another worktree that has it checked out. */
+  elsewhere: string | null;
 }
 
 export default function BranchSwitch(props: { branches: BranchList; refs: Summary["refs"]; onPick: (name: string) => void; onClose: () => void }) {
@@ -25,12 +28,14 @@ export default function BranchSwitch(props: { branches: BranchList; refs: Summar
       name: b.name,
       remote: false,
       current: b.current,
-      note: [b.ahead ? `↑${b.ahead}` : "", b.behind ? `↓${b.behind}` : "", b.gone ? t("branch.gone") : (b.upstream ?? t("branch.noUpstream"))].filter(Boolean).join(" "),
+      elsewhere: b.worktree,
+      // The folder name keeps the note short; the full path is the row's tooltip.
+      note: b.worktree ? t("branch.inWorktree", { path: b.worktree.split(/[\\/]/).filter(Boolean).pop() ?? b.worktree }) : [b.ahead ? `↑${b.ahead}` : "", b.behind ? `↓${b.behind}` : "", b.gone ? t("branch.gone") : (b.upstream ?? t("branch.noUpstream"))].filter(Boolean).join(" "),
     }));
     // Remote branches already tracked by a local branch are excluded. Showing the same thing twice is confusing.
     const remotes: Item[] = props.refs
       .filter((r) => r.kind === "remote" && !r.name.endsWith("/HEAD") && !tracked.has(r.name))
-      .map((r) => ({ name: r.name, remote: true, current: false, note: t("branch.remoteOnly") }));
+      .map((r) => ({ name: r.name, remote: true, current: false, elsewhere: null, note: t("branch.remoteOnly") }));
     const all = [...locals, ...remotes];
     const q = query().trim();
     if (!q) return all;
@@ -44,6 +49,7 @@ export default function BranchSwitch(props: { branches: BranchList; refs: Summar
   function pick(item: Item | undefined) {
     if (!item) return;
     if (item.current) return props.onClose();
+    if (item.elsewhere) return;
     props.onPick(item.name);
   }
 
@@ -71,7 +77,12 @@ export default function BranchSwitch(props: { branches: BranchList; refs: Summar
           <Show when={items().length > 0} fallback={<li class="dim">{t("branch.noMatch")}</li>}>
             <For each={items()}>
               {(item, i) => (
-                <li classList={{ on: at() === i(), current: item.current }} onMouseEnter={() => setAt(i())} onClick={() => pick(item)}>
+                <li
+                  classList={{ on: at() === i(), current: item.current, elsewhere: !!item.elsewhere }}
+                  title={item.elsewhere ?? undefined}
+                  onMouseEnter={() => setAt(i())}
+                  onClick={() => pick(item)}
+                >
                   <span class="branch-check">{item.current ? <Icon name="check" size={12} /> : ""}</span>
                   <span class="branch-name" classList={{ remote: item.remote }}>
                     {item.name}

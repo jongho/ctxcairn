@@ -94,6 +94,8 @@ pub struct Session {
     /// Changed-file list of the last commit viewed. Avoids redoing the tree diff each time one file is picked.
     pub changes: Mutex<Option<(String, Arc<Vec<FileChange>>)>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// `<common>/worktrees` is being watched. It only exists once a linked worktree has been added.
+    worktrees_watched: AtomicBool,
     /// Working-folder watcher. Dropped when the user turns it off or the window is hidden.
     work_watcher: Mutex<Option<notify::RecommendedWatcher>>,
     /// Present only with a working folder. Bare repositories have no write features.
@@ -164,6 +166,7 @@ impl Session {
             open_diff: Mutex::new(None),
             changes: Mutex::new(None),
             watcher: Mutex::new(None),
+            worktrees_watched: AtomicBool::new(false),
             work_watcher: Mutex::new(None),
             git,
             oplog,
@@ -373,49 +376,109 @@ impl Session {
     }
 
     /// Watches `.git`. Changes are batched and reread once — frequent refreshes mean slowness.
+    ///
+    /// Other worktrees' git folders (`<common>/worktrees/<id>/`) are watched too, but only their `HEAD` and the
+    /// worktrees coming and going matter here. Their index changes often and has nothing to do with this session.
     fn watch(self: &Arc<Self>, emit: Emit) {
-        let (tx, rx) = mpsc::channel::<()>();
+        let repo = self.repo.to_thread_local();
+        let common_dir = std::path::absolute(repo.current_dir().join(repo.common_dir())).unwrap_or_else(|_| repo.common_dir().to_owned());
+        let own_dir = std::path::absolute(repo.current_dir().join(repo.git_dir())).unwrap_or_else(|_| repo.git_dir().to_owned());
+        let worktrees_dir = common_dir.join("worktrees");
+
+        let (tx, rx) = mpsc::channel::<Change>();
+        let others = worktrees_dir.clone();
+        // A linked worktree's own git folder sits among the others but is this session's.
+        let own = (own_dir != common_dir).then(|| own_dir.clone());
         let handler = move |event: notify::Result<notify::Event>| {
             let Ok(event) = event else { return };
             // Reads are not changes. Checking refs after an event opens them, which would otherwise set off another check.
             if is_read(&event.kind) {
                 return;
             }
-            let relevant = event.paths.iter().any(|p| {
+            for p in &event.paths {
                 let s = p.to_string_lossy();
                 // Lock files and the object store are unrelated to the graph and noisy.
-                !s.ends_with(".lock") && !s.contains("/objects/") && !s.contains("\\objects\\")
-            });
-            if relevant {
-                let _ = tx.send(());
+                if s.ends_with(".lock") || s.contains("/objects/") || s.contains("\\objects\\") {
+                    continue;
+                }
+                let change = if p == &others {
+                    // The folder holding linked worktrees appeared or went away.
+                    Change::Worktrees
+                } else if p.starts_with(&others) && !own.as_ref().is_some_and(|own| p.starts_with(own)) {
+                    match p.strip_prefix(&others).map(|rest| rest.components().count()) {
+                        // A worktree was added or removed.
+                        Ok(1) => Change::Worktrees,
+                        // Another worktree's `HEAD` — not `logs/HEAD` or anything deeper.
+                        Ok(2) if p.file_name().is_some_and(|n| n == "HEAD") => Change::Worktrees,
+                        _ => continue,
+                    }
+                } else {
+                    Change::Repo
+                };
+                let _ = tx.send(change);
             }
         };
         let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
-        let repo = self.repo.to_thread_local();
-        let common_dir = repo.common_dir().to_owned();
         let _ = watcher.watch(&common_dir, notify::RecursiveMode::NonRecursive);
         let _ = watcher.watch(&common_dir.join("refs"), notify::RecursiveMode::Recursive);
         // A linked worktree keeps its own HEAD and index in `<common>/worktrees/<id>/`, apart from the shared refs.
-        if repo.git_dir() != common_dir {
-            let _ = watcher.watch(repo.git_dir(), notify::RecursiveMode::NonRecursive);
+        if own_dir != common_dir {
+            let _ = watcher.watch(&own_dir, notify::RecursiveMode::NonRecursive);
         }
         *self.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
+        self.watch_worktrees(&worktrees_dir);
 
         let weak: Weak<Self> = Arc::downgrade(self);
         std::thread::spawn(move || {
             // When the session closes and the watcher is dropped, the channel disconnects and the thread ends.
-            while rx.recv().is_ok() {
+            while let Ok(first) = rx.recv() {
                 std::thread::sleep(Duration::from_millis(250));
-                while rx.try_recv().is_ok() {}
+                let (mut repo, mut worktrees) = (first == Change::Repo, first == Change::Worktrees);
+                while let Ok(next) = rx.try_recv() {
+                    repo |= next == Change::Repo;
+                    worktrees |= next == Change::Worktrees;
+                }
                 let Some(session) = weak.upgrade() else { break };
+                if worktrees {
+                    // The folder may have just been created by the first `git worktree add`.
+                    session.watch_worktrees(&worktrees_dir);
+                }
+                // Other worktrees' `HEAD`s are walked by the graph too, so either kind can change it.
                 if let Ok(Some(snapshot)) = session.refresh_if_changed() {
                     emit(Event::RepoChanged { session: session.id, generation: snapshot.generation });
                 }
-                // Even a change unrelated to the graph (index) may have changed the working-folder status.
-                emit(Event::WorkChanged { session: session.id });
+                if repo {
+                    // Even a change unrelated to the graph (index) may have changed the working-folder status.
+                    emit(Event::WorkChanged { session: session.id });
+                }
+                if worktrees {
+                    emit(Event::WorktreesChanged { session: session.id });
+                }
             }
         });
     }
+
+    /// Adds the watch on `<common>/worktrees` once the folder exists.
+    fn watch_worktrees(&self, dir: &std::path::Path) {
+        if self.worktrees_watched.load(Ordering::SeqCst) || !dir.is_dir() {
+            return;
+        }
+        let mut slot = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(watcher) = slot.as_mut()
+            && watcher.watch(dir, notify::RecursiveMode::Recursive).is_ok()
+        {
+            self.worktrees_watched.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// What a repository-watcher event touched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// This worktree's git folder or the shared refs.
+    Repo,
+    /// Another worktree's `HEAD`, or the set of worktrees.
+    Worktrees,
 }
 
 impl Session {

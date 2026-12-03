@@ -1,10 +1,11 @@
-// Branch, remote, and tag lists. Clicking a name goes to that commit; checkboxes toggle it in the graph.
+// Branch, remote, tag, and worktree lists. Clicking a name goes to that commit; checkboxes toggle it in the graph.
 // Branches are created, switched, renamed, and deleted here.
 
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { BranchInfo, BranchList, RefDto, Summary } from "../api";
+import type { BranchInfo, BranchList, RefDto, Summary, WorktreeInfo } from "../api";
 import { type MessageKey, t } from "../i18n";
 import { copyText, type MenuItem } from "./ContextMenu";
+import Icon from "./Icon";
 
 export interface BranchActions {
   create: (name: string, doSwitch: boolean) => void;
@@ -18,6 +19,10 @@ export interface BranchActions {
 interface Props {
   summary: Summary;
   branches: BranchList | undefined;
+  /** Worktrees of the repository. The group shows only when there is more than the main one. */
+  worktrees: WorktreeInfo[];
+  /** Changed files in the worktree being viewed, from its live status. */
+  currentChanges: number | undefined;
   /** Text indicating where a new branch starts (short id of the selected commit). Current position if absent. */
   newAt: string | undefined;
   busy: boolean;
@@ -53,6 +58,13 @@ export default function Sidebar(props: Props) {
   const shown = createMemo(() => props.summary.refs.filter(matches));
   const hidden = () => props.summary.refs.filter((r) => r.hidden).map((r) => r.fullName);
   const info = (ref: RefDto): BranchInfo | undefined => props.branches?.branches.find((b) => b.fullName === ref.fullName);
+  /// Another worktree has this branch checked out, so git won't switch to or delete it here.
+  const elsewhere = (ref: RefDto) => (ref.kind === "branch" ? ref.worktree : null);
+  /// The graph's ref for another worktree's `HEAD`. Absent for the one being viewed, or one with no commit.
+  const worktreeRef = (wt: WorktreeInfo) => props.summary.refs.find((r) => r.kind === "worktree" && r.worktree === wt.path);
+  const worktreesShown = createMemo(() =>
+    props.worktrees.filter((wt) => wt.name.toLowerCase().includes(pattern().trim().toLowerCase()) || (wt.branch ?? "").toLowerCase().includes(pattern().trim().toLowerCase())),
+  );
 
   function toggle(ref: RefDto) {
     const now = new Set(hidden());
@@ -73,7 +85,7 @@ export default function Sidebar(props: Props) {
     const can = !!props.branches && !props.busy;
     const items: (MenuItem | null)[] = [];
     if (ref.kind === "branch") {
-      items.push({ label: t("branch.switch"), disabled: !can || ref.head, run: () => props.actions.switchTo(ref.name) });
+      items.push({ label: t("branch.switch"), disabled: !can || ref.head || !!elsewhere(ref), run: () => props.actions.switchTo(ref.name) });
     } else if (ref.kind === "remote") {
       items.push({ label: t("menu.trackAndSwitch"), disabled: !can, run: () => props.actions.switchTo(ref.name) });
     }
@@ -84,7 +96,7 @@ export default function Sidebar(props: Props) {
     if (ref.kind === "branch") {
       items.push(null);
       items.push({ label: t("branch.rename"), disabled: !can, run: () => begin(ref.name) });
-      items.push({ label: t("branch.delete"), disabled: !can || ref.head, danger: true, run: () => props.actions.remove(ref.name) });
+      items.push({ label: t("branch.delete"), disabled: !can || ref.head || !!elsewhere(ref), danger: true, run: () => props.actions.remove(ref.name) });
     }
     items.push(null);
     items.push({ label: ref.hidden ? t("menu.show") : t("menu.hide"), run: () => toggle(ref) });
@@ -244,7 +256,7 @@ export default function Sidebar(props: Props) {
                               setPicked(ref.fullName);
                               props.onJump(ref.target);
                             }}
-                            onDblClick={() => group.kind !== "tag" && !ref.head && props.actions.switchTo(ref.name)}
+                            onDblClick={() => group.kind !== "tag" && !ref.head && !elsewhere(ref) && props.actions.switchTo(ref.name)}
                           >
                             <Show when={ref.head}>
                               <span class="head-mark" aria-hidden="true">
@@ -253,6 +265,13 @@ export default function Sidebar(props: Props) {
                             </Show>
                             {ref.name}
                           </button>
+                          <Show when={elsewhere(ref)}>
+                            {(path) => (
+                              <span class="in-worktree" title={t("branch.inWorktree", { path: path() })}>
+                                <Icon name="repo" size={11} />
+                              </span>
+                            )}
+                          </Show>
                           <Show when={info(ref)}>
                             {(b) => (
                               <span class="track">
@@ -272,7 +291,7 @@ export default function Sidebar(props: Props) {
                           </Show>
                           <Show when={props.branches && group.kind !== "tag"}>
                             <span class="ref-actions">
-                              <Show when={!ref.head}>
+                              <Show when={!ref.head && !elsewhere(ref)}>
                                 <button class="icon" title={t("branch.switch")} disabled={props.busy} onClick={() => props.actions.switchTo(ref.name)}>
                                   ⇄
                                 </button>
@@ -281,7 +300,7 @@ export default function Sidebar(props: Props) {
                                 <button class="icon" title={t("branch.rename")} disabled={props.busy} onClick={() => begin(ref.name)}>
                                   ✎
                                 </button>
-                                <Show when={!ref.head}>
+                                <Show when={!ref.head && !elsewhere(ref)}>
                                   <button class="icon" title={t("branch.delete")} disabled={props.busy} onClick={() => props.actions.remove(ref.name)}>
                                     ✕
                                   </button>
@@ -298,6 +317,74 @@ export default function Sidebar(props: Props) {
             );
           }}
         </For>
+        <Show when={props.worktrees.length > 1 && worktreesShown().length > 0}>
+          <section class="worktrees">
+            <h3>
+              {t("refs.worktrees")} <span class="dim">{worktreesShown().length}</span>
+            </h3>
+            <ul>
+              <For each={worktreesShown()}>
+                {(wt) => {
+                  const ref = () => worktreeRef(wt);
+                  const changes = () => (wt.current ? props.currentChanges : wt.changes) ?? 0;
+                  const title = () =>
+                    [
+                      wt.path,
+                      wt.current ? t("worktree.current") : "",
+                      wt.nested ? t("worktree.nested") : "",
+                      wt.locked != null ? (wt.locked ? t("worktree.lockedWhy", { reason: wt.locked }) : t("worktree.locked")) : "",
+                      wt.prunable ? t("worktree.prunable") : "",
+                    ]
+                      .filter(Boolean)
+                      .join("\n");
+                  return (
+                    <li
+                      classList={{
+                        head: wt.current,
+                        off: !!ref()?.hidden || wt.prunable,
+                        same: !wt.current && !ref()?.hidden && !!wt.head && wt.head === props.selectedCommit,
+                      }}
+                      aria-current={wt.current ? "true" : undefined}
+                      onContextMenu={(e) =>
+                        props.menu(e, [
+                          { label: t("menu.jump"), disabled: !wt.head || !!ref()?.hidden, run: () => wt.head && props.onJump(wt.head) },
+                          ...(ref() ? [null, { label: ref()!.hidden ? t("menu.show") : t("menu.hide"), run: () => toggle(ref()!) }] : []),
+                          null,
+                          { label: t("menu.copyPath"), run: () => copyText(wt.path) },
+                        ])
+                      }
+                    >
+                      <Show when={ref()} fallback={<span class="checkbox-space" />}>
+                        {(r) => <input type="checkbox" checked={!r().hidden} onChange={() => toggle(r())} title={t("refs.toggle")} />}
+                      </Show>
+                      <button class="ref-name" title={title()} disabled={!wt.head || !!ref()?.hidden} onClick={() => wt.head && props.onJump(wt.head)}>
+                        <Show when={wt.current}>
+                          <span class="head-mark" aria-hidden="true">
+                            ●
+                          </span>
+                        </Show>
+                        {wt.name}
+                        <span class="dim worktree-branch"> {wt.main ? `${wt.branch ?? t("worktree.detached")} · ${t("worktree.main")}` : (wt.branch ?? t("worktree.detached"))}</span>
+                      </button>
+                      <span class="track">
+                        <Show when={wt.locked != null}>
+                          <span class="dim" title={wt.locked ? t("worktree.lockedWhy", { reason: wt.locked }) : t("worktree.locked")}>
+                            <Icon name="auth" size={11} />
+                          </span>
+                        </Show>
+                        <Show when={changes() > 0}>
+                          <span class="repo-changes" title={t("worktree.changes", { count: changes() })}>
+                            ●{changes()}
+                          </span>
+                        </Show>
+                      </span>
+                    </li>
+                  );
+                }}
+              </For>
+            </ul>
+          </section>
+        </Show>
       </div>
     </aside>
   );

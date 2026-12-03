@@ -30,7 +30,7 @@ Out of scope:
 | Repository list | A repository and its worktrees form one entry; worktrees are listed when it is expanded. No separate favorites or groups for worktrees. | Keeps the list from filling up with worktrees. |
 | Worktrees made by other tools | Listed and drawn like any other, and can be hidden from the graph the same way branches are. | Tools may create many worktrees; showing them all by default must not crowd the graph. |
 | Name | English "Worktree", Korean "워크트리". | Korean UI already uses "작업 폴더" for the working folder, and "작업 트리" would read the same. |
-| Git version | No new minimum. Details older git versions don't report (lock reasons, prunable state) are simply not shown. | Exact version boundaries are checked during implementation. |
+| Git version | No new minimum. Reading worktrees needs no git command at all, and write commands use only options git has had for years, except `--relative-paths`, which is used only when supported. | Older git keeps working. |
 | Undoing worktree creation | Not supported. Add and remove are recorded in the history only. | Removing a worktree can lose files, which undo must never do silently. |
 | Deleting the branch on removal | Optional, off by default, offered only when the branch has no commits found nowhere else. | Removal shouldn't lose work by default. |
 
@@ -64,10 +64,11 @@ mean the working folder (`watchWorktree`, `no-worktree`, `Source::Worktree`) kee
 
 - **Done (phase 0):** `Session::watch` also watches a linked worktree's own git folder, so `HEAD` and index changes
   there raise `RepoChanged` and `WorkChanged`.
-- **Phase 1:** each session also watches `<common>/worktrees/` for the other worktrees. Events are filtered:
-  - Another worktree's `HEAD` changed: the graph is checked with `refresh_if_changed` (its roots include that `HEAD`,
-    see [Graph](#graph)), and `WorktreesChanged` is sent so branch markers and the worktree list update.
-  - A worktree folder was added or removed: `WorktreesChanged` only.
+- **Done (phase 1):** each session also watches `<common>/worktrees/` for the other worktrees, adding the watch when
+  the folder first appears. Events are filtered:
+  - Another worktree's `HEAD` changed, or a worktree folder was added or removed: the graph is checked with
+    `refresh_if_changed` (its roots include the other worktrees' `HEAD`s, see [Graph](#graph)), and
+    `WorktreesChanged` is sent so branch markers and the worktree list update.
   - Anything else, such as another worktree's index: ignored. No graph check or `git status` runs.
 
 ### Graph
@@ -93,7 +94,8 @@ worktree's `HEAD`. Commits reachable only from another worktree's detached `HEAD
 
 Each session has its own `writing` lock, and before this feature two sessions never shared a git folder. Sessions of
 one family now do: a fetch running in one worktree's session can overlap a commit in another, and git fails when it
-can't take a shared lock file. `classify` maps `Unable to create '….lock'` to `busy`, whose message asks to try again.
+can't take a shared lock file. `classify` maps `Unable to create '….lock'` to `lock-held`, whose message asks to try
+again. (`busy` already means a remote operation is running.)
 
 ### Undo
 
@@ -192,7 +194,9 @@ log, like every other write.
 ```rust
 pub struct WorktreeInfo {
     pub path: String,
-    /// None for a detached HEAD.
+    /// Folder name.
+    pub name: String,
+    /// Short branch name. None for a detached HEAD.
     pub branch: Option<String>,
     pub head: Option<String>,
     /// The main worktree (or the bare repository itself).
@@ -200,20 +204,22 @@ pub struct WorktreeInfo {
     /// The worktree this session has open.
     pub current: bool,
     pub bare: bool,
-    /// Lock reason; an empty string when locked without one. None when unlocked, or when git doesn't report it.
+    /// Lock reason; an empty string when locked without one. None when not locked.
     pub locked: Option<String>,
-    /// Why git considers it prunable (for example, its folder is gone). None when git doesn't report it.
-    pub prunable: Option<String>,
+    /// git may prune it: its folder is gone or its link can't be read.
+    pub prunable: bool,
     /// The folder is inside the main worktree's working folder.
     pub nested: bool,
     /// Hidden from the graph.
     pub hidden: bool,
+    /// Changed files. None for the current worktree (the UI has its live status), a bare one, or a missing folder.
+    pub changes: Option<u32>,
 }
 ```
 
 | Command | Behavior |
 |---|---|
-| `worktrees` | Parses `git worktree list --porcelain`. Uses `-z` when the git version supports it, and line-by-line parsing otherwise. |
+| `worktrees` | Reads the worktrees from files with `ctxcairn_graph::worktrees`, the same reader the graph uses, so paths and `worktree:<path>` names agree; then one `git status` per other worktree for its change count. |
 | `worktree_add { path, branch?, newBranch?, start?, detach }` | `git worktree add [-b <new>] [--detach] [--relative-paths] <path> [<commit-ish>]`. Adds the ignore rule when `path` is under `.worktrees/`. Returns the new path. |
 | `worktree_remove_preview { path }` | Changed files, and the commits on its branch found on no other branch or remote branch, for the confirmation. |
 | `worktree_remove { path, force, deleteBranch }` | Fails with `local-changes` when the worktree has changes and `force` is false. Refused for the session's own worktree and while that worktree's session runs a fetch, pull, or push. Closes that worktree's session first. `deleteBranch` is refused when the preview found commits. |
@@ -221,7 +227,8 @@ pub struct WorktreeInfo {
 | `worktree_repair { path }` | `git worktree repair <path>`, for a worktree whose folder exists but whose link broke. |
 | `worktree_lock { path, reason? }` / `worktree_unlock { path }` | Lock and unlock. |
 
-New error code: `branch-in-worktree`, carrying the path of the worktree that has the branch.
+New error codes: `branch-in-worktree` and `lock-held`. The UI already knows which worktree has a branch from
+`BranchInfo.worktree`, so the error carries only git's message.
 New event: `WorktreesChanged { session }`.
 
 **Default location.** A setting, `worktreeLocation`, picks where the create dialog suggests a new worktree:
@@ -304,15 +311,15 @@ description.
 - **Removing a worktree with an open session:** its session is closed first; its saved edit tabs are dropped.
 - **Locked worktrees:** remove and prune fail; the UI offers to unlock.
 - **Folder deleted outside the app:** shown as prunable; opening it fails with `not-found` and offers "Prune".
-- **Two worktrees writing at once:** a failed lock is reported as `busy` (see [Concurrent git commands](#concurrent-git-commands)).
+- **Two worktrees writing at once:** a failed lock is reported as `lock-held` (see [Concurrent git commands](#concurrent-git-commands)).
 - **Paths:** Windows paths, Hangul paths, and paths with spaces are covered by tests.
 - **Submodules:** left to git.
 
 ## Tests
 
 - Fixture repositories with linked worktrees made by `git worktree add`, both sibling and nested.
-- Porcelain parsing: locked, prunable, detached, bare, and nested entries, with and without `-z`.
-- `branch-in-worktree` classification for switch, delete, and undo; `busy` for a held lock file.
+- Worktree list: main and current flags, branch, change count, nested, and hidden; locked and prunable entries.
+- `branch-in-worktree` classification for switch, delete, and undo; `lock-held` for a held lock file.
 - Watcher: `HEAD` and index changes in a linked worktree raise `RepoChanged` and `WorkChanged`
   (`linked_worktree_head_change_raises_repo_changed` in `crates/ctxcairn-session/tests/api.rs`); another worktree's
   index write raises nothing in the main session; another worktree's `HEAD` change raises `WorktreesChanged` and, when
@@ -334,9 +341,9 @@ description.
 Each phase leaves the app working as before for repositories without linked worktrees.
 
 0. **Watcher (done):** watch a linked worktree's own git folder.
-1. **Read:**
+1. **Read (done):**
    - `worktrees` command and `WorktreesChanged` event.
-   - `worktree` field on `BranchInfo` and `RefDto`; `branch-in-worktree` and `busy` classification.
+   - `worktree` field on `BranchInfo` and `RefDto`; `branch-in-worktree` and `lock-held` classification.
    - Other worktrees' `HEAD`s in the graph, with badges and hiding.
    - Read-only sidebar group; markers in the sidebar and the branch switch dialog.
    - English "working tree" strings reworded to "working folder".

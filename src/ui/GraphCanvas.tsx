@@ -75,6 +75,7 @@ interface Theme {
   branch: string;
   remote: string;
   tag: string;
+  worktree: string;
   font: string;
   mono: string;
 }
@@ -93,6 +94,7 @@ function readTheme(el: HTMLElement): Theme {
     branch: v("--ref-branch"),
     remote: v("--ref-remote"),
     tag: v("--ref-tag"),
+    worktree: v("--ref-worktree"),
     font: `13px ${v("--font")}`,
     mono: `12px ${v("--mono")}`,
   };
@@ -275,7 +277,8 @@ export default function GraphCanvas(props: Props) {
       ctx.font = theme.mono;
       for (const ref of row.refs) {
         const w = ctx.measureText(ref.name).width + 12;
-        ctx.fillStyle = ref.kind === "branch" ? theme.branch : ref.kind === "remote" ? theme.remote : theme.tag;
+        ctx.fillStyle =
+          ref.kind === "branch" ? theme.branch : ref.kind === "remote" ? theme.remote : ref.kind === "worktree" ? theme.worktree : theme.tag;
         ctx.beginPath();
         ctx.roundRect(x, mid - 9, w, 18, 4);
         ctx.fill();

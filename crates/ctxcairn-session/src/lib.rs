@@ -14,6 +14,7 @@ mod session;
 mod texts;
 mod undo;
 mod work;
+mod worktrees;
 
 pub use api::{ApiError, dispatch};
 pub use session::{Event, MAX_SESSIONS, Manager};
