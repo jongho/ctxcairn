@@ -1,7 +1,7 @@
 // New worktree dialog. Checks out a new branch, an existing branch, or a commit without a branch, in a new folder.
 // The folder is suggested from the branch name and follows it until the user edits the folder themselves.
 
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { api, type BranchList } from "../api";
 import { t } from "../i18n";
 
@@ -47,14 +47,18 @@ export default function WorktreeCreate(props: {
 
   // Suggest a folder for the branch name, unless the user has typed their own. A short pause keeps typing smooth.
   let timer = 0;
+  // Answers can come back out of order. Only the latest request's answer is used.
+  let asked = 0;
+  onCleanup(() => window.clearTimeout(timer));
   createEffect(
     on([branchName, mode], ([name]) => {
       if (edited()) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
+        const ticket = ++asked;
         try {
           const suggested = await api.worktreeSuggest(props.session, name || (mode() === "detached" ? "detached" : ""), props.location, props.base);
-          if (edited()) return;
+          if (edited() || ticket !== asked) return;
           setPath(suggested);
           // The end of a long path is what tells folders apart, so show that part.
           queueMicrotask(() => (pathBox.scrollLeft = pathBox.scrollWidth));
@@ -125,9 +129,11 @@ export default function WorktreeCreate(props: {
         <Show when={mode() === "existing"}>
           <label class="field">
             <span>{t("worktree.pickBranch")}</span>
-            <select value={existing()} onChange={(e) => setExisting(e.currentTarget.value)}>
-              <For each={free()}>{(b) => <option value={b.name}>{b.name}</option>}</For>
-            </select>
+            <Show when={free().length > 0} fallback={<p class="dim">{t("worktree.noFreeBranch")}</p>}>
+              <select value={existing()} onChange={(e) => setExisting(e.currentTarget.value)}>
+                <For each={free()}>{(b) => <option value={b.name}>{b.name}</option>}</For>
+              </select>
+            </Show>
           </label>
         </Show>
         <Show when={mode() !== "existing"}>

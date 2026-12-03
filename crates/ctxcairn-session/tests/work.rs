@@ -444,3 +444,17 @@ fn working_folder_watch_skips_nested_worktrees() {
     std::fs::write(fixture.dir.join("later/new.txt"), "x").unwrap();
     assert!(wait_for(before), "a file in a folder made later didn't raise work-changed");
 }
+
+/// A lock left by another git command (another worktree's fetch, an editor's git) is told apart from other failures,
+/// so the UI can say to try again.
+#[test]
+fn a_held_lock_is_reported_as_such() {
+    let r = open("w-lock-held");
+    r.write("locked.txt", "x\n");
+    let lock = r.fixture.dir.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let err = r.call("stage", json!({ "paths": ["locked.txt"] })).unwrap_err();
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(err.code, "lock-held", "{}", err.message);
+    r.call("stage", json!({ "paths": ["locked.txt"] })).unwrap();
+}

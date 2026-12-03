@@ -49,9 +49,12 @@ export function touchRepo(path: string) {
   setSettings("recentRepos", (list) => [path, ...list.filter((p) => p !== path)].slice(0, 50));
 }
 
-/// Moves entries saved for linked worktrees into their main worktree's entry. The main entry keeps its own group and
-/// favorite; if it didn't exist, it takes the linked entry's place, group, and favorite.
-function fold(linked: RepoBadge[]) {
+/// Moves entries saved for linked worktrees into their main worktree's entry. The main entry keeps its own group
+/// unless it has none, and is a favorite if either was; if it didn't exist, it takes the linked entry's place, group,
+/// and favorite. The recent list names the main entry instead, so nothing points at the folded ones. Returns the main
+/// entries it had to create, which have no badge yet.
+function fold(linked: RepoBadge[]): string[] {
+  const created: string[] = [];
   setSettings("repos", (list) => {
     let out = [...list];
     for (const b of linked) {
@@ -60,11 +63,19 @@ function fold(linked: RepoBadge[]) {
       const entry = out[at];
       const main = out.find((r) => r.path === b.main);
       out.splice(at, 1);
-      if (!main) out.splice(at, 0, { path: b.main, name: nameOf(b.main), group: entry.group, favorite: entry.favorite });
-      else if (!main.group && !main.favorite) out = out.map((r) => (r === main ? { ...r, group: entry.group, favorite: entry.favorite } : r));
+      if (!main) {
+        out.splice(at, 0, { path: b.main, name: nameOf(b.main), group: entry.group, favorite: entry.favorite });
+        created.push(b.main);
+      } else {
+        const merged = { ...main, group: main.group || entry.group, favorite: main.favorite || entry.favorite };
+        out = out.map((r) => (r === main ? merged : r));
+      }
     }
     return out;
   });
+  const mainOf = new Map(linked.filter((b) => b.main).map((b) => [b.path, b.main!]));
+  setSettings("recentRepos", (list) => [...new Set(list.map((p) => mainOf.get(p) ?? p))]);
+  return created;
 }
 
 export default function Repos(props: {
@@ -99,7 +110,12 @@ export default function Repos(props: {
       const list = await api.repoBadges(paths);
       setBadges(Object.fromEntries(list.map((b) => [b.path, b])));
       const linked = list.filter((b) => b.main);
-      if (linked.length) fold(linked);
+      const created = linked.length ? fold(linked) : [];
+      // Badges are keyed by path, so an entry made by folding has none until it is read.
+      if (created.length) {
+        const more = await api.repoBadges(created);
+        setBadges((now) => ({ ...now, ...Object.fromEntries(more.map((b) => [b.path, b])) }));
+      }
     } catch (e) {
       console.error("repo_badges", e);
     }
@@ -339,6 +355,9 @@ export default function Repos(props: {
                               {(b) => (
                                 <Show when={b().ok} fallback={<span class="repo-gone">{t("repos.missing")}</span>}>
                                   <span class="repo-branch">{b().branch || b().head}</span>
+                                  <Show when={b().bare}>
+                                    <span class="dim">{t("worktree.bare")}</span>
+                                  </Show>
                                   <Show when={b().changes > 0}>
                                     <span class="repo-changes" title={t("repos.changes", { count: b().changes })}>
                                       ●{b().changes}

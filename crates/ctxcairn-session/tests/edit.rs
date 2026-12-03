@@ -589,4 +589,45 @@ fn nested_worktrees_are_marked_and_their_git_file_is_off_limits() {
     assert_eq!(write.code, "bad-request");
     // Its other files are ordinary files of this working folder.
     assert!(r.call("text_read", json!({ "path": ".worktrees/inner/digits.txt" })).is_ok());
+
+    // The worktree, and any folder holding it, is removed through the worktree list, not trashed or renamed here.
+    for path in [".worktrees/inner", ".worktrees"] {
+        assert_eq!(r.call("file_delete", json!({ "path": path })).unwrap_err().code, "holds-worktree", "{path}");
+        assert_eq!(r.call("file_rename", json!({ "from": path, "to": "elsewhere" })).unwrap_err().code, "holds-worktree", "{path}");
+    }
+    assert!(nested.join(".git").exists());
+    // A file inside it is still an ordinary file.
+    r.call("file_rename", json!({ "from": ".worktrees/inner/digits.txt", "to": ".worktrees/inner/numbers.txt" })).unwrap();
+}
+
+/// git writes a worktree's real path. A repository opened through a symbolic link still recognises the worktrees
+/// inside it.
+#[cfg(unix)]
+#[test]
+fn nested_worktrees_are_found_through_a_linked_folder() {
+    let fixture = support::Fixture::new("e-nested-linked");
+    let nested = fixture.dir.join(".worktrees/inner");
+    fixture.git(&["worktree", "add", "-q", "--detach", nested.to_str().unwrap()]);
+    let link = fixture.dir.with_file_name(format!("{}-link", fixture.dir.file_name().unwrap().to_string_lossy()));
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&fixture.dir, &link).unwrap();
+    struct Unlink(std::path::PathBuf);
+    impl Drop for Unlink {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _unlink = Unlink(link.clone());
+
+    let manager = Manager::new(|_| {});
+    let s = dispatch(&manager, "open_repo", json!({ "path": link })).unwrap();
+    let call = |command: &str, mut input: Value| {
+        input["session"] = s["session"].clone();
+        dispatch(&manager, command, input)
+    };
+    let listed = call("dir_list", json!({ "path": ".worktrees" })).unwrap();
+    assert!(listed["entries"][0]["worktree"].is_string(), "{listed}");
+    let list = call("worktrees", json!({})).unwrap();
+    assert_eq!(list[1]["nested"], true, "{list}");
+    assert_eq!(call("file_delete", json!({ "path": ".worktrees" })).unwrap_err().code, "holds-worktree");
 }

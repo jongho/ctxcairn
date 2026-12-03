@@ -9,6 +9,10 @@ export type RepoBadge = { path: string, name: string,
  */
 ok: boolean, 
 /**
+ * A bare repository: no working folder, so no changes or ahead/behind, only the branch `HEAD` names.
+ */
+bare: boolean, 
+/**
  * Empty for a detached HEAD; `head` then holds the first 8 characters of the commit.
  */
 branch: string, head: string, 

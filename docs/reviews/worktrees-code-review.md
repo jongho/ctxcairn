@@ -31,6 +31,25 @@ Overall, the crate boundaries, immutable snapshot/generation sync, split between
 > - Medium: 1.1, 1.3, 1.4, 1.6, 1.8 (1).
 > - Low: 1.2.
 
+> **Resolution**: every finding is fixed, with a regression test where the behavior can be tested, except:
+> - 2.5 (2) is deferred. Reading a working-folder file only shows it in the local viewer, and every write already goes
+>   through `edit::inside`. Aligning `blob.rs` with `inside` means moving the check across crates, which costs more than
+>   it buys.
+> - 2.6 (3) needs no change (see its review comment).
+> - 2.6 (4) is fixed too, though it predates the worktree work: a bare repository is a repository, not a missing folder.
+>   The same goes for the pre-existing `collapsible_if` warning in `window_state.rs`.
+>
+> Where a fix differs from the suggestion above:
+> - 1.1: watching `gitdir` and `locked` at depth 2 is enough. The watcher's refresh then updates the summary, so `repair`
+>   doesn't refresh by itself.
+> - 1.4: `work.rs` reports only `lock-held`, not everything `classify` knows. A commit's output includes what its hooks
+>   printed.
+> - 1.5 (2): another worktree's `head` is taken from its graph ref, which follows every repository change, with no
+>   `counts: false` option.
+> - 2.3: the target session's `writing` lock is only tried (`busy` when held), never waited for, so two sessions
+>   removing each other's worktrees can't deadlock.
+> - 2.5 (1): a folder holding a worktree is refused too (`holds-worktree`), not only the worktree folder itself.
+
 ---
 
 ## 1. High (Functional Bugs)

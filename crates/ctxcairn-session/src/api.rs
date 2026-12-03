@@ -41,7 +41,7 @@ const MAX_LINE_BYTES: usize = 5000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
-    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held`
+    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree`
     pub code: &'static str,
     pub message: String,
 }
@@ -341,6 +341,7 @@ fn row_refs(history: &History, index: u32) -> Vec<RowRef> {
                     name: r.name.clone(),
                     kind: kind_name(r.kind).to_owned(),
                     head: history.head_ref.as_deref() == Some(&r.full_name),
+                    worktree: r.worktree.clone(),
                 }
             })
             .collect()

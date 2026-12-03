@@ -177,13 +177,13 @@ pub(crate) fn read_refs(repo: &gix::Repository, hidden: &HashSet<String>) -> Res
         refs.push(RefInfo { full_name: full, name, kind, target: id, hidden, worktree: None });
     }
     // Other worktrees' `HEAD`s are walked too, as `git log --all` does, so a commit made on a detached `HEAD` there
-    // shows up here. Their branches are marked with where they are checked out.
+    // shows up here. Their branches are marked with where they are checked out, or held by a rebase or bisect.
     for wt in crate::worktrees::list(repo) {
         if wt.current || wt.bare {
             continue;
         }
         let path = wt.path.display().to_string();
-        if let Some(branch) = wt.head_ref.as_deref().and_then(|name| refs.iter_mut().find(|r| r.full_name == name)) {
+        if let Some(branch) = wt.holds().and_then(|name| refs.iter_mut().find(|r| r.full_name == name)) {
             branch.worktree = Some(path.clone());
         }
         let Some(id) = wt.head else { continue };

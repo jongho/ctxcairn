@@ -2,7 +2,7 @@
 // With changes, the remove button discards them (`--force`). The branch is deleted only on request, and only when
 // it has no commits of its own.
 
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { api, type WorktreeInfo } from "../api";
 import { t } from "../i18n";
 
@@ -13,12 +13,25 @@ export default function WorktreeRemove(props: {
   onError: (e: unknown) => void;
   onClose: () => void;
 }) {
+  // Whether the last preview failed. The error itself goes to `onError`; the dialog says it couldn't check.
+  const [failed, setFailed] = createSignal(false);
   const [preview, { refetch }] = createResource(
     () => props.path,
-    (path) => api.worktreeRemovePreview(props.session, path).catch((e) => (props.onError(e), undefined)),
+    (path) =>
+      api.worktreeRemovePreview(props.session, path).then(
+        (p) => (setFailed(false), p),
+        (e) => (setFailed(true), props.onError(e), undefined),
+      ),
   );
   const [deleteBranch, setDeleteBranch] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
+  // Not while removing: the result still has to come back to whoever opened the dialog.
+  const close = () => !busy() && props.onClose();
+  onMount(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("keydown", onKey);
+    onCleanup(() => window.removeEventListener("keydown", onKey));
+  });
   const canDeleteBranch = () => !!preview()?.branch && preview()!.unique === 0;
   const force = () => (preview()?.changesTotal ?? 0) > 0;
 
@@ -34,11 +47,11 @@ export default function WorktreeRemove(props: {
   }
 
   return (
-    <div class="overlay" onClick={props.onClose}>
+    <div class="overlay" onClick={close}>
       <div class="dialog worktree-remove" role="alertdialog" aria-label={t("worktree.removeTitle")} onClick={(e) => e.stopPropagation()}>
         <h2>{t("worktree.removeTitle")}</h2>
         <p class="confirm-body">{t("worktree.removeBody", { path: props.path })}</p>
-        <Show when={preview()} fallback={<p class="dim">{t("worktree.loading")}</p>}>
+        <Show when={preview()} fallback={<p class="dim">{t(failed() ? "worktree.previewFailed" : "worktree.loading")}</p>}>
           {(p) => (
             <>
               <Show when={p().changesTotal > 0}>
@@ -50,8 +63,25 @@ export default function WorktreeRemove(props: {
                   </Show>
                 </ul>
               </Show>
-              <Show when={p().unique > 0}>
-                <p class="notice warn">{t("worktree.removeUnique", { count: p().unique })}</p>
+              {/* Commits counted as unique are on the branch, so they stay reachable while the branch does. Only a
+                  detached worktree's own commits are left behind. */}
+              <Show
+                when={p().branch}
+                fallback={
+                  <Show when={p().unique > 0}>
+                    <p class="notice warn">{t("worktree.removeUnique", { count: p().unique })}</p>
+                  </Show>
+                }
+              >
+                {(name) => (
+                  <Show when={!(deleteBranch() && canDeleteBranch())}>
+                    <p class="dim">
+                      {p().unique > 0
+                        ? t("worktree.removeKeepsUnique", { name: name(), count: p().unique })
+                        : t("worktree.removeKeepsBranch", { name: name() })}
+                    </p>
+                  </Show>
+                )}
               </Show>
               <Show when={p().locked != null}>
                 <p class="notice warn">
@@ -83,7 +113,7 @@ export default function WorktreeRemove(props: {
           )}
         </Show>
         <div class="row end">
-          <button class="secondary" onClick={props.onClose}>
+          <button class="secondary" disabled={busy()} onClick={close}>
             {t("confirm.cancel")}
           </button>
           <button class="danger" disabled={busy() || !preview() || preview()!.locked != null} onClick={() => void remove()}>
