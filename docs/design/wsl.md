@@ -91,6 +91,18 @@ Details:
 - **Phases.** Phase 1 gains `repo_badges` routing with the `wsl-stopped` check (R5, R6) and the T6 CI job; T4's
   benchmark is due before Phase 3 packaging. T7 depends on Phase 1 of [git-runtime.md](git-runtime.md) (read-only
   mode, the missing-git state), which therefore comes first.
+- **T7, what follows from [git-runtime.md](git-runtime.md)'s resolution.** It changes none of T1–T7; it settles
+  three details:
+  - *Finding git.* The worker uses the same `locate` as the app, so it looks git up on each run (G4, G5) instead of
+    once at startup: installing git in the distribution takes effect without waiting for the worker to stop. When
+    git appears or disappears, the worker sends an event and the UI refreshes that repository's work and worktrees.
+  - *Versions.* The floors of G9 apply per distribution, read from the `git --version` the handshake already
+    carries. They matter more here than on Windows: Ubuntu 18.04 ships git 2.17 and Debian 10 ships 2.20, both below
+    the 2.23 hard floor, while the worker itself (T4) still runs there.
+  - *`wsl-git-missing`.* With T7 it no longer stops a repository from opening; it is the answer to a write in a
+    distribution without git. Its install command comes from the same `/etc/os-release` lookup (`ID`, then
+    `ID_LIKE`) that G10 uses for the AppImage. The managed git of G6–G8 is Windows-only and never used by a worker;
+    G8's `busy` check looks at local sessions only.
 
 > **Final opinion (2026-12-04, checked against `705dcec`)** — T1–T6 cleanly resolve every open point from the review
 > and re-review, and the design is ready for Phase 1 implementation. Three small implementation notes to keep in mind
@@ -388,8 +400,8 @@ after substituting `session`.
   - `auth_remembered` merges remembered credentials from `local` and all active WSL workers.
   - `auth_forget` forwards to `local` and all active WSL workers.
   - `auth_reset_remote` routes by `session`.
-- **`git_locate`:** keeps locating Windows `git.exe` for local repositories. Each WSL worker checks its own
-  Linux `git` once on startup (or via an optional distro-scoped probe) using the distro's `PATH`; Windows
+- **`git_locate`:** keeps locating Windows `git.exe` for local repositories. Each WSL worker finds its own
+  Linux `git` on the distro's `PATH`, looked up on each run as the resolution (T7) settles; Windows
   `settings.gitPath` is never sent to WSL.
 
 ### Worker bootstrap, packaging, and lifecycle
@@ -442,7 +454,8 @@ Existing commands keep their names and shapes; no breaking change to the UI prot
   - `wsl-unavailable` — WSL is not installed, the named distribution does not exist, or `ctxcairn-wsl` could not
     be started.
   - `wsl-git-missing` — the distribution started, but `git` is not installed inside it (message suggests installing
-    `git` inside that distribution).
+    `git` inside that distribution). Per the resolution (T7), the repository still opens read-only and only writes
+    answer this code.
   - `wsl-disconnected` — the WSL distribution stopped while a session was open (for example after `wsl --shutdown`).
   - `wsl-path-mismatch` — a cross-OS path was supplied for an operation inside a WSL repository (for example a
     `C:\…` folder in `worktreeBase` or `worktree_add` for a WSL repository, or a path in a different distribution).
