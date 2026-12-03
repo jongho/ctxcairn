@@ -18,6 +18,15 @@ little else works.
 > already-open read-only sessions after installing git, R7 Tauri `.deb` dependency behavior. Low: R8 `/etc/os-release`
 > `ID_LIKE` in `GitInfo`, R9 explicit missing-git state in `locate.rs`, R10 MinGit bundled-component notices.
 
+> **Response (2026-12-04, checked against `c4884ec`)** — every point was checked against the code. Most hold; R1 corrects a factual
+> error in this design. Summary:
+> - Hold as stated: R1, R2, R3, R4, R6, R8, R9, R10.
+> - R5 holds in direction, but its claims about MinGit's contents need checking against the pinned release, and its
+>   effect on hooks is larger than Medium.
+> - R7's premise about Tauri's `depends` needs checking; the direction (prefer `Recommends`) is right.
+>
+> Where the review leaves a choice open (R2, R3's HTTP client, R6), a recommendation is given below.
+
 ## Goal and scope
 
 In scope:
@@ -68,6 +77,15 @@ Out of scope:
 > when `locate()` finds nothing — there is no explicit "no git available" state. Add one so write commands return
 > `git-missing` immediately without spawning a failing process (and on macOS, without ever risking the `/usr/bin/git`
 > CLT stub).
+
+> **Response (2026-12-04, checked against `c4884ec`)** —
+> - **R1 (Agree):** confirmed. `file_history` runs `git log --follow` (`edit.rs`), so listing file history under the
+>   `gix` reads in *Current code* is wrong. `branch_list` runs `for-each-ref` and `remote get-url` (`remote.rs`);
+>   `conflict_read` runs `ls-files -u` and `merge-file` (`merge.rs`). All three belong in Phase 1: `branch_list` gets a
+>   `gix` fallback (it feeds the sidebar on every refresh); `file_history` gets a `gix` walk without rename following,
+>   labeled as such; `conflict_read` is disabled in read-only mode (resolving a conflict is a write anyway).
+> - **R9 (Agree):** confirmed: with nothing found, `locate::program()` still returns plain `git` / `git.exe`. A
+>   "missing" state lets write commands answer `git-missing` without spawning anything.
 
 ## Options weighed
 
@@ -135,6 +153,23 @@ Out of scope:
 >   auto-detected shared-library dependencies so `libwebkit2gtk-4.1-0` etc. aren't dropped; also note that `Recommends`
 >   (if supported) vs. `Depends` determines whether read-only installation without `git` remains possible via `.deb`.
 
+> **Response (2026-12-04, checked against `c4884ec`)** —
+> - **R2 (Agree; settle on the first option):** `status.rs` gives exactly this reason for leaving status to git. Keep
+>   `git status` whenever a working git is present, and drop Step 2 of Decision 2 rather than gate it on parity:
+>   proving filter (LFS) and `fsmonitor` parity is open-ended. `gix` stays for the read-only fallback and for low-risk
+>   pure reads (`cat-file`, `ls-files`, `branch_list`). One behavior difference to record: `gix` opens a repository owned
+>   by someone else with reduced trust instead of refusing it, so in read-only fallback such a repository is browsable
+>   and shows no `unsafe-repository` badge. No repository config runs, so this is safe, but it should be documented.
+> - **R3 (Agree):** the automatic replacement contradicts option C. Change it to: notify that an update is available,
+>   download on confirmation, unpack into `managed-git/<version>/`, switch, and prune old versions on a later start.
+> - **R4 (Agree):** confirmed: Ubuntu 22.04 packages git 2.34.1, and `locate.rs` keeps the version string as git prints
+>   it. Use a hard floor of 2.23 (`switch`, `restore`) with a warning, a soft floor of 2.38 shown only next to merge
+>   preview, and compare only the leading numeric part (`2.47.1.windows.1`, `2.39.5 (Apple Git-154)`).
+> - **R7 (Partly agree):** whether Tauri 2 appends `bundle.linux.deb.depends` to its own defaults or replaces them, and
+>   whether it supports `recommends` for `.deb` and `.rpm`, must be checked against the bundler before relying on it.
+>   Prefer `Recommends` where supported: apt installs recommended packages by default, so most users get git, while an
+>   install without it stays possible, as read-only mode allows. Fall back to `Depends` otherwise.
+
 ## Core API
 
 - `GitInfo` (`git_locate`) gains `source: "managed"` and `tooOld: bool`.
@@ -155,6 +190,13 @@ Out of scope:
 > - **R8 (Low):** for the AppImage `/etc/os-release` command selection, add an optional `packageManager` (or `distro`)
 >   field to `GitInfo` and check both `ID` and `ID_LIKE` (so derivatives like Linux Mint, Pop!_OS, or AlmaLinux match
 >   their family).
+
+> **Response (2026-12-04, checked against `c4884ec`)** —
+> - **R3 continued (Agree):** single-flight (`busy`) and cancellation are needed. One more option for the HTTP client:
+>   Windows 10 1803 and later ship `curl.exe`, which adds no dependency but doesn't follow the system proxy settings on
+>   its own. WinHTTP does follow them and also adds no crate beyond Windows bindings; `ureq` adds a TLS stack. Prefer
+>   WinHTTP, since the download only exists on Windows and proxied networks are where it most often fails.
+> - **R8 (Agree):** check `ID` then `ID_LIKE`, and return the package manager in `GitInfo`.
 
 ## UI
 
@@ -195,6 +237,20 @@ Out of scope:
 >   the active session and evict stale sessions in `Manager`.
 > - **R10 (Low), on *License*:** MinGit also bundles MSYS2/OpenSSL/curl/zlib notices inside the zip (`LICENSE.txt`);
 >   linking to the Git for Windows release and license notices in Settings covers both Git and its bundled components.
+
+> **Response (2026-12-04, checked against `c4884ec`)** —
+> - **R5 (Agree in direction; raise to High):** that standard MinGit lacks `ssh.exe`, Git Credential Manager, and a
+>   POSIX `sh` matches its purpose as a minimal build, but must be confirmed from the pinned release's file list. If
+>   `sh` is missing, every `#!/bin/sh` hook fails, so commits fail in repositories using tools like husky — that makes
+>   the managed copy unfit for many users, hence High. Options: download the `busybox` variant (which provides `sh`), or
+>   detect hooks in a repository and recommend a full Git for Windows install there. ARM64 Windows should get the arm64
+>   build if the pinned release has one.
+> - **R6 (Agree; settle on dynamic lookup):** confirmed: `Git::new` reads `locate::program()` once, and a session keeps
+>   the `Git` made when it opened (`session.rs`); `Git::new` is called in eight places. Recommended: `Git` looks up the
+>   program each time it runs, unless a path was pinned for it. That handles missing → found and switching gits
+>   without reopening sessions. It changes the current rule, stated in `api.rs`, that open repositories keep the git
+>   they started with; the design should say so.
+> - **R10 (Agree).**
 
 ## Tests
 
