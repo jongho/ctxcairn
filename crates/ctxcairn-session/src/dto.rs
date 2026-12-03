@@ -459,6 +459,8 @@ pub struct DirEntryDto {
     pub symlink: bool,
     /// Ignored by git.
     pub ignored: bool,
+    /// The folder is another worktree of the repository: its absolute path, so the UI can offer to open it.
+    pub worktree: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

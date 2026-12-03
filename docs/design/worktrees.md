@@ -127,7 +127,8 @@ at it, the next launch fails to open it.
 
 The commit cache is written to a temporary file named after the process ID, then renamed. Two sessions of the same
 family in one process can finish loading together and write the same temporary file. The checksum keeps a broken file
-from being read, but the temporary name gains the session ID so the writes don't collide.
+from being read, but the temporary name gains a number per write (from a process-wide counter) so the writes don't
+collide. That covers any two writers in one process, not only sessions.
 
 ### Sessions and memory
 
@@ -144,10 +145,10 @@ history.
   tabs.
 - **Worktrees inside the working folder.** Tools may create linked worktrees inside the repository (for example under
   a hidden folder). In the main worktree's session:
-  - The file tree marks such a folder as a worktree and doesn't expand it by default. Opening it from the tree offers
-    to open that worktree instead.
-  - Its `.git` file is rejected like the top-level `.git`. Today `inside` (`edit.rs`) only rejects `.git` as the first
-    path component.
+  - The file tree tags such a folder (`DirEntryDto.worktree`, its absolute path). Expanding it with a click asks
+    whether to open that worktree instead, with "Expand here" as the other choice; the arrow keys expand it directly.
+  - `.git` is rejected at any depth, not only as the first path component, and isn't listed in any folder. That
+    covers the `.git` file of a nested worktree or a submodule.
   - The working-folder watcher doesn't watch it. Filtering events isn't enough: a recursive watch on Linux still adds
     an inotify watch for every folder below it, so each nested worktree (with its own build output and dependencies)
     would count against the system's watch limit. The watcher instead watches the working folder's top level without
@@ -225,9 +226,10 @@ pub struct WorktreeInfo {
 | `worktree_add { path, branch?, newBranch?, start?, detach }` | `git worktree add [-b <new>] [--detach] [--relative-paths] <path> [<commit-ish>]`. Adds the ignore rule when `path` is under `.worktrees/`. Returns the new path. |
 | `worktree_remove_preview { path }` | Changed files, and the commits on its branch found on no other branch or remote branch, for the confirmation. |
 | `worktree_remove { path, force, deleteBranch }` | Fails with `local-changes` when the worktree has changes and `force` is false. Refused for the session's own worktree and while that worktree's session runs a fetch, pull, or push. Closes that worktree's session first. `deleteBranch` is refused when the preview found commits. |
-| `worktree_prune` | Previews with `--dry-run` before pruning. |
+| `worktree_suggest { branch, base? }` | `base` is the folder chosen in settings; it must be absolute. |
+| `worktree_prune { dryRun }` | `git worktree prune --verbose`, with `--dry-run` for the preview. Returns git's report, one line per worktree (git prints it on stderr). |
 | `worktree_repair { path }` | `git worktree repair <path>`, for a worktree whose folder exists but whose link broke. |
-| `worktree_lock { path, reason? }` / `worktree_unlock { path }` | Lock and unlock. |
+| `worktree_lock { path, lock, reason? }` | `git worktree lock [--reason]` or `unlock`, one command. Refused for the main worktree. Returns the worktree list. |
 
 New error codes: `branch-in-worktree` and `lock-held`. The UI already knows which worktree has a branch from
 `BranchInfo.worktree`, so the error carries only git's message.
@@ -271,8 +273,9 @@ The existing repository button is extended; no new control is added.
   - Each row shows the folder name, the branch, and a change-count badge; the current worktree is highlighted.
   - A checkbox hides it from the graph, like the checkboxes on branches.
   - Clicking a row opens that worktree.
-  - Menu: open, go to its commit, show or hide in the graph, copy path, remove. Lock and unlock come in phase 3.
-    There is no "open folder": `open_external` only opens web addresses.
+  - Menu: open, go to its commit, show or hide in the graph, copy path, lock or unlock, remove (prune for a missing
+    folder). Locking from the menu gives no reason; a reason set elsewhere is shown. There is no "open folder":
+    `open_external` only opens web addresses.
   - A row whose folder is gone is dimmed and offers "Prune".
 - **Branches checked out elsewhere,** in the sidebar and in the branch switch dialog (`BranchSwitch.tsx`):
   - An icon, with that worktree's path as a tooltip.
@@ -312,7 +315,7 @@ description.
 - **Removing the worktree being viewed:** not allowed from inside it; the UI offers to switch to the main worktree
   first.
 - **Removing a worktree with an open session:** its session is closed first; its saved edit tabs are dropped.
-- **Locked worktrees:** remove and prune fail; the UI offers to unlock.
+- **Locked worktrees:** remove and prune fail; the remove confirmation has an "Unlock" button.
 - **Folder deleted outside the app:** shown as prunable; opening it fails with `not-found` and offers "Prune".
 - **Two worktrees writing at once:** a failed lock is reported as `lock-held` (see [Concurrent git commands](#concurrent-git-commands)).
 - **Paths:** Windows paths, Hangul paths, and paths with spaces are covered by tests.
@@ -356,7 +359,7 @@ Each phase leaves the app working as before for repositories without linked work
    - `common` and `main` on `RepoBadge` and `Summary`; repository list, recent repositories, and `lastRepo` handling
      for families, including folding existing entries.
    - Session eviction order.
-3. **Housekeeping and nested worktrees:**
+3. **Housekeeping and nested worktrees (done):**
    - Prune, lock, and unlock.
    - Nested worktrees in edit mode: tree marking, `.git` rejection, and the working-folder watcher that skips them.
    - `worktreeLocation` setting with `sibling` (default) and `custom`.

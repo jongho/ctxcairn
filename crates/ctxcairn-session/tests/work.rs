@@ -397,3 +397,50 @@ fn worktree_watch_reports_real_changes_only_and_can_be_turned_off() {
     std::thread::sleep(Duration::from_millis(2000));
     assert_eq!(work_events(), before, "events kept arriving after turning it off");
 }
+
+/// A worktree inside the working folder isn't watched: its own edits don't reach the main worktree's session. Folders
+/// that appear later are still watched.
+#[test]
+fn working_folder_watch_skips_nested_worktrees() {
+    use ctxcairn_session::Event;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let fixture = support::Fixture::new("w-watch-nested");
+    let nested = fixture.dir.join(".worktrees/inner");
+    fixture.git(&["worktree", "add", "-q", "--detach", nested.to_str().unwrap()]);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    let summary = dispatch(&manager, "open_repo", json!({ "path": fixture.dir })).unwrap();
+    let session = summary["session"].clone();
+    let work_events = || events.lock().unwrap().iter().filter(|e| matches!(e, Event::WorkChanged { .. })).count();
+    let wait_for = |more_than: usize| {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while work_events() <= more_than && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        work_events() > more_than
+    };
+    assert_eq!(dispatch(&manager, "set_work_watch", json!({ "session": session, "enabled": true })).unwrap(), true);
+    std::thread::sleep(Duration::from_millis(300));
+    events.lock().unwrap().clear();
+
+    // Edits deep in the nested worktree: nothing.
+    std::fs::create_dir_all(nested.join("deep/er")).unwrap();
+    std::fs::write(nested.join("deep/er/file.txt"), "x").unwrap();
+    std::fs::write(nested.join("main.rs"), "fn main() { /* nested */ }\n").unwrap();
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(work_events(), 0, "the nested worktree's edits reached the main session");
+
+    // The main worktree's own files still are watched.
+    std::fs::write(fixture.dir.join("main.rs"), "fn main() { /* main */ }\n").unwrap();
+    assert!(wait_for(0), "a file was edited but work-changed didn't arrive");
+
+    // A folder created next to `.worktrees` after watching started is watched too.
+    std::fs::create_dir_all(fixture.dir.join("later")).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let before = work_events();
+    std::fs::write(fixture.dir.join("later/new.txt"), "x").unwrap();
+    assert!(wait_for(before), "a file in a folder made later didn't raise work-changed");
+}

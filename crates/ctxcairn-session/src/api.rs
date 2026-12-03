@@ -137,6 +137,8 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "worktree_add" => crate::worktrees::add(s, args(input)?),
         "worktree_remove_preview" => crate::worktrees::remove_preview(s, args(input)?),
         "worktree_remove" => crate::worktrees::remove(manager, s, args(input)?),
+        "worktree_prune" => crate::worktrees::prune(s, args(input)?),
+        "worktree_lock" => crate::worktrees::lock(s, args(input)?),
         "branch_create" => crate::remote::branch_create(s, args(input)?),
         "branch_switch" => crate::remote::branch_switch(s, args(input)?),
         "branch_delete" => crate::remote::branch_delete(s, args(input)?),

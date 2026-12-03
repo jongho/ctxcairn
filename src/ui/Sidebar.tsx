@@ -26,6 +26,8 @@ interface Props {
     open: (path: string) => void;
     create: (request: WorktreeCreateRequest) => void;
     remove: (path: string) => void;
+    lock: (path: string, lock: boolean) => void;
+    prune: () => void;
   };
   /** Changed files in the worktree being viewed, from its live status. */
   currentChanges: number | undefined;
@@ -388,9 +390,19 @@ export default function Sidebar(props: Props) {
                           ...(ref() ? [null, { label: ref()!.hidden ? t("menu.show") : t("menu.hide"), run: () => toggle(ref()!) }] : []),
                           null,
                           { label: t("menu.copyPath"), run: () => copyText(wt.path) },
+                          ...(wt.main
+                            ? []
+                            : [
+                                null,
+                                wt.locked != null
+                                  ? { label: t("worktree.unlock"), run: () => props.worktreeActions.lock(wt.path, false) }
+                                  : { label: t("worktree.lock"), run: () => props.worktreeActions.lock(wt.path, true) },
+                              ]),
                           ...(wt.main || wt.current
                             ? []
-                            : [null, { label: t("worktree.remove"), disabled: !props.branches, danger: true, run: () => props.worktreeActions.remove(wt.path) }]),
+                            : wt.prunable
+                              ? [{ label: t("worktree.prune"), run: () => props.worktreeActions.prune() }]
+                              : [{ label: t("worktree.remove"), disabled: !props.branches, danger: true, run: () => props.worktreeActions.remove(wt.path) }]),
                         ])
                       }
                     >

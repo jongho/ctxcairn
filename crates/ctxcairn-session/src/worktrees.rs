@@ -89,13 +89,19 @@ fn find(session: &Session, path: &str) -> Api<Worktree> {
 pub struct SuggestIn {
     #[serde(default)]
     branch: String,
+    /// The folder to put worktrees in, chosen in settings. Next to the repository when absent.
+    base: Option<String>,
 }
 
-/// Where the create dialog suggests a new worktree: a folder next to the repository named `<repository>-<branch>`,
-/// numbered if that folder exists.
+/// Where the create dialog suggests a new worktree: a folder named `<repository>-<branch>` next to the repository, or
+/// in the folder chosen in settings, numbered if that folder exists.
 pub fn suggest(session: &Session, input: SuggestIn) -> Api<Value> {
-    let base = session.main.as_deref().unwrap_or(&session.common);
-    let parent = base.parent().ok_or_else(|| ApiError::new("bad-request", "the repository has no parent folder"))?;
+    let chosen = input.base.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(Path::new);
+    if chosen.is_some_and(|b| !b.is_absolute()) {
+        return Err(ApiError::new("bad-request", "the worktree folder in settings must be absolute"));
+    }
+    let next_to = session.main.as_deref().unwrap_or(&session.common).parent();
+    let parent = chosen.or(next_to).ok_or_else(|| ApiError::new("bad-request", "the repository has no parent folder"))?;
     let repo = session.repo_name.strip_suffix(".git").unwrap_or(&session.repo_name);
     let slug = slug(&input.branch);
     let stem = if slug.is_empty() { format!("{repo}-worktree") } else { format!("{repo}-{slug}") };
@@ -266,5 +272,62 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
         git.run(&["branch", "-D", "--", &name], None).map_err(classify)?;
         record_with(session, "branch-delete", &[], before, false, name.clone(), Extra { branch: Some(name), tip, ..Default::default() });
     }
+    json(list(session))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneIn {
+    /// Only report what would be pruned.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// `git worktree prune`: forgets worktrees whose folder is gone. Returns git's report, one line per worktree
+/// (`Removing worktrees/<id>: <reason>`), so the UI can show what it would do before doing it.
+pub fn prune(session: &Session, input: PruneIn) -> Api<Value> {
+    let git = runner(session);
+    let args: &[&str] = if input.dry_run { &["worktree", "prune", "--dry-run", "--verbose"] } else { &["worktree", "prune", "--verbose"] };
+    let _writing = (!input.dry_run).then(|| session.writing.lock().unwrap_or_else(|e| e.into_inner()));
+    let before = (!input.dry_run).then(|| Before::take(&git));
+    let out = git.run(args, None).map_err(classify)?;
+    // The report goes to stderr.
+    let lines: Vec<String> = out.stderr.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    if let Some(before) = before
+        && !lines.is_empty()
+    {
+        record_with(session, "worktree-prune", &[], before, false, lines.join("; "), Extra::default());
+    }
+    json(lines)
+}
+
+#[derive(Deserialize)]
+pub struct LockIn {
+    path: String,
+    /// Shown to whoever tries to remove or prune it.
+    reason: Option<String>,
+    lock: bool,
+}
+
+/// `git worktree lock` / `unlock`. A locked worktree isn't removed or pruned, for example while its folder is on a
+/// disk that isn't always attached. Returns the worktree list.
+pub fn lock(session: &Session, input: LockIn) -> Api<Value> {
+    let wt = find(session, &input.path)?;
+    if wt.main {
+        return Err(ApiError::new("bad-request", "the main worktree can't be locked"));
+    }
+    let git = runner(session);
+    let path = wt.path.display().to_string();
+    let reason = input.reason.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    let mut args = vec!["worktree", if input.lock { "lock" } else { "unlock" }];
+    if let (true, Some(reason)) = (input.lock, reason) {
+        args.extend(["--reason", reason]);
+    }
+    args.extend(["--", path.as_str()]);
+    let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let before = Before::take(&git);
+    git.run(&args, None).map_err(classify)?;
+    let kind = if input.lock { "worktree-lock" } else { "worktree-unlock" };
+    record_with(session, kind, &[], before, false, path, Extra::default());
     json(list(session))
 }

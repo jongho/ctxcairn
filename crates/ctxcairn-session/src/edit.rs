@@ -2,7 +2,7 @@
 //!
 //! These commands deal with **working-folder files**, not repository history. So two things must hold.
 //!
-//! - **Never leave the working folder.** Every path goes through `inside`. Paths with `..`, absolute paths, paths inside `.git`,
+//! - **Never leave the working folder.** Every path goes through `inside`. Paths with `..`, absolute paths, paths inside any `.git`,
 //!   and paths that point outside through symbolic links are rejected.
 //! - **The original survives a crash mid-write.** Saving writes a temp file in the same folder in full, then renames it over.
 //!   Before overwriting, the file is compared with how it was when opened. If it changed externally, it is not overwritten.
@@ -60,11 +60,12 @@ pub(crate) fn inside(session: &Session, rel: &str) -> Api<PathBuf> {
     let root = workdir(session)?;
     let root = root.canonicalize().map_err(|e| io("", e))?;
     let rel_path = Path::new(rel);
-    for (i, part) in rel_path.components().enumerate() {
+    for part in rel_path.components() {
         match part {
             Component::Normal(name) => {
-                // Inside `.git` belongs to git. Neither shown nor edited.
-                if i == 0 && name.eq_ignore_ascii_case(".git") {
+                // `.git` belongs to git. Neither shown nor edited — the top-level one, nor the `.git` file of a worktree
+                // or submodule inside the working folder.
+                if name.eq_ignore_ascii_case(".git") {
                     return Err(bad("paths inside `.git` are not handled"));
                 }
             }
@@ -113,12 +114,13 @@ fn ignored(session: &Session, paths: &[String]) -> HashSet<String> {
 pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
     let dir = inside(session, &input.path)?;
     let prefix = input.path.trim_matches('/');
+    let nested = nested_worktrees(session);
     let mut entries = Vec::new();
     let mut truncated = false;
     for entry in std::fs::read_dir(&dir).map_err(|e| io(&input.path, e))? {
         let Ok(entry) = entry else { continue };
         let name = entry.file_name().to_string_lossy().into_owned();
-        if prefix.is_empty() && name == ".git" {
+        if name.eq_ignore_ascii_case(".git") {
             continue;
         }
         if entries.len() >= MAX_DIR_ENTRIES {
@@ -130,7 +132,8 @@ pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
         // For a link, check whether its target is a folder. Expanding it is checked again by `inside`.
         let is_dir = if symlink { entry.path().is_dir() } else { kind.is_some_and(|k| k.is_dir()) };
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-        entries.push(DirEntryDto { name, path, dir: is_dir, symlink, ignored: false });
+        let worktree = if is_dir { nested.iter().find(|w| w.as_path() == entry.path()).map(|w| w.display().to_string()) } else { None };
+        entries.push(DirEntryDto { name, path, dir: is_dir, symlink, ignored: false, worktree });
     }
     let asked: Vec<String> = entries.iter().map(|e| if e.dir { format!("{}/", e.path) } else { e.path.clone() }).collect();
     let skip = ignored(session, &asked);
@@ -139,6 +142,16 @@ pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
     }
     entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.name.cmp(&b.name)));
     json(serde_json::json!({ "entries": entries, "truncated": truncated }))
+}
+
+/// Other worktrees of the repository whose folder is inside this working folder, as absolute paths.
+pub(crate) fn nested_worktrees(session: &Session) -> Vec<PathBuf> {
+    let Ok(root) = workdir(session).and_then(|r| std::path::absolute(r).map_err(|e| io("", e))) else { return Vec::new() };
+    ctxcairn_graph::worktrees::list(&session.repo.to_thread_local())
+        .into_iter()
+        .filter(|w| !w.current && !w.bare && w.path != root && w.path.starts_with(&root))
+        .map(|w| w.path)
+        .collect()
 }
 
 /// Stamp for checking whether contents are the same. Uses both size and hash.

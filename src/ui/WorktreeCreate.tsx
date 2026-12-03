@@ -19,6 +19,8 @@ export interface WorktreeCreateRequest {
 
 export default function WorktreeCreate(props: {
   session: number;
+  /** The folder chosen in settings for new worktrees. Next to the repository when absent. */
+  base?: string;
   branches: BranchList;
   request: WorktreeCreateRequest;
   onCreated: (path: string, open: boolean) => void;
@@ -47,7 +49,7 @@ export default function WorktreeCreate(props: {
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
         try {
-          const suggested = await api.worktreeSuggest(props.session, name || (mode() === "detached" ? "detached" : ""));
+          const suggested = await api.worktreeSuggest(props.session, name || (mode() === "detached" ? "detached" : ""), props.base);
           if (edited()) return;
           setPath(suggested);
           // The end of a long path is what tells folders apart, so show that part.

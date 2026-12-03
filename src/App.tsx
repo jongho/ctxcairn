@@ -400,6 +400,44 @@ export default function App() {
     open: (path: string) => void open(path),
     create: (request: WorktreeCreateRequest) => branches() && setCreatingWorktree(request),
     remove: (path: string) => setRemovingWorktree(path),
+    lock: async (path: string, lock: boolean) => {
+      const s = summary();
+      if (!s) return;
+      try {
+        setWorktrees(await api.worktreeLock(s.session, path, lock));
+      } catch (e) {
+        fail(e);
+      }
+    },
+    /// Shows what `git worktree prune` would forget, then does it on confirmation.
+    prune: async () => {
+      const s = summary();
+      if (!s) return;
+      try {
+        const lines = await api.worktreePrune(s.session, true);
+        if (lines.length === 0) return say(t("worktree.pruneNothing"));
+        setConfirming({
+          title: t("worktree.pruneTitle"),
+          body: t("worktree.pruneBody"),
+          items: lines,
+          ok: t("worktree.pruneOk"),
+          safe: true,
+          run: async () => {
+            try {
+              await api.worktreePrune(s.session, false);
+              const before = worktrees();
+              const after = await api.worktrees(s.session);
+              for (const gone of before.filter((w) => !after.some((a) => a.path === w.path))) forgetWorktree(gone.path);
+              setWorktrees(after);
+            } catch (e) {
+              fail(e);
+            }
+          },
+        });
+      } catch (e) {
+        fail(e);
+      }
+    },
   };
 
   /// After the graph changes (filter, hide, external commit), restores the previous position and selection.
@@ -1167,6 +1205,7 @@ export default function App() {
                 rev={workRev()}
                 active={settings.mode === "edit"}
                 onShowChanges={showChanges}
+                onOpenWorktree={(path) => void open(path)}
                 onShowCommit={(id) => (batch(() => (setSettings("mode", "git"), setWorkMode(false))), void jump(id))}
                 onError={fail}
                 onNotice={say}
@@ -1578,6 +1617,7 @@ export default function App() {
       <Show when={creatingWorktree() && summary() && branches()}>
         <WorktreeCreate
           session={summary()!.session}
+          base={settings.worktreeLocation === "custom" && settings.worktreeBase ? settings.worktreeBase : undefined}
           branches={branches()!}
           request={creatingWorktree()!}
           onCreated={(path, openAfter) => {
@@ -1785,6 +1825,32 @@ export default function App() {
                 <option value="split">{t("diff.split")}</option>
               </select>
             </label>
+            <label>
+              <span>
+                {t("settings.worktreeLocation")}
+                <br />
+                <small class="dim">{t("settings.worktreeLocationHint")}</small>
+              </span>
+              <select
+                value={settings.worktreeLocation || "sibling"}
+                onChange={(e) => setSettings("worktreeLocation", e.currentTarget.value as "sibling" | "custom")}
+              >
+                <option value="sibling">{t("settings.worktreeSibling")}</option>
+                <option value="custom">{t("settings.worktreeCustom")}</option>
+              </select>
+            </label>
+            <Show when={settings.worktreeLocation === "custom"}>
+              <label>
+                <span>{t("settings.worktreeBase")}</span>
+                <input
+                  type="text"
+                  value={settings.worktreeBase}
+                  placeholder={t("settings.worktreeBaseHint")}
+                  spellcheck={false}
+                  onChange={(e) => setSettings("worktreeBase", e.currentTarget.value.trim())}
+                />
+              </label>
+            </Show>
             <label>
               <span>
                 {t("settings.watch")}

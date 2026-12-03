@@ -13,7 +13,7 @@ export default function WorktreeRemove(props: {
   onError: (e: unknown) => void;
   onClose: () => void;
 }) {
-  const [preview] = createResource(
+  const [preview, { refetch }] = createResource(
     () => props.path,
     (path) => api.worktreeRemovePreview(props.session, path).catch((e) => (props.onError(e), undefined)),
   );
@@ -54,7 +54,24 @@ export default function WorktreeRemove(props: {
                 <p class="notice warn">{t("worktree.removeUnique", { count: p().unique })}</p>
               </Show>
               <Show when={p().locked != null}>
-                <p class="notice warn">{t("worktree.removeLocked")}</p>
+                <p class="notice warn">
+                  {p().locked ? t("worktree.removeLockedWhy", { reason: p().locked! }) : t("worktree.removeLocked")}{" "}
+                  <button
+                    type="button"
+                    class="quiet"
+                    disabled={busy()}
+                    onClick={async () => {
+                      try {
+                        await api.worktreeLock(props.session, props.path, false);
+                        void refetch();
+                      } catch (e) {
+                        props.onError(e);
+                      }
+                    }}
+                  >
+                    {t("worktree.unlock")}
+                  </button>
+                </p>
               </Show>
               <Show when={canDeleteBranch()}>
                 <label class="check">

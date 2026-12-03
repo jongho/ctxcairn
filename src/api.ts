@@ -145,12 +145,16 @@ export const api = {
   commit: (session: number, message: string, amend: boolean) => rpc<CommitResult>("commit", { session, message, amend }),
   branches: (session: number) => rpc<BranchList>("branches", { session }),
   worktrees: (session: number) => rpc<WorktreeInfo[]>("worktrees", { session }),
-  worktreeSuggest: (session: number, branch: string) => rpc<string>("worktree_suggest", { session, branch }),
+  worktreeSuggest: (session: number, branch: string, base?: string) => rpc<string>("worktree_suggest", { session, branch, base }),
   worktreeAdd: (session: number, add: { path: string; branch?: string; newBranch?: string; start?: string; detach?: boolean }) =>
     rpc<string>("worktree_add", { session, ...add }),
   worktreeRemovePreview: (session: number, path: string) => rpc<WorktreeRemovePreview>("worktree_remove_preview", { session, path }),
   worktreeRemove: (session: number, path: string, force: boolean, deleteBranch: boolean) =>
     rpc<WorktreeInfo[]>("worktree_remove", { session, path, force, deleteBranch }),
+  /** What `git worktree prune` would forget (dry run) or forgot, one line per worktree. */
+  worktreePrune: (session: number, dryRun: boolean) => rpc<string[]>("worktree_prune", { session, dryRun }),
+  worktreeLock: (session: number, path: string, lock: boolean, reason?: string) =>
+    rpc<WorktreeInfo[]>("worktree_lock", { session, path, lock, reason }),
   branchCreate: (session: number, name: string, at: string | null, doSwitch: boolean) =>
     rpc<OpResult>("branch_create", { session, name, at, switch: doSwitch }),
   branchSwitch: (session: number, name: string) => rpc<OpResult>("branch_switch", { session, name }),

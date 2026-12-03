@@ -11,4 +11,8 @@ path: string, dir: boolean, symlink: boolean,
 /**
  * Ignored by git.
  */
-ignored: boolean, };
+ignored: boolean, 
+/**
+ * The folder is another worktree of the repository: its absolute path, so the UI can offer to open it.
+ */
+worktree: string | null, };

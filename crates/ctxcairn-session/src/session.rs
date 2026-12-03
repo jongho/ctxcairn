@@ -106,6 +106,8 @@ pub struct Session {
     worktrees_watched: AtomicBool,
     /// Working-folder watcher. Dropped when the user turns it off or the window is hidden.
     work_watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// The folders the working-folder watcher watches, and whether each is watched with everything inside it.
+    work_plan: Arc<Mutex<Vec<(PathBuf, bool)>>>,
     /// Present only with a working folder. Bare repositories have no write features.
     pub git: Option<Git>,
     pub oplog: OpLog,
@@ -186,6 +188,7 @@ impl Session {
             watcher: Mutex::new(None),
             worktrees_watched: AtomicBool::new(false),
             work_watcher: Mutex::new(None),
+            work_plan: Arc::new(Mutex::new(Vec::new())),
             git,
             oplog,
             writing: Mutex::new(()),
@@ -460,6 +463,8 @@ impl Session {
                 if worktrees {
                     // The folder may have just been created by the first `git worktree add`.
                     session.watch_worktrees(&worktrees_dir);
+                    // A worktree inside the working folder may have come or gone.
+                    session.replan_work_watch();
                 }
                 // Other worktrees' `HEAD`s are walked by the graph too, so either kind can change it.
                 if let Ok(Some(snapshot)) = session.refresh_if_changed() {
@@ -490,6 +495,47 @@ impl Session {
     }
 }
 
+/// What the working-folder watcher saw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkSignal {
+    Changed,
+    /// A folder came or went where only the folder itself is watched.
+    Replan,
+}
+
+/// Which folders the working-folder watcher watches, and whether each with everything inside it.
+///
+/// Normally that's the working folder alone, with everything inside. Worktrees inside it are left out entirely:
+/// filtering their events isn't enough, since a recursive watch on Linux adds an inotify watch for every folder below
+/// it, and each worktree brings its own build output and dependencies. So a folder that holds a worktree somewhere
+/// below is watched by itself, and its other subfolders are planned the same way.
+pub(crate) fn work_watch_plan(root: &std::path::Path, nested: &[PathBuf]) -> Vec<(PathBuf, bool)> {
+    fn walk(dir: &std::path::Path, nested: &[PathBuf], out: &mut Vec<(PathBuf, bool)>) {
+        if nested.iter().any(|n| n == dir) {
+            return;
+        }
+        if !nested.iter().any(|n| n.starts_with(dir)) {
+            out.push((dir.to_owned(), true));
+            return;
+        }
+        out.push((dir.to_owned(), false));
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut subdirs: Vec<PathBuf> = entries
+            .flatten()
+            // Links aren't followed (they could loop), and `.git` is the repository watcher's.
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name() != ".git")
+            .map(|e| e.path())
+            .collect();
+        subdirs.sort();
+        for sub in subdirs {
+            walk(&sub, nested, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, nested, &mut out);
+    out
+}
+
 /// What a repository-watcher event touched.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
@@ -512,13 +558,15 @@ impl Session {
         if !enabled {
             // Dropping the watcher disconnects the channel and ends the thread.
             *slot = None;
+            self.work_plan.lock().unwrap_or_else(|e| e.into_inner()).clear();
             return;
         }
         if slot.is_some() {
             return;
         }
         let Some(git) = self.git.clone() else { return };
-        let (tx, rx) = mpsc::channel::<()>();
+        let (tx, rx) = mpsc::channel::<WorkSignal>();
+        let plan = self.work_plan.clone();
         let handler = move |event: notify::Result<notify::Event>| {
             let Ok(event) = event else { return };
             // Reads are not changes. The app reading a file to show it, and `git status` reading the tree, would otherwise
@@ -528,15 +576,26 @@ impl Session {
             }
             // Changes inside `.git` are handled separately by the repository watcher.
             let outside_git = event.paths.iter().any(|p| !p.components().any(|c| c.as_os_str() == ".git"));
-            if outside_git {
-                let _ = tx.send(());
+            if !outside_git {
+                return;
             }
+            // A folder appearing or going away where only the folder itself is watched (not what's inside it) needs
+            // the plan redone: it may be a new folder to watch, or a worktree coming or going.
+            let comes_or_goes = matches!(event.kind, notify::EventKind::Create(_) | notify::EventKind::Remove(_));
+            let replan = comes_or_goes && {
+                let plan = plan.lock().unwrap_or_else(|e| e.into_inner());
+                event.paths.iter().any(|p| plan.iter().any(|(dir, recursive)| !recursive && p.parent() == Some(dir.as_path())))
+            };
+            let _ = tx.send(if replan { WorkSignal::Replan } else { WorkSignal::Changed });
         };
-        let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
-        if watcher.watch(git.workdir(), notify::RecursiveMode::Recursive).is_err() {
+        let Ok(watcher) = notify::recommended_watcher(handler) else { return };
+        *slot = Some(watcher);
+        drop(slot);
+        if !self.replan_work_watch() {
+            // Not even the working folder could be watched.
+            *self.work_watcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return;
         }
-        *slot = Some(watcher);
 
         let weak: Weak<Self> = Arc::downgrade(self);
         std::thread::spawn(move || {
@@ -546,17 +605,23 @@ impl Session {
             let mut interval = BASE;
             let mut last = work_fingerprint(&git);
             let mut checked = Instant::now();
-            while rx.recv().is_ok() {
+            while let Ok(first) = rx.recv() {
                 std::thread::sleep(QUIET);
                 let wait = interval.saturating_sub(checked.elapsed());
                 if !wait.is_zero() {
                     std::thread::sleep(wait);
                 }
-                while rx.try_recv().is_ok() {}
+                let mut replan = first == WorkSignal::Replan;
+                while let Ok(next) = rx.try_recv() {
+                    replan |= next == WorkSignal::Replan;
+                }
                 let Some(session) = weak.upgrade() else { break };
                 // If it was turned off in the meantime, don't check.
                 if session.work_watcher.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
                     break;
+                }
+                if replan {
+                    session.replan_work_watch();
                 }
                 let now = work_fingerprint(&git);
                 checked = Instant::now();
@@ -569,6 +634,35 @@ impl Session {
                 }
             }
         });
+    }
+
+    /// Points the working-folder watcher at the folders `work_watch_plan` picks, if it is on. Returns false when the
+    /// working folder itself can't be watched.
+    pub(crate) fn replan_work_watch(&self) -> bool {
+        let mut slot = self.work_watcher.lock().unwrap_or_else(|e| e.into_inner());
+        let (Some(watcher), Some(git)) = (slot.as_mut(), self.git.as_ref()) else { return true };
+        let root = std::path::absolute(git.workdir()).unwrap_or_else(|_| git.workdir().to_owned());
+        let next = work_watch_plan(&root, &crate::edit::nested_worktrees(self));
+        // The plan lock is never held while (un)watching: the event handler takes it on notify's thread, which
+        // `watch` itself may be waiting on.
+        let old = {
+            let plan = self.work_plan.lock().unwrap_or_else(|e| e.into_inner());
+            if *plan == next {
+                return true;
+            }
+            plan.clone()
+        };
+        for (dir, _) in &old {
+            let _ = watcher.unwatch(dir);
+        }
+        let mut root_ok = false;
+        for (dir, recursive) in &next {
+            let mode = if *recursive { notify::RecursiveMode::Recursive } else { notify::RecursiveMode::NonRecursive };
+            let ok = watcher.watch(dir, mode).is_ok();
+            root_ok |= ok && *dir == root;
+        }
+        *self.work_plan.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        root_ok
     }
 
     /// Sends an event to the UI.
@@ -766,5 +860,32 @@ impl Manager {
     pub fn close(&self, id: u32) {
         self.recent.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != id);
         self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_watch_plan_leaves_nested_worktrees_out() {
+        let root = std::env::temp_dir().join(format!("ctxcairn-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["src/deep", ".worktrees/a/src", ".worktrees/b", "tools/wt/x", "tools/other", ".git/objects"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        // No worktrees inside: the folder alone, with everything in it, as before.
+        assert_eq!(work_watch_plan(&root, &[]), vec![(root.clone(), true)]);
+
+        let nested = [root.join(".worktrees/a"), root.join(".worktrees/b"), root.join("tools/wt")];
+        let plan = work_watch_plan(&root, &nested);
+        let rel = |p: &PathBuf| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+        let got: Vec<(String, bool)> = plan.iter().map(|(p, r)| (rel(p), *r)).collect();
+        let want: Vec<(String, bool)> = [("", false), (".worktrees", false), ("src", true), ("tools", false), ("tools/other", true)]
+            .iter()
+            .map(|(p, r)| (p.to_string(), *r))
+            .collect();
+        assert_eq!(got, want);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -556,6 +556,38 @@ fn worktree_sessions_are_evicted_before_other_repositories() {
 }
 
 #[test]
+fn worktrees_are_locked_unlocked_and_pruned() {
+    let o = open("worktree-prune");
+    let parent = o.fixture.dir.parent().unwrap();
+    let base = parent.join(format!("ctxcairn-wt-base-{}", std::process::id()));
+    // A base folder from settings replaces "next to the repository".
+    let name = o.fixture.dir.file_name().unwrap().to_string_lossy().into_owned();
+    let suggested = o.call("worktree_suggest", json!({ "branch": "x", "base": base })).unwrap();
+    assert_eq!(suggested.as_str().map(std::path::Path::new), Some(base.join(format!("{name}-x")).as_path()));
+    assert_eq!(o.call("worktree_suggest", json!({ "branch": "x", "base": "relative/dir" })).unwrap_err().code, "bad-request");
+
+    let wt = o.fixture.dir.join("gone");
+    let wt_str = wt.to_str().unwrap();
+    o.call("worktree_add", json!({ "path": wt_str, "detach": true })).unwrap();
+    let list = o.call("worktree_lock", json!({ "path": wt_str, "lock": true, "reason": "on a removable disk" })).unwrap();
+    assert_eq!(list[1]["locked"].as_str(), Some("on a removable disk"));
+    assert_eq!(o.call("worktree_lock", json!({ "path": o.fixture.dir, "lock": true })).unwrap_err().code, "bad-request");
+
+    // Its folder disappears outside the app. Locked, it isn't pruned.
+    std::fs::remove_dir_all(&wt).unwrap();
+    assert_eq!(o.call("worktree_prune", json!({ "dryRun": true })).unwrap(), json!([]));
+    let list = o.call("worktree_lock", json!({ "path": wt_str, "lock": false })).unwrap();
+    assert_eq!((list[1]["locked"].is_null(), list[1]["prunable"].as_bool()), (true, Some(true)));
+
+    // A dry run says what would go and changes nothing; then it goes.
+    let report = o.call("worktree_prune", json!({ "dryRun": true })).unwrap();
+    assert_eq!(report.as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(o.call("worktrees", json!({})).unwrap().as_array().unwrap().len(), 2);
+    o.call("worktree_prune", json!({})).unwrap();
+    assert_eq!(o.call("worktrees", json!({})).unwrap().as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn two_sessions_do_not_mix() {
     let a = open("mix-a");
     let other = support::Fixture::new("mix-b");

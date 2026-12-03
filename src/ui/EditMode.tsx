@@ -61,6 +61,8 @@ interface Props {
   /** Whether this mode is visible. While hidden, rereads are deferred. */
   active: boolean;
   onShowChanges: (path: string) => void;
+  /** Opens another worktree of the repository, found as a folder in the tree. */
+  onOpenWorktree: (path: string) => void;
   /** Shows a commit in Git mode's graph. */
   onShowCommit: (id: string) => void;
   onError: (e: unknown) => void;
@@ -327,8 +329,25 @@ export default function EditMode(props: Props) {
   function toggle(entry: DirEntryDto) {
     if (!entry.dir) return openTab(entry.path);
     const open = !expanded[entry.path];
-    setExpanded(entry.path, open);
-    if (open && !dirs[entry.path]) void loadDir(entry.path);
+    // A folder that is another worktree is usually meant to be opened as that worktree, not browsed from this one.
+    if (open && entry.worktree) {
+      const worktree = entry.worktree;
+      return props.confirm({
+        title: t("worktree.inTreeTitle"),
+        body: t("worktree.inTreeBody", { name: entry.name }),
+        ok: t("worktree.open"),
+        safe: true,
+        alt: { label: t("worktree.expandHere"), run: () => expand(entry) },
+        run: () => props.onOpenWorktree(worktree),
+      });
+    }
+    if (open) expand(entry);
+    else setExpanded(entry.path, false);
+  }
+
+  function expand(entry: DirEntryDto) {
+    setExpanded(entry.path, true);
+    if (!dirs[entry.path]) void loadDir(entry.path);
   }
 
   /// Keyboard control of the explorer. Arrows move the selected row; left/right collapse and expand folders.
@@ -1517,6 +1536,11 @@ export default function EditMode(props: Props) {
                     {row.entry.name}
                     {row.entry.symlink ? " ↗" : ""}
                   </span>
+                  <Show when={row.entry.worktree}>
+                    <span class="tree-worktree" title={row.entry.worktree!}>
+                      {t("refs.worktrees")}
+                    </span>
+                  </Show>
                   <Show when={row.entry.dir ? marks().folders.has(row.entry.path) : marks().files.get(row.entry.path)}>
                     {(mark) => <span class={`tree-mark m-${mark() === true ? "dir" : mark() === "?" ? "new" : mark()}`}>{mark() === true ? "●" : mark()}</span>}
                   </Show>

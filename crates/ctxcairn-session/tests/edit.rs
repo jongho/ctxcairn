@@ -565,3 +565,28 @@ fn backlinks_find_the_documents_that_point_here() {
     from.dedup();
     assert_eq!(from, ["notes/a.md", "notes/b.md", "notes/d.md"]);
 }
+
+/// A worktree inside the working folder is marked in the tree, and its `.git` file is git's like the top-level one.
+#[test]
+fn nested_worktrees_are_marked_and_their_git_file_is_off_limits() {
+    let r = open("e-nested-worktree");
+    let nested = r.fixture.dir.join(".worktrees/inner");
+    r.fixture.git(&["worktree", "add", "-q", "--detach", nested.to_str().unwrap()]);
+
+    let listed = r.call("dir_list", json!({ "path": ".worktrees" })).unwrap();
+    let inner = &listed["entries"][0];
+    assert_eq!((inner["name"].as_str(), inner["dir"].as_bool()), (Some("inner"), Some(true)));
+    assert_eq!(inner["worktree"].as_str().map(std::path::Path::new), Some(nested.as_path()));
+    // Ordinary folders aren't marked.
+    let top = r.call("dir_list", json!({ "path": "" })).unwrap();
+    assert!(top["entries"].as_array().unwrap().iter().filter(|e| e["name"] != ".worktrees").all(|e| e["worktree"].is_null()));
+
+    // Inside it, `.git` isn't listed, read, or written.
+    let inside = r.call("dir_list", json!({ "path": ".worktrees/inner" })).unwrap();
+    assert!(inside["entries"].as_array().unwrap().iter().all(|e| e["name"] != ".git"));
+    assert_eq!(r.call("text_read", json!({ "path": ".worktrees/inner/.git" })).unwrap_err().code, "bad-request");
+    let write = r.call("text_write", json!({ "path": ".worktrees/inner/.git", "text": "gitdir: /elsewhere", "force": true })).unwrap_err();
+    assert_eq!(write.code, "bad-request");
+    // Its other files are ordinary files of this working folder.
+    assert!(r.call("text_read", json!({ "path": ".worktrees/inner/digits.txt" })).is_ok());
+}

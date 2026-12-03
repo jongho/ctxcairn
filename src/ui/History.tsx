@@ -37,6 +37,9 @@ const KINDS: Record<string, MessageKey> = {
   "file-delete": "opkind.fileDelete",
   "worktree-add": "opkind.worktreeAdd",
   "worktree-remove": "opkind.worktreeRemove",
+  "worktree-prune": "opkind.worktreePrune",
+  "worktree-lock": "opkind.worktreeLock",
+  "worktree-unlock": "opkind.worktreeUnlock",
 };
 
 const REASONS: Record<string, MessageKey> = {

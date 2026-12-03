@@ -30,6 +30,13 @@ export interface Settings {
   gitPath: string;
   /** Notice working-folder file changes immediately. When off, reread only when returning to the app window. */
   watchWorktree: boolean;
+  /**
+   * Where new worktrees are suggested. Empty until the user picks one, meaning the current default (next to the
+   * repository), so a later change of default reaches everyone who never chose.
+   */
+  worktreeLocation: "" | "sibling" | "custom";
+  /** The folder new worktrees go in when `worktreeLocation` is `custom`. */
+  worktreeBase: string;
   /** Current screen mode. */
   mode: Mode;
   /** Mode at app launch. `last` opens in the last mode. */
@@ -102,6 +109,8 @@ function load(): Settings {
     lastRepo: "",
     gitPath: "",
     watchWorktree: true,
+    worktreeLocation: "",
+    worktreeBase: "",
     mode: "git",
     startMode: "last",
     zoom: 1,
