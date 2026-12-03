@@ -26,6 +26,18 @@ Linux speed, native Linux `git`, working file watchers, and full worktree suppor
 > - R6: fold bootstrap + launch into a single `wsl.exe` invocation by leveraging the host architecture match and
 >   `wslpath -u` (with stdin streaming as fallback when automount is disabled).
 
+> **Re-review (2026-12-04, checked against `4a4e2d8`)** — the responses hold and mostly improve on the review; claims checked
+> against the code (`commit_detail` refs, `worktrees::remove` closing sessions directly, the `ubuntu-22.04` Linux
+> build). Four points still need adjusting:
+> - R3: `Manager::touch` evicts without calling `close`, so the notice belongs wherever a session leaves the map; and the
+>   router needn't track remote operations if the worker refuses `close_repo` with `busy`.
+> - R2: inputs aren't covered by the proposed output test.
+> - R1 and R6 conflict: a separate environment probe makes two `wsl.exe` runs, not one.
+> - R4: an `ubuntu-22.04` glibc build doesn't run on older distributions.
+>
+> Once settled, fold the accepted points into the proposal (Decisions, Core API, Phases) and close the review with
+> one *Resolution* block at the top, as in the worktree code review.
+
 ## Goal and scope
 
 In scope:
@@ -88,6 +100,15 @@ Out of scope:
 >   `musl` + `mimalloc` against an `ubuntu-22.04` glibc build (already used in `.github/workflows/release.yml`) using
 >   `just bench` before Phase 3; `musl` + `mimalloc` is preferred if throughput matches glibc, since it also works on
 >   non-glibc distros such as Alpine.
+
+> **Re-review (2026-12-04, checked against `4a4e2d8`)** — R1 and R6 conflict: R6 launches in one `wsl.exe` run, while R1 probes
+> the environment in a run of its own and hands the result over in an `init` step. Let the bootstrap script do both:
+> capture the login environment into a temporary file (with the same `</dev/null`, timeout, and fallback chain), then
+> `exec "$BIN" --env-file <file>`; the worker applies it first thing, before any thread starts — `warm_up()` included —
+> and no `init` exchange with the router is needed.
+>
+> R4: `ubuntu-22.04` ships glibc 2.35, so that build doesn't run on distributions with an older glibc (Ubuntu 20.04,
+> Debian 11: 2.31). It's fine for the speed comparison; if glibc wins, the shipped build needs an older baseline.
 
 ## Terms
 
@@ -229,6 +250,13 @@ Event forwarding from a `WslWorker`:
 >    a worker, because `worktrees::remove` closes the target worktree's session directly without going through
 >    `close_repo`. That guarantees the router's `sessions` map can never drift out of sync.
 
+> **Re-review (2026-12-04, checked against `4a4e2d8`)** — R3: hooking the notice into `Manager::close` misses one path:
+> `Manager::touch` evicts by removing the session from the map directly, without `close`. With the limit disabled in a
+> worker that path doesn't run today, but the notice should be sent wherever a session leaves the map, so a later change
+> can't bring the drift back. Tracking in-flight remote operations in the router duplicates what `Manager` already
+> knows: have the router send `close_repo` and the worker refuse with `busy` while a job runs, so the busy rule stays in
+> one place.
+
 ### Request and response path rewriting
 
 The router translates only the path fields that cross the Windows/WSL boundary:
@@ -274,6 +302,13 @@ after substituting `session`.
 >   outgoing `/…` → `\\wsl.localhost\<distro>\…` automatically for every DTO field and bare-path return value —
 >   eliminating the hand-maintained rewrite table completely, while keeping `RefDto.fullName` untouched as a plain
 >   `String`. Pair this with the suggested test walking serialized DTOs for leaked `/…` paths.
+
+> **Re-review (2026-12-04, checked against `4a4e2d8`)** — R2: the output test doesn't cover inputs. Command arguments are
+> mostly per-module `struct In { path: String }`: `open_repo` and `worktree_add` / `worktree_remove` (`path`),
+> `worktree_suggest` (`base`), `repo_scan` / `repo_clone` (`dir`). Each must become `AbsPath`, and a worker-mode test
+> should send every such command a UNC path. A `C:\…` path reaching the worker must come back as `wsl-path-mismatch`,
+> not as the serde `bad-request`. Keep `AbsPath` out of anything written to disk, so the mapping never leaks into a
+> stored format.
 
 ### Multi-backend commands
 
@@ -422,6 +457,10 @@ The UI stays almost identical between Windows and WSL repositories, with minimal
 > - **R8 (Agree):** show a WSL-specific delete note in `EditMode.tsx` (`~/.local/share/Trash` inside `<distro>`) when
 >   `summary.wslDistro` is set.
 
+> **Re-review (2026-12-04, checked against `4a4e2d8`)** — R8 relies on `summary.wslDistro`, while Core API still leaves it open
+> ("a DTO field, or derived in the router"). With `AbsPath` rewriting in the worker, the worker knows its distribution:
+> make it the DTO field and drop the alternative.
+
 ## Tests
 
 - **Path conversion unit tests (run on all OSes):**
@@ -447,6 +486,10 @@ The UI stays almost identical between Windows and WSL repositories, with minimal
 
 > **Response** — **R7 (Agree):** add a Windows `cargo test --workspace` CI job in Phase 1 (alongside Linux) so
 > `WslPath`, `Router`, `AbsPath` rewriting, and `dunce` behavior in `edit::real` are verified on Windows from the start.
+
+> **Re-review (2026-12-04, checked against `4a4e2d8`)** — R7: nothing shows the existing suite passes on Windows today
+> (Unix-only tests, path spellings, line endings). Plan for that cleanup in Phase 1 too, so the new job can be required
+> from its first run.
 
 ## Phases
 
