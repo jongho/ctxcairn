@@ -163,10 +163,13 @@ pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
         let worktree = if is_dir { nested.iter().find(|w| w.as_path() == entry.path()).map(|w| w.display().to_string()) } else { None };
         entries.push(DirEntryDto { name, path, dir: is_dir, symlink, ignored: false, worktree });
     }
-    let asked: Vec<String> = entries.iter().map(|e| if e.dir { format!("{}/", e.path) } else { e.path.clone() }).collect();
+    // Asked without a trailing `/`: git still finds out a folder is one and applies folder-only rules, while a blank
+    // line in a CRLF `.gitignore` (the usual checkout on Windows) becomes an empty rule that matches every path asked
+    // with a trailing `/`.
+    let asked: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
     let skip = ignored(session, &asked);
-    for (entry, asked) in entries.iter_mut().zip(&asked) {
-        entry.ignored = skip.contains(asked) || skip.contains(&entry.path);
+    for entry in &mut entries {
+        entry.ignored = skip.contains(&entry.path);
     }
     entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.name.cmp(&b.name)));
     json(serde_json::json!({ "entries": entries, "truncated": truncated }))

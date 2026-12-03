@@ -658,6 +658,8 @@ fn worktrees_inside_the_repository_are_ignored_and_tidied_up() {
     let sibling = o.call("worktree_suggest", json!({ "branch": "feature/x", "location": "sibling" })).unwrap();
     assert!(!std::path::Path::new(sibling.as_str().unwrap()).starts_with(&o.fixture.dir));
 
+    // A CRLF `.gitignore` with a blank line, as checked out on Windows, doesn't count as ignoring the folder.
+    std::fs::write(o.fixture.dir.join(".gitignore"), "*.tmp\r\n\r\n*.bak\r\n").unwrap();
     let a = inside.join("a");
     let b = inside.join("b");
     o.call("worktree_add", json!({ "path": a, "newBranch": "wt/a" })).unwrap();
