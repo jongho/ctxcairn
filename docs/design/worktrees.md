@@ -1,7 +1,7 @@
 # Worktrees
 
 Lets CtxCairn list, create, open, and remove git worktrees, so several branches of one repository can be
-checked out side by side in separate folders.
+checked out side by side in separate folders. Covers both Git mode and edit mode.
 
 ## Goal and scope
 
@@ -9,25 +9,147 @@ In scope:
 
 - List the worktrees of a repository with their branch, change count, and state (locked, folder missing).
 - Create a worktree for a new branch, an existing branch, or a commit (detached).
-- Open a worktree, the same way switching repositories works today.
+- Open a worktree from either mode, in the same window.
 - Remove a worktree. A clean one is removed directly; one with changes only after confirmation (`--force`).
+- Show, in the graph and branch lists, which branches and commits other worktrees have checked out.
 - Prune entries whose folder is gone, and lock or unlock a worktree.
 
 Out of scope:
 
+- A window per worktree. The app has one window; several windows is a feature of its own.
 - `git worktree move` and `git worktree repair`.
-- Sharing the loaded history between sessions of the same repository (see [Memory](#memory)).
+- Sharing the loaded history between sessions of the same repository (see [Sessions and memory](#sessions-and-memory)).
 
-## Current code
+## Decisions
 
-| Where | Today | Change |
+| Topic | Decision | Why |
 |---|---|---|
-| `Session::watch` (`crates/ctxcairn-session/src/session.rs`) | Watched only the common git folder and `refs/`. A linked worktree's `HEAD` and index live in `<common>/worktrees/<id>/`, so switching branches or staging there went unnoticed. | **Done (phase 0).** The worktree's own git folder is watched as well. Phase 1 also watches `<common>/worktrees/` so other worktrees' branch changes update the markers below. |
-| `branch_switch`, `branch_delete` (`remote.rs`) | git refuses a branch checked out in another worktree (`already used by worktree at …`); the UI shows a generic `git` error. | `classify` returns a new code `branch-in-worktree` with the other worktree's path, and the UI offers to open that worktree. |
-| `BranchInfo`, `RefDto` (`dto.rs`) | `current` / `head` mark only this session's `HEAD`. | Add `worktree: Option<String>`: the path of the other worktree that has the branch checked out. |
-| `Manager::open` | Sessions are keyed by working folder. | Unchanged: each worktree gets its own session. The commit cache file is keyed by the common git folder, so a second worktree of a large repository already opens quickly. |
-| `OpLog::new(repo.path())` | In a linked worktree this is `<common>/worktrees/<id>/ctxcairn/`. | Unchanged: undo history per worktree is the right behavior. |
-| `scan()` (`repos.rs`) | A linked worktree has a `.git` file, so it is found and registered as a separate repository. | Phase 3 groups worktrees of the same common git folder under one entry. |
+| Opening | Same window, like switching repositories. | The app is built around one window. |
+| Default location | A sibling folder of the repository. | Folders inside the repository need the nested-worktree handling of phase 3 first. |
+| Repository list | A repository and its worktrees form one entry; worktrees are listed when it is expanded. No separate favorites or groups for worktrees. | Keeps the list from filling up with worktrees. |
+| Worktrees made by other tools | Listed and drawn like any other, and can be hidden from the graph the same way branches are. | Tools may create many worktrees; showing them all by default must not crowd the graph. |
+| Name | English "Worktree", Korean "워크트리". | Korean UI already uses "작업 폴더" for the working folder, and "작업 트리" would read the same. |
+| Git version | No new minimum. Details older git versions don't report (lock reasons, prunable state) are simply not shown. | Exact version boundaries are checked during implementation. |
+| Undoing worktree creation | Not supported. Add and remove are recorded in the history only. | Removing a worktree can lose files, which undo must never do silently. |
+| Deleting the branch on removal | Optional, off by default, offered only when the branch has no commits found nowhere else. | Removal shouldn't lose work by default. |
+
+## Terms
+
+- **Main worktree:** the repository's own working folder (or the bare repository).
+- **Linked worktree:** one made by `git worktree add`. Its `.git` is a file pointing to `<common>/worktrees/<id>/`,
+  which holds its own `HEAD`, index, and merge or rebase state.
+- **Common git folder (`<common>`):** shared by all worktrees. Holds objects, refs, and config.
+- **Repository family:** the main worktree and its linked worktrees, identified by the common git folder.
+
+In English UI text, "working tree" today means the working folder (for example "This repository has no working tree").
+Those strings are reworded to "working folder" so they can't be confused with the new feature. Code identifiers that
+mean the working folder (`watchWorktree`, `no-worktree`, `Source::Worktree`) keep their names.
+
+## Current code and required changes
+
+### Already correct
+
+- `Manager::open` keys sessions by working folder, so each worktree gets its own session.
+- `repo_state` (`merge.rs`) reads `repo.path()`, which is the worktree's own git folder, so merge and rebase state is
+  per worktree.
+- `OpLog::new(repo.path())` keeps undo history per worktree.
+- The commit cache file is keyed by the common git folder, so a second worktree of a large repository opens quickly.
+- Edit mode resolves paths against the session's working folder, so a linked worktree edits its own files.
+- Edit-mode tabs, the active tab, and expanded folders are saved per repository path in `settings.editState`, so each
+  worktree already keeps its own tabs across switching and restarts.
+- The repository button and the branch button in the top bar are shared by both modes.
+
+### Watcher
+
+- **Done (phase 0):** `Session::watch` also watches a linked worktree's own git folder, so `HEAD` and index changes
+  there raise `RepoChanged` and `WorkChanged`.
+- **Phase 1:** each session also watches `<common>/worktrees/` for the other worktrees. Events are filtered:
+  - Another worktree's `HEAD` changed: the graph is checked with `refresh_if_changed` (its roots include that `HEAD`,
+    see [Graph](#graph)), and `WorktreesChanged` is sent so branch markers and the worktree list update.
+  - A worktree folder was added or removed: `WorktreesChanged` only.
+  - Anything else, such as another worktree's index: ignored. No graph check or `git status` runs.
+
+### Graph
+
+`read_refs` (`crates/ctxcairn-graph/src/history.rs`) starts the walk from branches, remote branches, tags, and this
+worktree's `HEAD`. Commits reachable only from another worktree's detached `HEAD` are missing from the graph.
+
+- The other worktrees' `HEAD`s become walk roots, the same set `git log --all` uses.
+- They count toward the graph fingerprint.
+- Rows they point at get a worktree badge (folder name, path as a tooltip). The badge for this worktree is the existing
+  `HEAD` marker.
+- They can be hidden like refs: the sidebar's worktree rows have the same checkbox as branches, stored in the session's
+  hidden set under a `worktree:<path>` key. A hidden worktree's `HEAD` is neither a root nor a badge.
+
+### Branches
+
+- `BranchInfo` and `RefDto` (`dto.rs`) gain `worktree: Option<String>`: the path of the other worktree that has the
+  branch checked out.
+- git refuses to switch to or delete such a branch (`already used by worktree at …`). `classify` (`remote.rs`) returns
+  a new code, `branch-in-worktree`, with that path, instead of a generic `git` error.
+
+### Concurrent git commands
+
+Each session has its own `writing` lock, and before this feature two sessions never shared a git folder. Sessions of
+one family now do: a fetch running in one worktree's session can overlap a commit in another, and git fails when it
+can't take a shared lock file. `classify` maps `Unable to create '….lock'` to `busy`, whose message asks to try again.
+
+### Undo
+
+`undo.rs` answers `unsupported` for operation kinds it doesn't know.
+
+- `worktree-add` and `worktree-remove` are recorded for the history list but are not undoable.
+- A forced removal is recorded as irreversible, and its confirmation says so.
+- Undoing a branch operation on a branch another worktree has checked out fails with `branch-in-worktree`.
+
+### Repository list and recent repositories
+
+`open()` in `App.tsx` saves every opened path with `registerRepo`, `touchRepo`, and `lastRepo`, and `scan()`
+(`repos.rs`) finds sibling linked worktrees as repositories, since their `.git` file exists. Without changes, each
+linked worktree becomes a separate registered repository, and removing one leaves a broken entry; if `lastRepo` points
+at it, the next launch fails to open it.
+
+- `RepoBadge` and `Summary` gain `common` (the common git folder) and `main` (the main worktree's path), so the UI can
+  tell which entries belong together.
+- A linked worktree is never registered on its own. Opening one registers the main worktree and remembers the linked
+  worktree as that entry's last opened worktree.
+- Entries registered before this feature that are linked worktrees are folded into their main worktree's entry when
+  their badges are read. Their group and favorite settings move to the main entry if it has none.
+- Removing a worktree drops its path from `recentRepos`, `editState`, and the in-memory `views`, and moves `lastRepo` to
+  the main worktree if needed.
+- At launch, if `lastRepo` no longer exists but its family's main worktree does, the main worktree opens.
+
+### Cache file
+
+The commit cache is written to a temporary file named after the process ID, then renamed. Two sessions of the same
+family in one process can finish loading together and write the same temporary file. The checksum keeps a broken file
+from being read, but the temporary name gains the session ID so the writes don't collide.
+
+### Sessions and memory
+
+At most `MAX_SESSIONS` (6) sessions stay open, and each worktree's session holds its own copy of the history.
+Switching between several worktrees can push other repositories' sessions out, so returning to those rereads their
+history.
+
+- When a session must be evicted, linked worktree sessions of a family that has another session open go first.
+- Sharing the history between a family's sessions isn't done: a different `HEAD` changes the layout and filter results.
+
+## Edit mode
+
+- **Tabs.** Already kept per worktree (see [Already correct](#already-correct)). Removing a worktree drops its saved
+  tabs.
+- **Worktrees inside the working folder.** Tools may create linked worktrees inside the repository (for example under
+  a hidden folder). In the main worktree's session:
+  - The file tree marks such a folder as a worktree and doesn't expand it by default. Opening it from the tree offers
+    to open that worktree instead.
+  - Its `.git` file is rejected like the top-level `.git`. Today `inside` (`edit.rs`) only rejects `.git` as the first
+    path component.
+  - The working-folder watcher ignores events under it, so edits in that worktree don't trigger status checks in the
+    main one.
+  - Find in files and quick open already skip it: `git ls-files --others` lists a nested repository as one folder
+    without descending.
+- **Which copy is being edited.** The top bar shows the worktree name (see [Top bar](#top-bar-both-modes)), so it is
+  clear which copy a file belongs to.
 
 ## Core API
 
@@ -40,86 +162,141 @@ pub struct WorktreeInfo {
     /// None for a detached HEAD.
     pub branch: Option<String>,
     pub head: Option<String>,
-    /// The main working folder (or the bare repository itself).
+    /// The main worktree (or the bare repository itself).
     pub main: bool,
     /// The worktree this session has open.
     pub current: bool,
     pub bare: bool,
-    /// Lock reason; an empty string when locked without one.
+    /// Lock reason; an empty string when locked without one. None when unlocked, or when git doesn't report it.
     pub locked: Option<String>,
-    /// Why git considers it prunable (for example, its folder is gone).
+    /// Why git considers it prunable (for example, its folder is gone). None when git doesn't report it.
     pub prunable: Option<String>,
+    /// The folder is inside the main worktree's working folder.
+    pub nested: bool,
+    /// Hidden from the graph.
+    pub hidden: bool,
 }
 ```
 
 | Command | Behavior |
 |---|---|
-| `worktrees` | Parses `git worktree list --porcelain`. It reports lock reasons and prunable entries in one call. `-z` needs git 2.36 or later; without it, parse line by line. |
-| `worktree_add { path, branch?, newBranch?, start?, detach }` | `git worktree add [-b <new>] [--detach] <path> [<commit-ish>]`. Returns the new path. Recorded as `worktree-add`. |
-| `worktree_remove { path, force }` | Fails with the existing `local-changes` code when the worktree has changes. `force` is sent only after the UI confirms, and is recorded as irreversible. |
+| `worktrees` | Parses `git worktree list --porcelain`. Uses `-z` when the git version supports it, and line-by-line parsing otherwise. |
+| `worktree_add { path, branch?, newBranch?, start?, detach }` | `git worktree add [-b <new>] [--detach] <path> [<commit-ish>]`. Returns the new path. |
+| `worktree_remove_preview { path }` | Changed files, and the commits on its branch found on no other branch or remote branch, for the confirmation. |
+| `worktree_remove { path, force, deleteBranch }` | Fails with `local-changes` when the worktree has changes and `force` is false. Refused for the session's own worktree and while that worktree's session runs a fetch, pull, or push. Closes that worktree's session first. `deleteBranch` is refused when the preview found commits. |
 | `worktree_prune` | Previews with `--dry-run` before pruning. |
 | `worktree_lock { path, reason? }` / `worktree_unlock { path }` | Lock and unlock. |
 
 New error code: `branch-in-worktree`, carrying the path of the worktree that has the branch.
+New event: `WorktreesChanged { session }`.
 
-**Default location.** New worktrees default to a sibling folder, `<parent of repository>/<repository>-<branch>`. A
-setting changes the base folder. Folders inside the repository are avoided, since they show up as untracked files and
-are rescanned by other tools.
+**Default location.** New worktrees default to a sibling folder, `<parent of repository>/<repository>-<branch>`.
+
+- `/` and other characters not allowed in folder names are replaced with `-` (`feature/x` → `<repository>-feature-x`).
+- If the folder exists, a number is appended (`-2`, `-3`, …).
+- A setting changes the base folder.
+- Folders inside the repository are allowed but not suggested (see [Edit mode](#edit-mode)).
 
 **Bare repositories.** `Session.git` is `None` for a bare repository, so it has no write features. Worktree commands
 run with `Git::new(repo.path())` instead, so a bare repository can still add and remove worktrees.
 
 ## UI
 
+### Top bar (both modes)
+
+The existing repository button is extended; no new control is added.
+
+- It shows `repository › worktree` when a linked worktree is open, using the family's repository name from `Summary`.
+  Today it shows the session's folder name, which for a linked worktree is the worktree folder.
+- Its window (`Repos.tsx`, also Ctrl/⌘ O) lists the current family's worktrees first, with branch and change count,
+  and "New worktree…". Typing matches worktree names and branches as well as repositories.
+- The branch button's switch dialog marks branches checked out elsewhere (see below).
+
+### Git mode
+
 - **Sidebar:** a "Worktrees" group below branches.
   - Each row shows the folder name, the branch, and a change-count badge; the current worktree is highlighted.
+  - A checkbox hides it from the graph, like the checkboxes on branches.
   - Clicking a row opens that worktree.
   - Menu: open, open folder (`open_external`), copy path, lock or unlock, remove.
   - A row whose folder is gone is dimmed and offers "Prune".
-- **Branch list and graph:**
-  - A branch checked out in another worktree gets an icon, with that worktree's path as a tooltip.
-  - "Switch" on such a branch opens that worktree instead.
-  - The branch menu gains "Open in new worktree".
-- **Graph commit menu:** "Create worktree here".
-- **Create dialog:** new or existing branch, start point, path (suggested, editable, folder picker), and an
-  "Open after creating" checkbox.
-- **Repository list (`Repos.tsx`):** worktrees of one repository are grouped under it, and the badge shows how many
-  there are.
-- **Status bar:** shows the worktree name when a linked worktree is open.
+- **Branches checked out elsewhere,** in the sidebar and in the branch switch dialog (`BranchSwitch.tsx`):
+  - An icon, with that worktree's path as a tooltip.
+  - "Switch" opens that worktree instead of failing.
+  - Delete is disabled, with the reason as a tooltip.
+- **Graph:** worktree badges on the rows other worktrees' `HEAD`s point at.
+- **Menus:** "Open in new worktree" on a branch, "Create worktree here" on a commit.
+
+### Edit mode
+
+- The top bar above.
+- Worktree folders inside the tree are marked, as described in [Edit mode](#edit-mode).
+
+### Create dialog
+
+- New branch or existing branch; start point (defaults to the selected commit, or `HEAD`).
+- Path: suggested, editable, with a folder picker. The suggestion follows the branch name until the path is edited.
+- "Open after creating", on by default.
+
+### Remove confirmation
+
+- Shows the worktree's changed files and the commits found nowhere else, from `worktree_remove_preview`.
+- "Also delete branch", off by default, offered only when no such commits exist.
+- With changes, the remove button reads "Remove and discard changes", and the irreversibility is stated.
+
+### Repository list (`Repos.tsx`)
+
+- A family shows as one entry; its badge shows how many worktrees it has.
+- Expanding the entry lists its worktrees, each with its own branch and change badge.
+- Opening the entry opens its last opened worktree.
 
 Strings are added to both `src/i18n/ko.ts` and `src/i18n/en.ts`. When the feature ships, both READMEs gain the same
 description.
 
 ## Edge cases
 
-- **Removing a worktree that is open:** its session is closed first. The worktree the current window shows can't be
-  removed from inside itself; the UI moves to the main worktree first. Removal is refused while that session runs a
-  fetch, pull, or push.
+- **Removing the worktree being viewed:** not allowed from inside it; the UI offers to switch to the main worktree
+  first.
+- **Removing a worktree with an open session:** its session is closed first; its saved edit tabs are dropped.
 - **Locked worktrees:** remove and prune fail; the UI offers to unlock.
+- **Folder deleted outside the app:** shown as prunable; opening it fails with `not-found` and offers "Prune".
+- **Two worktrees writing at once:** a failed lock is reported as `busy` (see [Concurrent git commands](#concurrent-git-commands)).
 - **Paths:** Windows paths, Hangul paths, and paths with spaces are covered by tests.
-- **Undo:** undoing a branch operation on a branch another worktree has checked out fails with
-  `branch-in-worktree`.
 - **Submodules:** left to git.
-
-## Memory
-
-At most `MAX_SESSIONS` (6) sessions stay open, and each worktree's session holds its own copy of the history. Sharing
-it between worktrees looks possible but isn't done: a different `HEAD` changes the layout and filter results. Opening
-speed is already covered by the shared commit cache.
 
 ## Tests
 
-- Fixture repositories with linked worktrees made by `git worktree add`.
-- Porcelain parsing: locked, prunable, detached, and bare entries.
-- `branch-in-worktree` classification.
+- Fixture repositories with linked worktrees made by `git worktree add`, both sibling and nested.
+- Porcelain parsing: locked, prunable, detached, bare, and nested entries, with and without `-z`.
+- `branch-in-worktree` classification for switch, delete, and undo; `busy` for a held lock file.
 - Watcher: `HEAD` and index changes in a linked worktree raise `RepoChanged` and `WorkChanged`
-  (`linked_worktree_head_change_raises_repo_changed` in `crates/ctxcairn-session/tests/api.rs`).
-- Operation log entries after add and remove.
+  (`linked_worktree_head_change_raises_repo_changed` in `crates/ctxcairn-session/tests/api.rs`); another worktree's
+  index write raises nothing in the main session; another worktree's `HEAD` change raises `WorktreesChanged` and, when
+  the graph changed, `RepoChanged`.
+- Graph: a commit reachable only from another worktree's detached `HEAD` is drawn, and disappears when that worktree is
+  hidden.
+- Edit mode: a nested worktree's `.git` file is rejected; the main worktree's watcher ignores the nested folder.
+- Operation log entries after add and remove; undo reports them as not undoable.
 
 ## Phases
 
+Each phase leaves the app working as before for repositories without linked worktrees.
+
 0. **Watcher (done):** watch a linked worktree's own git folder.
-1. **Read:** `worktrees` command; watch `<common>/worktrees/`; `worktree` field on `BranchInfo` and `RefDto`;
-   `branch-in-worktree` error; read-only sidebar group.
-2. **Write:** create dialog, open, remove; branch and commit menu items.
-3. **Housekeeping:** prune and lock, grouping in the repository list, default-location setting.
+1. **Read:**
+   - `worktrees` command and `WorktreesChanged` event.
+   - `worktree` field on `BranchInfo` and `RefDto`; `branch-in-worktree` and `busy` classification.
+   - Other worktrees' `HEAD`s in the graph, with badges and hiding.
+   - Read-only sidebar group; markers in the sidebar and the branch switch dialog.
+   - English "working tree" strings reworded to "working folder".
+2. **Create, open, remove:**
+   - Create dialog, remove confirmation, branch and commit menu items.
+   - Top bar name and worktree entries in the repository window.
+   - `common` and `main` on `RepoBadge` and `Summary`; repository list, recent repositories, and `lastRepo` handling
+     for families, including folding existing entries.
+   - Session eviction order.
+3. **Housekeeping:**
+   - Prune, lock, and unlock.
+   - Nested worktrees in edit mode (tree marking, `.git` rejection, watcher exclusion).
+   - Default-location setting.
+   - Cache temporary file named per session.
