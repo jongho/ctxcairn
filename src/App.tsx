@@ -1669,6 +1669,7 @@ export default function App() {
             setWorktrees(list);
             void refreshWork();
           }}
+          onUnlocked={setWorktrees}
           onError={fail}
           onClose={() => setRemovingWorktree(undefined)}
         />

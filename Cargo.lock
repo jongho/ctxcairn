@@ -679,6 +679,7 @@ dependencies = [
  "ctxcairn-graph",
  "ctxcairn-read",
  "ctxcairn-write",
+ "dunce",
  "gix",
  "memchr",
  "notify",
