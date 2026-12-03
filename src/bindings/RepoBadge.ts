@@ -5,9 +5,22 @@
  */
 export type RepoBadge = { path: string, name: string, 
 /**
- * False if the folder is missing or is not a git repository.
+ * False if the folder is missing or git can't read it as a repository; `problem` says which.
  */
 ok: boolean, 
+/**
+ * Why `ok` is false: `missing` (no such folder), `unsafe-repository` (git won't trust a folder someone else owns),
+ * or `git` (anything else git said, such as not being a repository).
+ */
+problem: string | null, 
+/**
+ * What git said, for `unsafe-repository` and `git`.
+ */
+detail: string | null, 
+/**
+ * For `unsafe-repository`: the `git config … safe.directory` command git suggests, for the user to run.
+ */
+fix: string | null, 
 /**
  * A bare repository: no working folder, so no changes or ahead/behind, only the branch `HEAD` names.
  */

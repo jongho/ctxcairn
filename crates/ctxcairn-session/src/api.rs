@@ -41,7 +41,7 @@ const MAX_LINE_BYTES: usize = 5000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
-    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree`
+    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree` · `unsafe-repository`
     pub code: &'static str,
     pub message: String,
 }
@@ -55,7 +55,9 @@ impl ApiError {
 pub(crate) type Api<T> = Result<T, ApiError>;
 
 pub(crate) fn git<E: std::fmt::Display>(e: E) -> ApiError {
-    ApiError::new("git", e.to_string())
+    let text = e.to_string();
+    // Whatever the command, a repository git won't trust is told apart: the fix is the same everywhere.
+    ApiError::new(if crate::remote::unsafe_repository(&text) { "unsafe-repository" } else { "git" }, text)
 }
 
 fn args<T: DeserializeOwned>(value: Value) -> Api<T> {

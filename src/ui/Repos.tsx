@@ -6,9 +6,10 @@
 // listed above the entries. Entries saved before that, for a linked worktree, are folded into their repository's
 // entry when the badges show where they belong.
 
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 import { api, isTauri, pickFolder, type RepoBadge, type WorktreeInfo } from "../api";
 import { t } from "../i18n";
+import { copyText } from "./ContextMenu";
 import { type RepoEntry, setSettings, settings } from "../settings";
 
 /// Counts as a match if the characters appear in order in the name. Higher scores for adjacent and earlier characters.
@@ -94,6 +95,8 @@ export default function Repos(props: {
 }) {
   const [query, setQuery] = createSignal("");
   const [badges, setBadges] = createSignal<Record<string, RepoBadge>>({});
+  // The entry whose `safe.directory` command was just copied.
+  const [copied, setCopied] = createSignal("");
   const [at, setAt] = createSignal(0);
   const [adding, setAdding] = createSignal("");
   const [cloneUrl, setCloneUrl] = createSignal("");
@@ -317,7 +320,7 @@ export default function Repos(props: {
                           classList={{
                             at: flat()[at()]?.path === repo.path,
                             current: (props.home ?? props.current) === repo.path,
-                            missing: badge()?.ok === false,
+                            missing: badge()?.problem === "missing",
                             over: dragging() !== "" && dragging() !== repo.path,
                           }}
                           draggable={!query()}
@@ -353,7 +356,45 @@ export default function Repos(props: {
                           <span class="repo-badge">
                             <Show when={badge()} fallback={<span class="dim">…</span>}>
                               {(b) => (
-                                <Show when={b().ok} fallback={<span class="repo-gone">{t("repos.missing")}</span>}>
+                                <Show
+                                  when={b().ok}
+                                  fallback={
+                                    <Switch
+                                      fallback={
+                                        <span class="repo-gone" title={b().detail ?? ""}>
+                                          {t("repos.unreadable")}
+                                        </span>
+                                      }
+                                    >
+                                      <Match when={b().problem === "missing"}>
+                                        <span class="repo-gone">{t("repos.missing")}</span>
+                                      </Match>
+                                      {/* git won't trust a folder someone else owns. Trusting it is the user's call, so
+                                          the command git suggests is only offered for copying. */}
+                                      <Match when={b().problem === "unsafe-repository"}>
+                                        <span class="repo-gone" title={t("repos.unsafeHint", { command: b().fix ?? "" })}>
+                                          {t("repos.unsafe")}
+                                        </span>
+                                        <Show when={b().fix}>
+                                          {(fix) => (
+                                            <button
+                                              type="button"
+                                              class="repo-group"
+                                              title={fix()}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                copyText(fix());
+                                                setCopied(repo.path);
+                                              }}
+                                            >
+                                              {copied() === repo.path ? t("repos.copied") : t("repos.copyFix")}
+                                            </button>
+                                          )}
+                                        </Show>
+                                      </Match>
+                                    </Switch>
+                                  }
+                                >
                                   <span class="repo-branch">{b().branch || b().head}</span>
                                   <Show when={b().bare}>
                                     <span class="dim">{t("worktree.bare")}</span>

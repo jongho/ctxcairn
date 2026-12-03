@@ -334,6 +334,8 @@ export const ko = {
   "error.branchInWorktree": "이 브랜치는 다른 워크트리에 체크아웃되어 있어서, 여기서 전환하거나 삭제할 수 없습니다.",
   "error.lockHeld": "다른 Git 명령이 지금 이 저장소를 쓰고 있습니다. 잠시 후 다시 시도하세요.",
   "error.holdsWorktree": "이 폴더는 워크트리이거나 워크트리를 담고 있습니다. 워크트리 목록에서 워크트리를 제거하세요.",
+  "error.unsafeRepository":
+    "Git 이 이 저장소를 신뢰하지 않아 실행을 거부했습니다. 폴더 소유자가 현재 사용자와 다르기 때문입니다(Windows 에서 연 WSL 폴더, 네트워크 폴더 등). 아래 Git 메시지에 나온 git config … safe.directory 명령을 터미널에서 한 번 실행한 뒤 다시 시도하세요.",
   "viewFind.placeholder": "찾기",
   "viewFind.next": "다음",
   "viewFind.prev": "이전",
@@ -473,6 +475,12 @@ export const ko = {
   "repos.noMatch": "일치하는 저장소가 없습니다.",
   "repos.favorite": "즐겨찾기",
   "repos.missing": "폴더 없음",
+  "repos.unreadable": "열 수 없음",
+  "repos.unsafe": "신뢰 필요",
+  "repos.unsafeHint":
+    "Git 이 이 폴더를 신뢰하지 않아 열지 못합니다. 폴더 소유자가 현재 사용자와 다르기 때문입니다(Windows 에서 연 WSL 폴더, 네트워크 폴더 등). 터미널에서 다음 명령을 한 번 실행하면 열 수 있습니다.\n{command}",
+  "repos.copyFix": "명령 복사",
+  "repos.copied": "복사됨",
   "repos.changes": "변경된 파일 {count}개",
   "repos.setGroup": "그룹 지정",
   "repos.noGroup": "그룹",

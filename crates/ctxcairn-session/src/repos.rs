@@ -23,9 +23,8 @@ const MAX_DEPTH: usize = 4;
 fn badge(path: &str) -> RepoBadge {
     let dir = Path::new(path);
     let name = dir.file_name().map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
-    let missing = RepoBadge { path: path.to_owned(), name: name.clone(), ok: false, ..Default::default() };
     if !dir.is_dir() {
-        return missing;
+        return RepoBadge { path: path.to_owned(), name, problem: Some("missing".into()), ..Default::default() };
     }
     match status::read(&Git::new(dir)) {
         Ok(s) => RepoBadge {
@@ -41,16 +40,31 @@ fn badge(path: &str) -> RepoBadge {
             ..Default::default()
         },
         // `git status` needs a working folder. A bare repository has none but is still a repository: the usual base
-        // of worktrees, not a missing folder.
-        Err(_) => bare_badge(dir).map_or(missing, |(branch, head)| RepoBadge {
-            path: path.to_owned(),
-            name,
-            ok: true,
-            bare: true,
-            branch,
-            head,
-            ..Default::default()
-        }),
+        // of worktrees, not a failure.
+        Err(e) => match bare_badge(dir) {
+            Some((branch, head)) => {
+                RepoBadge { path: path.to_owned(), name, ok: true, bare: true, branch, head, ..Default::default() }
+            }
+            None => failed(path, name, &e),
+        },
+    }
+}
+
+/// A folder that is there but that git couldn't read as a repository, with what git said.
+fn failed(path: &str, name: String, error: &ctxcairn_write::GitError) -> RepoBadge {
+    let text = error.to_string();
+    let output = match error {
+        ctxcairn_write::GitError::Failed { output, .. } => output.as_str(),
+        _ => text.as_str(),
+    };
+    let unsafe_repository = crate::remote::unsafe_repository(output);
+    RepoBadge {
+        path: path.to_owned(),
+        name,
+        problem: Some(if unsafe_repository { "unsafe-repository" } else { "git" }.into()),
+        fix: if unsafe_repository { crate::remote::safe_directory_command(output) } else { None },
+        detail: Some(output.trim().to_owned()),
+        ..Default::default()
     }
 }
 
