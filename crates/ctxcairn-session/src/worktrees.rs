@@ -357,9 +357,14 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
 /// never committed, and shared by all its worktrees. The rule is never taken out again: it may serve the user too.
 fn ignore_inside(session: &Session, main: &Path) -> std::io::Result<()> {
     let probe = Git::new(main);
+    // Asked with a trailing `/`, since the folder may not exist yet. A blank line in a CRLF `.gitignore` (the usual
+    // checkout on Windows) becomes an empty rule that matches such a path without ignoring anything, so a match only
+    // counts when its rule isn't empty. `-v -z` gives source, line, rule, and path, each ended by a NUL (`-z` needs
+    // `--stdin`).
     let pattern = format!("{INSIDE}/");
-    // Exit 0: ignored already. 1: not ignored.
-    if matches!(probe.run_raw(&["check-ignore", "-q", "--no-index", "--", &pattern], None), Ok((Some(0), _))) {
+    if let Ok((Some(0), out)) = probe.run_raw(&["check-ignore", "-v", "-z", "--no-index", "--stdin"], Some(pattern.as_bytes()))
+        && out.stdout.split(|&b| b == 0).nth(2).is_some_and(|rule| !rule.is_empty())
+    {
         return Ok(());
     }
     let file = session.common.join("info").join("exclude");

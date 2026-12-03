@@ -75,7 +75,8 @@ impl Repo {
 #[test]
 fn a_folder_is_read_one_level_at_a_time() {
     let r = open("e-dir");
-    r.put(".gitignore", b"build/\n*.log\n");
+    // CRLF with a blank line, as checked out on Windows: the blank line must not end up matching every folder.
+    r.put(".gitignore", b"build/\r\n\r\n*.log\r\n");
     r.put("build/out.bin", b"x");
     r.put("debug.log", b"x");
     r.put("src/deep/a.txt", b"x");
