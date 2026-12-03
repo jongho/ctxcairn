@@ -398,12 +398,15 @@ impl Session {
 
     /// Watches `.git`. Changes are batched and reread once — frequent refreshes mean slowness.
     ///
-    /// Other worktrees' git folders (`<common>/worktrees/<id>/`) are watched too, but only their `HEAD` and the
-    /// worktrees coming and going matter here. Their index changes often and has nothing to do with this session.
+    /// Other worktrees' git folders (`<common>/worktrees/<id>/`) are watched too, but only the worktrees coming and
+    /// going and three files in each matter here: `HEAD`, `locked` (lock and unlock), and `gitdir` (where the worktree
+    /// is; `git worktree repair` rewrites it). Their index changes often and has nothing to do with this session.
     fn watch(self: &Arc<Self>, emit: Emit) {
         let repo = self.repo.to_thread_local();
-        let common_dir = std::path::absolute(repo.current_dir().join(repo.common_dir())).unwrap_or_else(|_| repo.common_dir().to_owned());
-        let own_dir = std::path::absolute(repo.current_dir().join(repo.git_dir())).unwrap_or_else(|_| repo.git_dir().to_owned());
+        // gix leaves `<common>/worktrees/<id>/../..` in a linked worktree's common folder. Cleaned the same way as the
+        // worktree list's paths, each folder has one spelling: its own git folder is then told apart from the others.
+        let common_dir = ctxcairn_graph::worktrees::absolute(&repo.current_dir().join(repo.common_dir()));
+        let own_dir = ctxcairn_graph::worktrees::absolute(&repo.current_dir().join(repo.git_dir()));
         let worktrees_dir = common_dir.join("worktrees");
 
         let (tx, rx) = mpsc::channel::<Change>();
@@ -429,8 +432,8 @@ impl Session {
                     match p.strip_prefix(&others).map(|rest| rest.components().count()) {
                         // A worktree was added or removed.
                         Ok(1) => Change::Worktrees,
-                        // Another worktree's `HEAD` — not `logs/HEAD` or anything deeper.
-                        Ok(2) if p.file_name().is_some_and(|n| n == "HEAD") => Change::Worktrees,
+                        // Another worktree's `HEAD`, lock, or location — not `logs/HEAD` or anything deeper.
+                        Ok(2) if p.file_name().is_some_and(|n| n == "HEAD" || n == "locked" || n == "gitdir") => Change::Worktrees,
                         _ => continue,
                     }
                 } else {
@@ -481,9 +484,24 @@ impl Session {
         });
     }
 
-    /// Adds the watch on `<common>/worktrees` once the folder exists.
+    /// Adds the watch on `<common>/worktrees` once the folder exists, and forgets it when the folder goes away.
+    ///
+    /// git deletes the folder with the last linked worktree, which ends the watch on it. Without forgetting, the
+    /// folder made again by the next `git worktree add` would never be watched.
     fn watch_worktrees(&self, dir: &std::path::Path) {
-        if self.worktrees_watched.load(Ordering::SeqCst) || !dir.is_dir() {
+        let watched = self.worktrees_watched.load(Ordering::SeqCst);
+        if !dir.is_dir() {
+            if watched {
+                let mut slot = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
+                // The backend may have dropped the watch with the folder already, so failing here is expected.
+                if let Some(watcher) = slot.as_mut() {
+                    let _ = watcher.unwatch(dir);
+                }
+                self.worktrees_watched.store(false, Ordering::SeqCst);
+            }
+            return;
+        }
+        if watched {
             return;
         }
         let mut slot = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
@@ -541,7 +559,7 @@ pub(crate) fn work_watch_plan(root: &std::path::Path, nested: &[PathBuf]) -> Vec
 enum Change {
     /// This worktree's git folder or the shared refs.
     Repo,
-    /// Another worktree's `HEAD`, or the set of worktrees.
+    /// Another worktree's `HEAD`, lock, or location, or the set of worktrees.
     Worktrees,
 }
 
@@ -579,9 +597,15 @@ impl Session {
             if !outside_git {
                 return;
             }
-            // A folder appearing or going away where only the folder itself is watched (not what's inside it) needs
-            // the plan redone: it may be a new folder to watch, or a worktree coming or going.
-            let comes_or_goes = matches!(event.kind, notify::EventKind::Create(_) | notify::EventKind::Remove(_));
+            // A folder appearing, going away, or being renamed where only the folder itself is watched (not what's
+            // inside it) needs the plan redone: it may be a new folder to watch, or a worktree coming or going. A rename
+            // or move arrives as `Modify(Name)`, with the old name, the new name, or both.
+            let comes_or_goes = matches!(
+                event.kind,
+                notify::EventKind::Create(_)
+                    | notify::EventKind::Remove(_)
+                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+            );
             let replan = comes_or_goes && {
                 let plan = plan.lock().unwrap_or_else(|e| e.into_inner());
                 event.paths.iter().any(|p| plan.iter().any(|(dir, recursive)| !recursive && p.parent() == Some(dir.as_path())))
@@ -641,7 +665,8 @@ impl Session {
     pub(crate) fn replan_work_watch(&self) -> bool {
         let mut slot = self.work_watcher.lock().unwrap_or_else(|e| e.into_inner());
         let (Some(watcher), Some(git)) = (slot.as_mut(), self.git.as_ref()) else { return true };
-        let root = std::path::absolute(git.workdir()).unwrap_or_else(|_| git.workdir().to_owned());
+        // The same spelling as the nested worktrees', so the plan can tell which folders hold them.
+        let root = crate::edit::real(git.workdir());
         let next = work_watch_plan(&root, &crate::edit::nested_worktrees(self));
         // The plan lock is never held while (un)watching: the event handler takes it on notify's thread, which
         // `watch` itself may be waiting on.
@@ -652,11 +677,15 @@ impl Session {
             }
             plan.clone()
         };
-        for (dir, _) in &old {
-            let _ = watcher.unwatch(dir);
+        // Only what changed is touched. Watches kept as they are cost nothing, while a recursive one taken down and put
+        // back walks its whole tree again (on Linux, one inotify watch per folder). A folder whose mode changed is in
+        // both lists, so it is unwatched first and watched again.
+        for entry in old.iter().filter(|e| !next.contains(e)) {
+            let _ = watcher.unwatch(&entry.0);
         }
-        let mut root_ok = false;
-        for (dir, recursive) in &next {
+        // The root was watched already if it is kept as it was.
+        let mut root_ok = old.iter().any(|e| e.0 == root && next.contains(e));
+        for (dir, recursive) in next.iter().filter(|e| !old.contains(e)) {
             let mode = if *recursive { notify::RecursiveMode::Recursive } else { notify::RecursiveMode::NonRecursive };
             let ok = watcher.watch(dir, mode).is_ok();
             root_ok |= ok && *dir == root;

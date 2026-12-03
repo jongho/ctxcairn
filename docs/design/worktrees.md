@@ -67,10 +67,14 @@ mean the working folder (`watchWorktree`, `no-worktree`, `Source::Worktree`) kee
   there raise `RepoChanged` and `WorkChanged`.
 - **Done (phase 1):** each session also watches `<common>/worktrees/` for the other worktrees, adding the watch when
   the folder first appears. Events are filtered:
-  - Another worktree's `HEAD` changed, or a worktree folder was added or removed: the graph is checked with
+  - Another worktree's `HEAD`, `locked`, or `gitdir` changed, or a worktree folder was added or removed: the graph is checked with
     `refresh_if_changed` (its roots include the other worktrees' `HEAD`s, see [Graph](#graph)), and
     `WorktreesChanged` is sent so branch markers and the worktree list update.
   - Anything else, such as another worktree's index: ignored. No graph check or `git status` runs.
+  - git deletes `<common>/worktrees/` with the last linked worktree. The watch is then forgotten, so the folder is
+    watched again when the next `git worktree add` makes it.
+  - The common and own git folders are cleaned of `..` the same way the worktree list cleans paths
+    (`ctxcairn_graph::worktrees::absolute`), so each folder has one spelling.
 
 ### Graph
 
@@ -86,8 +90,9 @@ worktree's `HEAD`. Commits reachable only from another worktree's detached `HEAD
 
 ### Branches
 
-- `BranchInfo` and `RefDto` (`dto.rs`) gain `worktree: Option<String>`: the path of the other worktree that has the
-  branch checked out.
+- `BranchInfo`, `RefDto`, and `RowRef` (`dto.rs`) gain `worktree: Option<String>`: the path of the other worktree that
+  has the branch checked out. A branch that a rebase or bisect in another worktree will return to counts as checked
+  out there too (`rebase-merge/head-name`, `rebase-apply/head-name`, `BISECT_START`), as it does for git.
 - git refuses to switch to or delete such a branch (`already used by worktree at …`). `classify` (`remote.rs`) returns
   a new code, `branch-in-worktree`, with that path, instead of a generic `git` error.
 
@@ -96,7 +101,8 @@ worktree's `HEAD`. Commits reachable only from another worktree's detached `HEAD
 Each session has its own `writing` lock, and before this feature two sessions never shared a git folder. Sessions of
 one family now do: a fetch running in one worktree's session can overlap a commit in another, and git fails when it
 can't take a shared lock file. `classify` maps `Unable to create '….lock'` to `lock-held`, whose message asks to try
-again. (`busy` already means a remote operation is running.)
+again. (`busy` already means a remote operation is running.) Staging, discarding, and committing (`work.rs`) report a
+held lock the same way, but tell nothing else apart: a commit's output includes what its hooks printed.
 
 ### Undo
 
@@ -156,6 +162,10 @@ history.
     recursion and each top-level folder recursively, skipping nested worktree folders, and adds a folder when one
     appears at the top level. A nested worktree deeper than the top level is skipped the same way when the folder
     holding it is watched.
+  - Deleting or renaming such a folder, or a folder holding one, is refused with `holds-worktree`; it is removed
+    through the worktree list instead.
+  - Paths are compared with links resolved (`edit::real`): git writes a worktree's real path, while the repository
+    may be opened through a link.
   - Find in files and quick open already skip it: `git ls-files --others` lists a nested repository as one folder
     without descending, and `git grep --untracked` doesn't descend either.
 - **Which copy is being edited.** The top bar shows the worktree name (see [Top bar](#top-bar-both-modes)), so it is
@@ -216,19 +226,21 @@ pub struct WorktreeInfo {
     pub nested: bool,
     /// Hidden from the graph.
     pub hidden: bool,
-    /// Changed files. None for the current worktree (the UI has its live status), a bare one, or a missing folder.
+    /// Changed files. None for the current worktree (the UI has its live status), a bare one, a prunable one, or a
+    /// missing folder.
     pub changes: Option<u32>,
+    /// For a prunable worktree: its folder found in `.worktrees/` after the repository moved. Repair links it again.
+    pub moved_to: Option<String>,
 }
 ```
 
 | Command | Behavior |
 |---|---|
 | `worktrees` | Reads the worktrees from files with `ctxcairn_graph::worktrees`, the same reader the graph uses, so paths and `worktree:<path>` names agree; then one `git status` per other worktree for its change count. |
-| `worktree_suggest { branch }` | The folder the create dialog suggests for a branch (see [Default location](#core-api)); numbered when it exists. |
+| `worktree_suggest { branch, location?, base? }` | The folder the create dialog suggests for a branch, numbered when it exists: `.worktrees/<branch>` (`location: inside`, the default), next to the repository (`sibling`), or in `base`, the folder chosen in settings, which must be absolute. |
 | `worktree_add { path, branch?, newBranch?, start?, detach }` | `git worktree add [-b <new>] [--detach] <path> [<commit-ish>]`. Adds the ignore rule first when `path` is under `.worktrees/`. Returns the new path. |
 | `worktree_remove_preview { path }` | Changed files, and the commits on its branch found on no other branch or remote branch, for the confirmation. |
-| `worktree_remove { path, force, deleteBranch }` | Fails with `local-changes` when the worktree has changes and `force` is false. Refused for the session's own worktree and while that worktree's session runs a fetch, pull, or push. Closes that worktree's session first. `deleteBranch` is refused when the preview found commits. |
-| `worktree_suggest { branch, base? }` | `base` is the folder chosen in settings; it must be absolute. |
+| `worktree_remove { path, force, deleteBranch }` | Fails with `local-changes` when the worktree has changes and `force` is false. Refused for the main worktree, the session's own worktree, a locked one, and with `busy` while that worktree's session runs a fetch, pull, push, or a change. `deleteBranch` is refused when the preview found commits. That worktree's session is closed just before removing, once nothing else can refuse. |
 | `worktree_prune { dryRun }` | `git worktree prune --verbose`, with `--dry-run` for the preview. Returns git's report, one line per worktree (git prints it on stderr). |
 | `worktree_repair { path }` | For a worktree with `movedTo`: `git worktree repair <movedTo>`, which rewrites the links both ways. Returns the worktree list. |
 | `worktree_lock { path, lock, reason? }` | `git worktree lock [--reason]` or `unlock`, one command. Refused for the main worktree. Returns the worktree list. |
@@ -294,19 +306,25 @@ The existing repository button is extended; no new control is added.
 ### Create dialog
 
 - New branch or existing branch; start point (defaults to the selected commit, or `HEAD`).
-- Path: suggested, editable, with a folder picker. The suggestion follows the branch name until the path is edited.
+- Path: suggested and editable. The suggestion follows the branch name until the path is edited. There is no folder
+  picker; where new worktrees go is chosen in settings (inside the repository, next to it, or a chosen folder).
+- When every branch is checked out somewhere already, the existing-branch choice says so.
 - "Open after creating", on by default.
 
 ### Remove confirmation
 
-- Shows the worktree's changed files and the commits found nowhere else, from `worktree_remove_preview`.
+- Shows the worktree's changed files from `worktree_remove_preview`.
+- For a detached worktree, warns about the commits found nowhere else. For a branch, says the branch stays (and why,
+  when it has such commits), unless "Also delete branch" is checked.
 - "Also delete branch", off by default, offered only when no such commits exist.
 - With changes, the remove button reads "Remove and discard changes", and the irreversibility is stated.
 
 ### Repository list (`Repos.tsx`)
 
-- A family shows as one entry; its badge shows how many worktrees it has.
-- Expanding the entry lists its worktrees, each with its own branch and change badge.
+- A family shows as one entry. Entries saved earlier for a linked worktree are folded into it; the recent list names
+  the main entry instead.
+- The open repository's worktrees are listed above the entries, each with its own branch and change badge. Other
+  entries don't list theirs.
 - Opening the entry opens its last opened worktree.
 
 Strings are added to both `src/i18n/ko.ts` and `src/i18n/en.ts`. When the feature ships, both READMEs gain the same
@@ -314,9 +332,11 @@ description.
 
 ## Edge cases
 
-- **Removing the worktree being viewed:** not allowed from inside it; the UI offers to switch to the main worktree
-  first.
-- **Removing a worktree with an open session:** its session is closed first; its saved edit tabs are dropped.
+- **Removing the worktree being viewed:** not offered from inside it. Open another worktree to remove it.
+- **Removing a worktree with an open session:** its session is closed just before removing, after every check has
+  passed, so a refused removal leaves it open; its saved edit tabs are dropped.
+- **Bare repositories:** branches are listed (none counts as current), so worktrees can be created and removed; branch
+  commands that need a working folder stay disabled.
 - **Locked worktrees:** remove and prune fail; the remove confirmation has an "Unlock" button.
 - **Folder deleted outside the app:** shown as prunable; opening it fails with `not-found` and offers "Prune".
 - **Two worktrees writing at once:** a failed lock is reported as `lock-held` (see [Concurrent git commands](#concurrent-git-commands)).

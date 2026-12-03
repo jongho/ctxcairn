@@ -13,6 +13,11 @@ use crate::dto::{BranchInfo, BranchList, EventDto, OpResult, RemoteInfo};
 use crate::session::Session;
 use crate::work::{Before, Extra, read_status, record, record_with, runner};
 
+/// git couldn't take a lock file because another git command holds it.
+pub(crate) fn lock_held(output: &str) -> bool {
+    output.contains(".lock': File exists") || (output.contains("Unable to create '") && output.contains(".lock'"))
+}
+
 /// Classifies git failures by kind. The UI attaches friendly wording per kind and still shows git's original text.
 pub(crate) fn classify(error: GitError) -> ApiError {
     let text = error.to_string();
@@ -37,7 +42,7 @@ pub(crate) fn classify(error: GitError) -> ApiError {
             {
                 // The branch is checked out in another worktree, so git won't switch to or delete it here.
                 "branch-in-worktree"
-            } else if has(".lock': File exists") || (has("Unable to create '") && has(".lock'")) {
+            } else if lock_held(output) {
                 // Another git command (perhaps another worktree's) holds a lock in the shared git folder.
                 "lock-held"
             } else if has("divergent branches") || has("Not possible to fast-forward") {
@@ -61,8 +66,11 @@ pub(crate) fn classify(error: GitError) -> ApiError {
     ApiError::new(code, text)
 }
 
+/// Branches and remotes. Works on a bare repository too: worktrees are made from its branches.
 pub fn branch_list(session: &Session) -> Api<BranchList> {
-    let git = runner(session)?;
+    let git = &crate::worktrees::runner(session);
+    // A bare repository's HEAD names a branch that no worktree has checked out, so none is current.
+    let bare = session.git.is_none();
     // Read in one go — git is not called per branch.
     let format = "--format=%(refname)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)";
     let out = git.run(&["for-each-ref", format, "refs/heads"], None).map_err(classify)?;
@@ -70,7 +78,7 @@ pub fn branch_list(session: &Session) -> Api<BranchList> {
     let elsewhere: Vec<(String, String)> = ctxcairn_graph::worktrees::list(&session.repo.to_thread_local())
         .into_iter()
         .filter(|w| !w.current)
-        .filter_map(|w| Some((w.head_ref?, w.path.display().to_string())))
+        .filter_map(|w| Some((w.holds()?.to_owned(), w.path.display().to_string())))
         .collect();
     let branches = String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -91,7 +99,7 @@ pub fn branch_list(session: &Session) -> Api<BranchList> {
                 ahead: number("ahead").unwrap_or(0),
                 behind: number("behind").unwrap_or(0),
                 gone: track.contains("gone"),
-                current: head == "*",
+                current: head == "*" && !bare,
                 worktree: elsewhere.iter().find(|(name, _)| name == full).map(|(_, path)| path.clone()),
             })
         })

@@ -365,6 +365,58 @@ fn linked_worktree_head_change_raises_repo_changed() {
     wait_for(|e| matches!(e, Event::WorkChanged { .. }), "work-changed after the worktree's index changed");
 }
 
+/// git deletes `<common>/worktrees` with the last linked worktree. When a worktree is added again, the folder is
+/// watched again: locking it afterwards, which writes only `<common>/worktrees/<id>/locked`, is still noticed.
+#[test]
+fn worktrees_folder_is_watched_again_after_the_last_worktree_goes() {
+    let o = open("worktrees-rewatch");
+    let wt = o.fixture.dir.join("again");
+    let wt_arg = wt.to_str().unwrap();
+    // Waits for the change, then lets any late batch of the same change pass, so it isn't taken for the next one.
+    let changed = |what: &str| {
+        wait_for(&o.events, |e| matches!(e, Event::WorktreesChanged { .. }), what);
+        std::thread::sleep(Duration::from_millis(600));
+        o.events.lock().unwrap().clear();
+    };
+
+    o.fixture.git(&["worktree", "add", "-q", "-b", "wt/again", wt_arg]);
+    changed("worktrees-changed after the first add");
+    o.fixture.git(&["worktree", "remove", wt_arg]);
+    changed("worktrees-changed after removing the last worktree");
+    assert!(!o.fixture.dir.join(".git/worktrees").exists(), "git kept the empty worktrees folder");
+
+    o.fixture.git(&["worktree", "add", "-q", wt_arg, "wt/again"]);
+    changed("worktrees-changed after adding again");
+    o.fixture.git(&["worktree", "lock", wt_arg]);
+    changed("worktrees-changed after locking");
+    assert!(o.call("worktrees", json!({})).unwrap()[1]["locked"].is_string());
+}
+
+/// From a linked worktree's session, the other worktrees' git folders sit next to its own. Staging in another worktree
+/// writes only that worktree's index and must not look like a change here; staging here still does.
+#[test]
+fn another_worktrees_index_is_not_this_sessions_change() {
+    let fixture = support::Fixture::new("linked-others");
+    let mine = fixture.dir.join("mine");
+    let other = fixture.dir.join("other");
+    fixture.git(&["worktree", "add", "-q", "--detach", mine.to_str().unwrap()]);
+    fixture.git(&["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    dispatch(&manager, "open_repo", json!({ "path": mine })).unwrap();
+    let work = |events: &Mutex<Vec<Event>>| events.lock().unwrap().iter().filter(|e| matches!(e, Event::WorkChanged { .. })).count();
+
+    std::fs::write(other.join("staged-elsewhere.txt"), "y\n").unwrap();
+    fixture.git(&["-C", other.to_str().unwrap(), "add", "staged-elsewhere.txt"]);
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(work(&events), 0, "another worktree's index raised work-changed");
+
+    std::fs::write(mine.join("staged-here.txt"), "y\n").unwrap();
+    fixture.git(&["-C", mine.to_str().unwrap(), "add", "staged-here.txt"]);
+    wait_for(&events, |e| matches!(e, Event::WorkChanged { .. }), "work-changed after this worktree's index changed");
+}
+
 /// Waits until an event matching `want` has arrived.
 fn wait_for(events: &Mutex<Vec<Event>>, want: impl Fn(&Event) -> bool, what: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -514,9 +566,17 @@ fn worktrees_are_suggested_added_and_removed() {
     assert_eq!((preview["branch"].as_str(), preview["unique"].as_u64()), (Some("wt/new"), Some(1)));
     assert_eq!((preview["changes"][0].as_str(), preview["changesTotal"].as_u64()), (Some("loose.txt"), Some(1)));
 
-    // Changes stop a plain removal; the branch with its own commit is kept even when asked to delete it.
-    assert_eq!(o.call("worktree_remove", json!({ "path": wt_str })).unwrap_err().code, "local-changes");
+    // The branch with its own commit is kept even when asked to delete it, and a locked worktree stays. Neither refusal
+    // closes the worktree's own session.
+    let alive = || dispatch(&o.manager, "summary", json!({ "session": linked["session"] })).is_ok();
     assert_eq!(o.call("worktree_remove", json!({ "path": wt_str, "force": true, "deleteBranch": true })).unwrap_err().code, "bad-request");
+    assert!(alive(), "a refused removal closed the worktree's session");
+    o.call("worktree_lock", json!({ "path": wt_str, "lock": true })).unwrap();
+    assert_eq!(o.call("worktree_remove", json!({ "path": wt_str, "force": true })).unwrap_err().code, "bad-request");
+    assert!(alive(), "a refused removal closed the worktree's session");
+    o.call("worktree_lock", json!({ "path": wt_str, "lock": false })).unwrap();
+    // Changes stop a plain removal.
+    assert_eq!(o.call("worktree_remove", json!({ "path": wt_str })).unwrap_err().code, "local-changes");
     let list = o.call("worktree_remove", json!({ "path": wt_str, "force": true })).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert!(!wt.exists());
@@ -646,6 +706,18 @@ fn worktrees_moved_with_the_repository_can_be_repaired() {
     let list = call("worktree_repair", json!({ "path": broken["path"] })).unwrap();
     assert_eq!((list[1]["prunable"].as_bool(), list[1]["movedTo"].is_null()), (Some(false), true));
     assert_eq!(list[1]["path"].as_str().map(std::path::Path::new), Some(new_place.as_path()));
+    // Repair rewrites only the worktree's `gitdir` file. The watcher sees it, and the graph's ref for that worktree
+    // follows to the new place without anything else asking.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let s = call("summary", json!({})).unwrap();
+        let refs = s["refs"].as_array().unwrap();
+        if refs.iter().any(|r| r["worktree"].as_str().map(std::path::Path::new) == Some(new_place.as_path())) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the graph kept the old worktree path: {}", s["refs"]);
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // The worktree works again on its own.
     assert!(dispatch(&manager, "open_repo", json!({ "path": new_place })).is_ok());
 }
@@ -754,4 +826,77 @@ fn a_commit_touching_five_thousand_files_lists_quickly() {
     // The diff of any one of those files comes back immediately.
     let d = o.call("file_diff", json!({ "id": head.trim(), "path": "wide/d49/f099.txt" })).unwrap();
     assert_eq!(d["added"], 2);
+}
+
+/// A bare repository has no working folder, but its branches are listed so worktrees can be made from them. Its
+/// HEAD branch isn't checked out anywhere, so it counts as free, not current.
+#[test]
+fn bare_repositories_list_branches_for_new_worktrees() {
+    let fixture = support::Fixture::new("worktree-bare");
+    let bare = fixture.dir.with_file_name(format!("{}-bare.git", fixture.dir.file_name().unwrap().to_string_lossy()));
+    let wt = fixture.dir.with_file_name(format!("{}-bare-main", fixture.dir.file_name().unwrap().to_string_lossy()));
+    struct Cleanup(Vec<std::path::PathBuf>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for dir in &self.0 {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    let _cleanup = Cleanup(vec![bare.clone(), wt.clone()]);
+    fixture.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    let head = fixture.git_text(&["--git-dir", bare.to_str().unwrap(), "symbolic-ref", "--short", "HEAD"]).trim().to_owned();
+
+    let manager = Manager::new(|_| {});
+    let s = dispatch(&manager, "open_repo", json!({ "path": bare })).unwrap();
+    let call = |command: &str, mut input: Value| {
+        input["session"] = s["session"].clone();
+        dispatch(&manager, command, input)
+    };
+    assert_eq!(call("status", json!({})).unwrap_err().code, "no-worktree");
+    let list = call("branches", json!({})).unwrap();
+    let branches = list["branches"].as_array().unwrap();
+    assert!(branches.iter().any(|b| b["name"] == head.as_str()), "{list}");
+    assert!(branches.iter().all(|b| b["current"] == false), "{list}");
+
+    call("worktree_add", json!({ "path": wt, "branch": head })).unwrap();
+    let list = call("branches", json!({})).unwrap();
+    let taken = list["branches"].as_array().unwrap().iter().find(|b| b["name"] == head.as_str()).unwrap();
+    assert_eq!(taken["worktree"].as_str().map(std::path::Path::new), Some(wt.as_path()), "{list}");
+}
+
+/// A worktree folder whose `.git` file is gone is prunable. Its changes aren't counted: `git status` there would walk
+/// up and report the repository around it.
+#[test]
+fn a_prunable_folder_inside_the_repository_has_no_change_count() {
+    let o = open("worktree-unlinked");
+    let wt = o.fixture.dir.join(".worktrees/unlinked");
+    o.fixture.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap()]);
+    std::fs::write(o.fixture.dir.join("changed-in-main.txt"), "x\n").unwrap();
+    std::fs::remove_file(wt.join(".git")).unwrap();
+    let list = o.call("worktrees", json!({})).unwrap();
+    assert_eq!((list[1]["prunable"].as_bool(), &list[1]["changes"]), (Some(true), &Value::Null), "{list}");
+}
+
+/// While another worktree is mid-rebase its `HEAD` is detached, but git still holds the branch there. It is marked as
+/// checked out in that worktree, so the UI offers to open the worktree instead of a switch git would refuse.
+#[test]
+fn a_branch_held_by_a_rebase_elsewhere_is_marked_as_checked_out() {
+    let o = open("worktree-rebasing");
+    let wt = o.fixture.dir.join("rebasing");
+    let wt_arg = wt.to_str().unwrap();
+    o.fixture.git(&["worktree", "add", "-q", wt_arg, "topic/a"]);
+    // What an interactive rebase stopped partway leaves behind.
+    let git_dir = o.fixture.git_text(&["-C", wt_arg, "rev-parse", "--absolute-git-dir"]).trim().to_owned();
+    o.fixture.git(&["-C", wt_arg, "switch", "-q", "--detach"]);
+    std::fs::create_dir_all(std::path::Path::new(&git_dir).join("rebase-merge")).unwrap();
+    std::fs::write(std::path::Path::new(&git_dir).join("rebase-merge/head-name"), "refs/heads/topic/a\n").unwrap();
+    let refused = std::process::Command::new("git").args(["-C", o.fixture.dir.to_str().unwrap(), "switch", "-q", "topic/a"]).output().unwrap();
+    assert!(!refused.status.success(), "git switched to a branch held by a rebase");
+
+    let list = o.call("branches", json!({})).unwrap();
+    let held = list["branches"].as_array().unwrap().iter().find(|b| b["name"] == "topic/a").unwrap();
+    assert_eq!(held["worktree"].as_str().map(std::path::Path::new), Some(wt.as_path()), "{list}");
+    // The worktree itself still shows as detached.
+    assert!(o.call("worktrees", json!({})).unwrap()[1]["branch"].is_null());
 }

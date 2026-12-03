@@ -107,8 +107,15 @@ fn sides(session: &Session, path: &str, staged: bool) -> Api<Sides> {
     }
 }
 
+/// Only a held lock is told apart. Everything else stays `git`: `classify` reads words such as "Authentication
+/// failed" in the output, and here that output includes whatever a commit hook printed.
 fn git_error(e: ctxcairn_write::GitError) -> ApiError {
-    git(e)
+    match &e {
+        ctxcairn_write::GitError::Failed { output, .. } if crate::remote::lock_held(output) => {
+            ApiError::new("lock-held", e.to_string())
+        }
+        _ => git(e),
+    }
 }
 
 fn gone(path: &str) -> ApiError {

@@ -77,13 +77,20 @@ fn badges_are_read_without_opening_a_session() {
     let manager = Manager::new(|_| {});
     let gone = std::env::temp_dir().join("ctxcairn-no-such-folder");
     let not_repo = std::env::temp_dir();
-    let badges = dispatch(&manager, "repo_badges", json!({ "paths": [clean.dir, dirty.dir, gone, not_repo] })).unwrap();
+    // A bare repository has no working folder for `git status`, but it isn't missing.
+    let bare = clean.dir.with_file_name(format!("{}-bare.git", clean.dir.file_name().unwrap().to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&bare);
+    clean.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    let badges = dispatch(&manager, "repo_badges", json!({ "paths": [clean.dir, dirty.dir, gone, not_repo, bare] })).unwrap();
+    let _ = std::fs::remove_dir_all(&bare);
     let badges = badges.as_array().unwrap();
-    assert_eq!(badges.len(), 4);
+    assert_eq!(badges.len(), 5);
     assert_eq!((badges[0]["ok"].as_bool(), badges[0]["branch"].as_str(), badges[0]["changes"].as_u64()), (Some(true), Some("main"), Some(0)));
     assert_eq!((badges[1]["branch"].as_str(), badges[1]["changes"].as_u64()), (Some("work"), Some(2)));
     assert_eq!(badges[2]["ok"], false);
     assert_eq!(badges[3]["ok"], false);
+    assert_eq!((badges[4]["ok"].as_bool(), badges[4]["bare"].as_bool(), badges[4]["branch"].as_str()), (Some(true), Some(true), Some("main")));
+    assert_eq!(badges[0]["bare"], false);
     assert!(dispatch(&manager, "open_sessions", json!({})).unwrap().as_array().unwrap().is_empty(), "no sessions are opened");
 }
 

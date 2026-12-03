@@ -85,6 +85,13 @@ pub(crate) fn inside(session: &Session, rel: &str) -> Api<PathBuf> {
     Ok(full)
 }
 
+/// The path with symbolic links resolved, or made absolute when it doesn't exist. Paths compared with each other use
+/// this one spelling: git writes real paths for worktrees, while the repository may be opened through a link (a linked
+/// home or workspace folder, `/tmp` on macOS), and `inside` hands out paths under the real working folder.
+pub(crate) fn real(path: &Path) -> PathBuf {
+    path.canonicalize().or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_owned())
+}
+
 #[derive(Deserialize)]
 pub struct PathIn {
     #[serde(default)]
@@ -144,13 +151,14 @@ pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
     json(serde_json::json!({ "entries": entries, "truncated": truncated }))
 }
 
-/// Other worktrees of the repository whose folder is inside this working folder, as absolute paths.
+/// Other worktrees of the repository whose folder is inside this working folder, as real paths (see `real`).
 pub(crate) fn nested_worktrees(session: &Session) -> Vec<PathBuf> {
-    let Ok(root) = workdir(session).and_then(|r| std::path::absolute(r).map_err(|e| io("", e))) else { return Vec::new() };
+    let Ok(root) = workdir(session).map(|r| real(&r)) else { return Vec::new() };
     ctxcairn_graph::worktrees::list(&session.repo.to_thread_local())
         .into_iter()
-        .filter(|w| !w.current && !w.bare && w.path != root && w.path.starts_with(&root))
-        .map(|w| w.path)
+        .filter(|w| !w.current && !w.bare)
+        .map(|w| real(&w.path))
+        .filter(|p| *p != root && p.starts_with(&root))
         .collect()
 }
 
@@ -767,6 +775,18 @@ pub struct RenameIn {
     to: String,
 }
 
+/// Refuses a path that is another worktree, or a folder holding one. Trashing or renaming it here would leave git
+/// pointing at a missing folder, without the worktree dialog's checks and without closing that worktree's session.
+fn no_worktree_inside(session: &Session, full: &Path, rel: &str) -> Api<()> {
+    match nested_worktrees(session).iter().find(|w| w.starts_with(full)) {
+        Some(w) => Err(ApiError::new(
+            "holds-worktree",
+            format!("{rel} holds the worktree {}; remove that worktree from the worktree list first", w.display()),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Renames or moves to another folder. Never overwrites something that exists.
 pub fn file_rename(session: &Session, input: RenameIn) -> Api<Value> {
     let from = inside(session, &input.from)?;
@@ -774,6 +794,7 @@ pub fn file_rename(session: &Session, input: RenameIn) -> Api<Value> {
     if input.from.trim_matches('/').is_empty() || input.to.trim_matches('/').is_empty() {
         return Err(bad("the name is empty"));
     }
+    no_worktree_inside(session, &from, &input.from)?;
     if std::fs::symlink_metadata(&from).is_err() {
         return Err(ApiError::new("not-found", format!("no such file: {}", input.from)));
     }
@@ -799,6 +820,7 @@ pub fn file_delete(session: &Session, input: PathIn) -> Api<Value> {
     if input.path.trim_matches('/').is_empty() {
         return Err(bad("the working tree itself is not deleted"));
     }
+    no_worktree_inside(session, &path, &input.path)?;
     if std::fs::symlink_metadata(&path).is_err() {
         return Err(ApiError::new("not-found", format!("no such file: {}", input.path)));
     }

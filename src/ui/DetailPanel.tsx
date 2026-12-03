@@ -89,7 +89,7 @@ export default function DetailPanel(props: Props) {
               <h2>{subject()}</h2>
               <Show when={d().refs.length > 0}>
                 <p class="badges">
-                  <For each={d().refs}>{(r) => <span class={`badge badge-${r.kind}`}>{r.name}</span>}</For>
+                  <For each={d().refs}>{(r) => <span class={`badge badge-${r.kind}`} title={r.worktree ?? undefined}>{r.name}</span>}</For>
                 </p>
               </Show>
               <Show when={body()}>
