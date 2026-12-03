@@ -82,6 +82,20 @@ Details:
 - **Phases.** Phase 1 gains `repo_badges` routing with the `wsl-stopped` check (R5, R6) and the T6 CI job; T4's
   benchmark is due before Phase 3 packaging.
 
+> **Final opinion (2026-12-04, checked against `705dcec`)** — T1–T6 cleanly resolve every open point from the review
+> and re-review, and the design is ready for Phase 1 implementation. Three small implementation notes to keep in mind
+> as T1–T6 are folded into the main sections:
+> - **T1 (`--env-file` capture & apply):** trigger the `sh -lc` / default-env fallback not only on non-zero exit or
+>   timeout, but also when the `CTXCAIRN-ENV` marker is absent (covers non-POSIX shells such as `csh` or `nushell` that
+>   might exit 0 without running the command as expected). When applying captured variables on the main thread, skip
+>   `PWD`, `OLDPWD`, `SHLVL`, `_`, and any `CTXCAIRN_*` variable already set by the host so host-injected flags (such as
+>   `CTXCAIRN_TRACE`) are never clobbered.
+> - **T2 (reverse ID map cleanup):** on `SessionClosed { session }` (and on worker disconnect), remove both the
+>   `global → remote` and `remote → global` entries so monotonic session IDs do not accumulate stale map entries over
+>   long-running sessions.
+> - **Cross-design note ([git-runtime.md](git-runtime.md)):** once read-only mode lands, a WSL distro without `git`
+>   can use the same `gix` read-only fallback while still surfacing `wsl-git-missing` with the distro's install command.
+
 ## Goal and scope
 
 In scope:
