@@ -391,9 +391,14 @@ impl Session {
             }
         };
         let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
-        let git_dir = self.repo.to_thread_local().common_dir().to_owned();
-        let _ = watcher.watch(&git_dir, notify::RecursiveMode::NonRecursive);
-        let _ = watcher.watch(&git_dir.join("refs"), notify::RecursiveMode::Recursive);
+        let repo = self.repo.to_thread_local();
+        let common_dir = repo.common_dir().to_owned();
+        let _ = watcher.watch(&common_dir, notify::RecursiveMode::NonRecursive);
+        let _ = watcher.watch(&common_dir.join("refs"), notify::RecursiveMode::Recursive);
+        // A linked worktree keeps its own HEAD and index in `<common>/worktrees/<id>/`, apart from the shared refs.
+        if repo.git_dir() != common_dir {
+            let _ = watcher.watch(repo.git_dir(), notify::RecursiveMode::NonRecursive);
+        }
         *self.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
 
         let weak: Weak<Self> = Arc::downgrade(self);

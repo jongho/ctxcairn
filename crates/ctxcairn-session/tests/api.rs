@@ -334,6 +334,37 @@ fn outside_commit_raises_repo_changed_and_keeps_ids_locatable() {
     assert!(count(false) > work_before, "the index changed but work-changed didn't arrive");
 }
 
+/// A linked worktree keeps its own `HEAD` and index in `.git/worktrees/<id>/`, apart from the shared refs.
+#[test]
+fn linked_worktree_head_change_raises_repo_changed() {
+    let fixture = support::Fixture::new("linked-worktree");
+    let wt = fixture.dir.join("linked");
+    fixture.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "main"]);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    let summary = dispatch(&manager, "open_repo", json!({ "path": wt })).unwrap();
+    assert_eq!(summary["path"].as_str().map(std::path::Path::new), Some(wt.as_path()));
+
+    // Moving only this worktree's detached HEAD touches no shared ref.
+    fixture.git(&["-C", wt.to_str().unwrap(), "switch", "-q", "--detach", "main~1"]);
+
+    let wait_for = |want: fn(&Event) -> bool, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !events.lock().unwrap().iter().any(want) {
+            assert!(Instant::now() < deadline, "{what} didn't arrive within 5 s");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_for(|e| matches!(e, Event::RepoChanged { .. }), "repo-changed after the worktree's HEAD moved");
+
+    // Staging in the worktree writes only its own index.
+    events.lock().unwrap().clear();
+    std::fs::write(wt.join("staged-in-linked.txt"), "y\n").unwrap();
+    fixture.git(&["-C", wt.to_str().unwrap(), "add", "staged-in-linked.txt"]);
+    wait_for(|e| matches!(e, Event::WorkChanged { .. }), "work-changed after the worktree's index changed");
+}
+
 #[test]
 fn two_sessions_do_not_mix() {
     let a = open("mix-a");
