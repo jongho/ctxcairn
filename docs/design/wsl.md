@@ -38,11 +38,12 @@ Linux speed, native Linux `git`, working file watchers, and full worktree suppor
 > Once settled, fold the accepted points into the proposal (Decisions, Core API, Phases) and close the review with
 > one *Resolution* block at the top, as in the worktree code review.
 
-## Tentative resolution
+## Resolution
 
-Settles the points left open by the re-review. Each was weighed against at least one other approach; the choice and
-the reason are below. Until they are folded into the sections that follow, this section takes precedence over them
-where the two disagree. Development on WSL support follows this section.
+Final, after the review, the responses, the re-review, and the final opinion (checked against `8ccd1d9`). Settles
+every open point; each was weighed against at least one other approach, and the choice and the reason are below. This
+section takes precedence over the sections that follow wherever they disagree, and development on WSL support follows
+it.
 
 | # | Point | Decision | Alternatives weighed, and why not |
 |---|---|---|---|
@@ -52,6 +53,7 @@ where the two disagree. Development on WSL support follows this section.
 | T4 | Worker binary (R4) | **`musl` + `mimalloc`**, kept only if `just bench` (open and graph of a large repository) is within 10% of a glibc build. Otherwise a glibc build against an old baseline (2.28, via `cargo-zigbuild`). | *Plain `musl`*: allocator contention under `gix`. *The `ubuntu-22.04` build*: glibc 2.35 doesn't run on Ubuntu 20.04 or Debian 11. |
 | T5 | `wslDistro` (R8) | **A DTO field set by the worker** (`Summary.wsl_distro`, `None` locally), from its canonical distribution name. | *Derived in the router or the UI from the path*: a second parser of the same spelling, and distro-name casing would come from whatever path was typed. |
 | T6 | Windows tests (R7) | **A Windows CI job from Phase 1, in two tiers**: the new code (`WslPath`, router, `AbsPath`) is required from the first run; the existing suite runs non-blocking until it passes on Windows, then becomes required. | *Requiring the full suite at once*: blocks Phase 1 on unrelated cleanup. *Deferring Windows CI*: the new code would ship untested where it runs. |
+| T7 | A distribution without `git` | **The worker runs in read-only mode** ([git-runtime.md](git-runtime.md), G3), browsing through the `gix` fallback. Writes answer `wsl-git-missing` rather than `git-missing`: the worker knows its distribution (T5) and the message carries that distribution's install command. | *Refusing to open the repository*: loses browsing for no reason. *Plain `git-missing`*: its install advice is for Windows, not the distribution. |
 
 Details:
 
@@ -64,14 +66,21 @@ Details:
      `~/.cache/ctxcairn/run/`.
   3. `exec "$BIN" --env-file "$file"`.
 
+  The fallback is taken on a non-zero exit, on the timeout, and also when the output has no `CTXCAIRN-ENV` marker: a
+  shell that isn't POSIX-like (`csh`, `nushell`) may exit 0 without running the command as meant.
+
   The worker reads the file after the askpass-helper check and before anything starts a thread (`warm_up()`
   included), applies the variables after the marker, deletes the file, and reports in its handshake line whether the
-  login environment was used or the fallback, so the UI can warn that hooks may not find their tools. The capture
+  login environment was used or the fallback, so the UI can warn that hooks may not find their tools. It skips `PWD`,
+  `OLDPWD`, `SHLVL`, and `_`, and never replaces a `CTXCAIRN_*` variable it was started with, so flags such as
+  `CTXCAIRN_TRACE` survive. The capture
   costs one login-shell start per worker start; idle shutdown (60 s in the proposal) is raised to 10 minutes so
   switching between repositories doesn't pay it repeatedly.
 - **T2, removal points.** Today a session leaves the map in two places: `Manager::close` and eviction in
   `Manager::touch`. Both call the one function. Closing on the UI's request still goes through `close_repo`; a
-  worker answering `busy` keeps the busy rule in `Manager`.
+  worker answering `busy` keeps the busy rule in `Manager`. On `SessionClosed`, and for every session of a worker that
+  disconnects, the router removes both directions of the mapping (global → remote and remote → global), so long-lived
+  workers with ever-growing session IDs leave nothing behind.
 - **T3, the inputs to convert.** `open_repo.path`, `repo_badges.paths`, `repo_scan.dir`, `repo_clone.dir`,
   `worktree_suggest.base`, and `path` of `worktree_add`, `worktree_remove`, `worktree_remove_preview`,
   `worktree_lock`, and `worktree_repair`. Other `path` arguments (edit, merge, diff) are relative to the working
@@ -80,7 +89,8 @@ Details:
   worker that can read it. A worker-mode test sends each command above a UNC path, and another walks serialized
   DTOs for a leaked `/…` path. `AbsPath` is never written to disk.
 - **Phases.** Phase 1 gains `repo_badges` routing with the `wsl-stopped` check (R5, R6) and the T6 CI job; T4's
-  benchmark is due before Phase 3 packaging.
+  benchmark is due before Phase 3 packaging. T7 depends on Phase 1 of [git-runtime.md](git-runtime.md) (read-only
+  mode, the missing-git state), which therefore comes first.
 
 > **Final opinion (2026-12-04, checked against `705dcec`)** — T1–T6 cleanly resolve every open point from the review
 > and re-review, and the design is ready for Phase 1 implementation. Three small implementation notes to keep in mind
