@@ -334,6 +334,8 @@ export const en: Record<MessageKey, string> = {
   "error.branchInWorktree": "This branch is checked out in another worktree, so it can't be switched to or deleted here.",
   "error.lockHeld": "Another Git command is using this repository right now. Try again in a moment.",
   "error.holdsWorktree": "This folder is a worktree or holds one. Remove the worktree from the worktree list instead.",
+  "error.unsafeRepository":
+    "Git refused to work in this repository because its folder belongs to another user (a WSL folder opened from Windows, a network folder). Run the git config … safe.directory command from Git's message below once in a terminal, then try again.",
   "viewFind.placeholder": "Find",
   "viewFind.next": "next",
   "viewFind.prev": "previous",
@@ -473,6 +475,12 @@ export const en: Record<MessageKey, string> = {
   "repos.noMatch": "No matching repository.",
   "repos.favorite": "Favorite",
   "repos.missing": "Folder missing",
+  "repos.unreadable": "Can't open",
+  "repos.unsafe": "Not trusted",
+  "repos.unsafeHint":
+    "Git won't open this folder because it belongs to another user (a WSL folder opened from Windows, a network folder). Run this command once in a terminal to open it:\n{command}",
+  "repos.copyFix": "Copy command",
+  "repos.copied": "Copied",
   "repos.changes": "{count} changed files",
   "repos.setGroup": "Set group",
   "repos.noGroup": "Group",
