@@ -14,5 +14,5 @@ Each document covers:
 | Feature | Document | Status |
 |---|---|---|
 | Worktrees | [worktrees.md](worktrees.md) | Done (phases 0–4) |
-| WSL support on Windows | [wsl.md](wsl.md) | Proposed |
+| WSL support on Windows | [wsl.md](wsl.md) | Accepted (see its Resolution) |
 | Git runtime: bundled git and working without git | [git-runtime.md](git-runtime.md) | Proposed |
