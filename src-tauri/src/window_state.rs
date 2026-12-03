@@ -119,9 +119,9 @@ fn write<R: Runtime>(window: &Window<R>) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(text) = serde_json::to_string(&bounds) {
-        if std::fs::write(&path, text).is_ok() {
-            *saved = Some(bounds);
-        }
+    if let Ok(text) = serde_json::to_string(&bounds)
+        && std::fs::write(&path, text).is_ok()
+    {
+        *saved = Some(bounds);
     }
 }

@@ -38,9 +38,28 @@ fn badge(path: &str) -> RepoBadge {
             ahead: s.ahead,
             behind: s.behind,
             main: main_of_linked(dir),
+            ..Default::default()
         },
-        Err(_) => missing,
+        // `git status` needs a working folder. A bare repository has none but is still a repository: the usual base
+        // of worktrees, not a missing folder.
+        Err(_) => bare_badge(dir).map_or(missing, |(branch, head)| RepoBadge {
+            path: path.to_owned(),
+            name,
+            ok: true,
+            bare: true,
+            branch,
+            head,
+            ..Default::default()
+        }),
     }
+}
+
+/// The branch and short commit of a bare repository's `HEAD`. Read from files; no git process.
+fn bare_badge(dir: &Path) -> Option<(String, String)> {
+    let repo = gix::open(dir).ok().filter(|r| r.is_bare())?;
+    let branch = repo.head_name().ok().flatten().map(|n| n.shorten().to_string()).unwrap_or_default();
+    let head = repo.head_id().map(|id| id.to_string().chars().take(8).collect()).unwrap_or_default();
+    Some((branch, head))
 }
 
 /// The main worktree's folder if `dir` is a linked worktree. Read from files; no git process.
