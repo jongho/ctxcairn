@@ -4,6 +4,20 @@ How CtxCairn should behave when no `git` program is available, and whether it sh
 app needs a working `git` for every write and for some reads; without one it shows the "Git not found" notice and
 little else works.
 
+> **Review comment (2026-12-04, checked against `da449e0`)** — the overall direction is sound: keeping the `git` CLI
+> for writes, rejecting a bundled git in every installer, adding a read-only mode, and offering an opt-in verified
+> MinGit download on Windows all fit CtxCairn's goals. Three points should be settled before implementation (High):
+> - R1 — the CLI-read inventory misses `file_history`, `branch_list`, and `conflict_read` ([Current code](#current-code)).
+> - R2 — making `gix` the default for `status` in Phase 3 conflicts with `status.rs`'s own rationale and bypasses
+>   `safe.directory` / filter / `fsmonitor` parity ([Decisions](#decisions)).
+> - R3 — auto-replacing an older managed MinGit on startup breaks "nothing downloaded without consent", runs into
+>   Windows `.exe` locking, and leaves download cancellation and HTTP client choice unspecified ([Decisions](#decisions),
+>   [Core API](#core-api)).
+>
+> Medium: R4 git 2.38 warning triggers on Ubuntu 22.04 (`git 2.34.1`), R5 MinGit SSH/hook/ARM64 specifics, R6 rebinding
+> already-open read-only sessions after installing git, R7 Tauri `.deb` dependency behavior. Low: R8 `/etc/os-release`
+> `ID_LIKE` in `GitInfo`, R9 explicit missing-git state in `locate.rs`, R10 MinGit bundled-component notices.
+
 ## Goal and scope
 
 In scope:
@@ -35,6 +49,25 @@ Out of scope:
   Line Tools are installed, because running the stub opens the system install prompt. The UI shows a notice with
   install instructions when nothing is found (`git.missingTitle` / `git.missingBody`).
 - **No minimum version** is enforced.
+
+> **Review comment (2026-12-04, checked against `da449e0`)** — R1 (High): three more read paths use the `git` CLI
+> today and are missing from the list above (and from Phase 1):
+> - `file_history` (`crates/ctxcairn-session/src/edit.rs`) runs `git log --follow -M --name-status` — it does **not**
+>   use `gix` today, contrary to the first bullet.
+> - `branch_list` (`crates/ctxcairn-session/src/remote.rs`) runs `git for-each-ref`, `git remote`, and
+>   `git remote get-url`. `App.tsx` calls it inside `refreshWork()`; if it fails without git, `branches()` becomes
+>   `undefined` and sidebar tracking/ahead/behind data disappears. `gix` can read local branches, tracking config,
+>   ahead/behind, and remotes directly.
+> - `merge::conflict_read` (`crates/ctxcairn-session/src/merge.rs`) runs `git ls-files -u` and `git merge-file -p`
+>   when viewing a repository already mid-conflict.
+>
+> Decide explicitly for Phase 1: move `branch_list` to `gix` fallback, and either add a non-`--follow` `gix` walk for
+> `file_history` or mark `file_history` and `conflict_read` as disabled in read-only mode.
+>
+> R9 (Low): `locate::program()` (`crates/ctxcairn-write/src/locate.rs`) currently defaults to plain `"git"` / `"git.exe"`
+> when `locate()` finds nothing — there is no explicit "no git available" state. Add one so write commands return
+> `git-missing` immediately without spawning a failing process (and on macOS, without ever risking the `/usr/bin/git`
+> CLT stub).
 
 ## Options weighed
 
@@ -79,6 +112,29 @@ Out of scope:
 6. **Minimum version: git 2.38.** The oldest version all features work with (`merge-tree --write-tree`). An older git
    is used with a warning in settings; features that need more are reported as unavailable, as merge preview is today.
 
+> **Review comment (2026-12-04, checked against `da449e0`)** —
+> - **R2 (High), on Decision 2 Step 2 (`gix` reads by default):** `crates/ctxcairn-write/src/status.rs` explicitly notes
+>   why `status` stays on the CLI: ignore rules, submodules, EOL conversion, clean/smudge filters (such as Git LFS), and
+>   `fsmonitor` are intertwined, and any single-character mismatch makes the staging screen untrustworthy. In addition,
+>   `repos.rs` now relies on `git status` for `safe.directory` (`unsafe-repository`) enforcement, which `gix` would
+>   bypass unless reimplemented. Recommend using `gix` for **read-only fallback** (Step 1) and low-risk pure reads
+>   (`cat-file`, `branch_list`, `ls-files`), while keeping `git status` as the default whenever a working `git` is
+>   present — or gating Phase 3 on proving filter, `fsmonitor`, and `safe.directory` parity (and checking the compile
+>   time and binary size impact of enabling `gix`'s `status` feature).
+> - **R3 (High), on Decision 4 (Windows managed copy auto-update):** replacing an older managed copy automatically on
+>   the next start contradicts *"nothing downloaded without consent"* (Option C) and surprises users on metered,
+>   offline, or proxied networks. Notify the user that an update is available and download on confirmation instead. Also
+>   unpack into a versioned directory (`managed-git/<version>/`) and prune old versions on next start — on Windows an
+>   in-use `git.exe` or DLL cannot be overwritten in place.
+> - **R4 (Medium), on Decision 6 (minimum version 2.38):** `.github/workflows/release.yml` builds Linux on Ubuntu 22.04,
+>   whose packaged git is **2.34.1**. Warning on `< 2.38` will show a persistent warning to every Ubuntu 22.04 user even
+>   though the only missing feature is merge conflict preview (which already degrades cleanly). Distinguish the hard
+>   floor for core writes (`git switch` / `git restore` → **2.23**) from the soft floor for merge preview (**2.38**),
+>   and note version-string parsing for formats like `2.47.1.windows.1` and `2.39.5 (Apple Git-154)`.
+> - **R7 (Medium), on Decision 4 (Linux `.deb`/`.rpm`):** verify how Tauri 2's `bundle.linux.deb.depends` interacts with
+>   auto-detected shared-library dependencies so `libwebkit2gtk-4.1-0` etc. aren't dropped; also note that `Recommends`
+>   (if supported) vs. `Depends` determines whether read-only installation without `git` remains possible via `.deb`.
+
 ## Core API
 
 - `GitInfo` (`git_locate`) gains `source: "managed"` and `tooOld: bool`.
@@ -90,6 +146,15 @@ Out of scope:
   - `git_managed_remove {}`.
 - New error codes: `git-missing` (write attempted in read-only mode), `download` (managed git download or checksum
   failure; never falls back to an unverified file).
+
+> **Review comment (2026-12-04, checked against `da449e0`)** —
+> - **R3 (High), continued:** `git_managed_install` needs single-flight protection (`busy` if already downloading) and a
+>   cancel path (`git_managed_cancel` or reusing `cancel_job`) in case a download stalls on a slow or proxied network.
+>   Also note the HTTP client choice: the workspace currently has no HTTP/TLS client crate, so adding one (`ureq` with
+>   native TLS/proxy vs. `WinHTTP` on Windows) affects dependency count and binary size and should be decided up front.
+> - **R8 (Low):** for the AppImage `/etc/os-release` command selection, add an optional `packageManager` (or `distro`)
+>   field to `GitInfo` and check both `ID` and `ID_LIKE` (so derivatives like Linux Mint, Pop!_OS, or AlmaLinux match
+>   their family).
 
 ## UI
 
@@ -117,6 +182,19 @@ Out of scope:
 - **Several gits with different versions:** sessions keep the git they were opened with (current behavior); switching
   applies to repositories opened afterwards.
 - **Read-only mode and undo:** the operation log stays readable; undo and redo are writes and are disabled.
+
+> **Review comment (2026-12-04, checked against `da449e0`)** —
+> - **R5 (Medium), on *MinGit's contents*:** standard MinGit omits both `ssh.exe` and Git Credential Manager, and only
+>   the `busybox` variant provides a POSIX `sh` for hooks (`#!/bin/sh`). Verify on a clean Windows VM whether MinGit
+>   picks up Windows' built-in `C:\Windows\System32\OpenSSH\ssh.exe` automatically when `core.sshCommand` is unset, and
+>   clarify whether ARM64 Windows downloads `MinGit-*-arm64.zip` or relies on x64 emulation.
+> - **R6 (Medium), on *Several gits with different versions*:** if a user opens a repository in read-only mode, then
+>   installs MinGit (or clicks Recheck after installing Git), keeping the old session's missing git would leave the
+>   currently open repository stuck in read-only mode until reopened. When `git_locate` or `git_managed_install` changes
+>   from missing → found (or switches the active git), either look up `locate::program()` dynamically on `Git` or reopen
+>   the active session and evict stale sessions in `Manager`.
+> - **R10 (Low), on *License*:** MinGit also bundles MSYS2/OpenSSL/curl/zlib notices inside the zip (`LICENSE.txt`);
+>   linking to the Git for Windows release and license notices in Settings covers both Git and its bundled components.
 
 ## Tests
 
