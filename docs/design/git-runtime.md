@@ -71,6 +71,43 @@ Phases, as settled:
 3. **Low-risk `gix` reads by default:** parity tests, then `cat-file`, `ls-files`, and `branch_list` move to `gix`;
    `git status` stays on the CLI.
 
+> **Final opinion — alternative directions researched (2026-12-04, checked against `c913c47`)** — before committing to
+> the Windows WinHTTP + pinned MinGit downloader in Phase 2 (G6–G8), four alternative approaches worth weighing:
+>
+> 1. **Windows one-click `winget --scope user` (Recommended as primary Windows action, ahead of MinGit):**
+>    `winget install --id Git.Git -e --source winget --scope user --silent --accept-package-agreements --accept-source-agreements`
+>    installs **full Git for Windows** (Git Bash, OpenSSH, Git Credential Manager, Git LFS, terminal `git`) into
+>    `%LOCALAPPDATA%\Programs\Git` **without administrator/UAC rights** — a location `locate.rs` already checks.
+>    Unlike a managed MinGit copy, it needs no WinHTTP client, no ZIP unpacker, no per-release SHA-256 pin updates, no
+>    versioned folder pruning, and has zero `busybox`/SSH/bash hook gaps, while receiving normal security updates via
+>    `winget upgrade`. Where `winget` is available (Windows 11 and modern Windows 10), offer this first; keep the
+>    pinned `MinGit-*-busybox-{64-bit,arm64}.zip` downloader (ARM64 asset naming confirmed in Git for Windows releases)
+>    only as a fallback for `winget`-less environments (older Windows 10, LTSC, locked-down corporate PCs) — or defer
+>    G6–G8 to an optional Phase 2b until real demand warrants its maintenance cost.
+> 2. **Cross-platform on-demand `dugite-native` (not chosen, but worth noting):**
+>    Option B rejected portable macOS/Linux Git assuming none existed upstream. GitHub's `desktop/dugite-native`
+>    actually publishes stripped, relocatable `.tar.gz`/`.lzma` Git + Git LFS + GCM builds for Windows, macOS, and
+>    Linux (`x64` and `arm64`). That would give one uniform on-demand runtime across all three OSes (sparing macOS users
+>    a ~1 GB Xcode CLT download and AppImage users `sudo`). However, it introduces a third-party upstream dependency
+>    (maintained for GitHub Desktop rather than `git-scm.com`), macOS Gatekeeper/notarization friction for downloaded
+>    unsigned binaries, and Linux glibc/CA-cert quirks. Staying with native OS mechanisms (`winget` / `xcode-select` /
+>    `Recommends: git`) + official Git for Windows MinGit fallback remains the safer choice.
+> 3. **Windows `PortableGit` vs. `MinGit-busybox`:**
+>    `PortableGit` (~110–150 MB compressed, ~300–400 MB unpacked, `.7z` self-extractor) includes full Git Bash and
+>    OpenSSH, whereas `MinGit-busybox` (~50–60 MB compressed, standard `.zip`) includes `busybox` `/bin/sh` + coreutils
+>    and relies on Windows' built-in OpenSSH (`C:\Windows\System32\OpenSSH\ssh.exe` via `PATH`/`GIT_SSH`). If a
+>    managed download is built at all, `MinGit-busybox` remains the right trade-off (half the size, plain ZIP), because
+>    users who want full Git Bash/OpenSSH are better served by `winget --scope user` or the official installer.
+> 4. **Tauri v2 Linux `Recommends` confirmed (G10):**
+>    `tauri-bundler` v2.1+ supports `bundle.linux.deb.recommends` and `bundle.linux.rpm.recommends` directly in
+>    `tauri.conf.json` (or `tauri.linux.conf.json`). Using `recommends: ["git"]` on both `.deb` and `.rpm` avoids
+>    touching `depends` (so auto-detected `libwebkit2gtk` dependencies cannot be accidentally overridden) while still
+>    installing `git` by default on `apt`/`dnf` and allowing read-only installs with `--no-install-recommends`.
+>
+> **Suggested adjustment to Phase 2:** ship `winget --scope user` (Windows), `xcode-select --install` (macOS), and
+> `recommends: ["git"]` + `/etc/os-release` (Linux) first as **Phase 2a** (minimal code, zero ongoing pin
+> maintenance); keep the WinHTTP + `MinGit-busybox` downloader as **Phase 2b** for Windows hosts without `winget`.
+
 ## Goal and scope
 
 In scope:
