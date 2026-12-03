@@ -42,10 +42,11 @@ little else works.
 >   `located.found` is `None` (today `api.rs` leaves the previous path in place), and `App.tsx` should trigger
 >   `refreshWork()` + `refreshWorktrees()` whenever `gitInfo.found` flips between false and true.
 
-## Tentative resolution
+## Resolution
 
-Settles R1–R10 and the final opinion (checked against `11de521`). Until these points are folded into the sections
-below, this section takes precedence where the two disagree. Development follows this section.
+Final, after the review, the responses, both final opinions (`11de521` and `97cb008`, on alternatives), and a check
+of the facts they left open (below). This section takes precedence over the sections that follow wherever they disagree, and
+development follows it.
 
 | # | Point | Decision |
 |---|---|---|
@@ -54,20 +55,56 @@ below, this section takes precedence where the two disagree. Development follows
 | G3 | Read-only mode (R1) | Covers status, ignore checks, `ls-files`, `cat-file`, badges, and `branch_list` through `gix`; `file_history` through a `gix` walk **without rename following**, labeled so in the UI; `conflict_read` disabled. Writes answer `git-missing`. A repository owned by another user opens with `gix`'s reduced trust and shows no `unsafe-repository` badge in this mode; no repository config runs, so this is safe. |
 | G4 | "No git" state (R9, R6) | `locate` gains an explicit missing state, and `git_locate` sets it whenever nothing is found (today the previous path is left in place). Write commands then fail with `git-missing` without spawning a process. |
 | G5 | Which program runs (R6) | `Git` looks up `locate::program()` **each time it runs**, unless a path was pinned for it. Open sessions follow a change of git at once, replacing the rule that they keep the git they opened with; `changeGitPath` stops closing and reopening the session. When `gitInfo.found` flips either way, the UI calls `refreshWork()` and `refreshWorktrees()`. |
-| G6 | Managed git on Windows (R3, R5) | The **`busybox` MinGit variant**, so `#!/bin/sh` hooks work, pinned by version and SHA-256 after checking its file list (`sh`, SSH, credential manager, arm64 build). Downloaded only with consent: an outdated copy is announced, not replaced. Unpacked into `managed-git/<version>/`; old versions are pruned on a later start. A hook that needs more than `sh` (Node, Python, full Git Bash) fails with a suggestion to install full Git for Windows. |
-| G7 | Download (R3) | WinHTTP: system proxy and PAC, no TLS crate. HTTPS→HTTPS redirects followed (`github.com` → `objects.githubusercontent.com`), any HTTPS→HTTP downgrade refused. Single-flight (`busy`) and cancellable (`git_managed_cancel`). Progress through a sessionless `GitInstallProgress` event. |
+| G6 | Getting git on Windows (R3, R5, alternatives) | **Phase 2a: `winget`.** Where `winget` exists, the notice offers one click that runs `winget install --id Git.Git -e --source winget --scope user --silent --accept-package-agreements --accept-source-agreements`: full Git for Windows (Bash, OpenSSH, Git Credential Manager, Git LFS), kept up to date by `winget upgrade`, with nothing for the app to pin or maintain. The installer may still ask for elevation and install for all users when the account is an administrator (winget-pkgs issue #369735); both install locations are already searched by `locate.rs`. **Phase 2b: managed MinGit**, only for hosts without `winget`: the **standard MinGit** for the host architecture (`MinGit-<version>-64-bit.zip`, `-arm64.zip`), pinned by version and by the SHA-256 the release notes publish. Downloaded only with consent; an outdated copy is announced, not replaced; unpacked into `managed-git/<version>/`, old versions pruned on a later start. The BusyBox variant is not used: it is labeled experimental and saves little (see the facts below). Repositories using Git LFS, or hooks needing `/usr/bin/bash`, Node, or Python, get a suggestion to install full Git for Windows. |
+| G7 | Download (R3) | WinHTTP: system proxy and PAC, no TLS crate. Its default redirect policy already follows HTTPS→HTTPS redirects (`github.com` → `objects.githubusercontent.com`) and refuses HTTPS→HTTP; the app keeps that default and never sets the policy to always. Single-flight (`busy`) and cancellable (`git_managed_cancel`). Progress through a sessionless `GitInstallProgress` event. |
 | G8 | Removing the managed copy (R3) | `git_managed_remove` answers `busy` while a git command or job is running; if files are still locked, the folder is marked and pruned on the next start. |
 | G9 | Versions (R4) | Hard floor **2.23** (`switch`, `restore`), shown as a warning in settings. Soft floor **2.38**, mentioned only next to merge preview. Only the leading `major.minor.patch` is compared (`2.47.1.windows.1`, `2.39.5 (Apple Git-154)`). |
-| G10 | Linux packages (R7, R8) | `Recommends: git` where the Tauri bundler supports it for `.deb` and `.rpm`, `Depends` otherwise, after checking that declared dependencies are added to, not swapped for, the bundler's own. The AppImage picks the install command from `/etc/os-release` (`ID`, then `ID_LIKE`); `GitInfo` carries the package manager. |
+| G10 | Linux packages (R7, R8) | **`Recommends: git`** in both `.deb` and `.rpm` (`bundle.linux.deb.recommends`, `bundle.linux.rpm.recommends`). Checked in the bundler: `tauri-cli` starts from the configured `depends` and appends its own WebKit and GTK packages, and the bundler writes `recommends` to both formats, so nothing is dropped. The AppImage picks the install command from `/etc/os-release` (`ID`, then `ID_LIKE`); `GitInfo` carries the package manager. |
 | G11 | macOS and WSL | Unchanged: an `xcode-select --install` button on macOS; `wsl-git-missing` with the distribution's install command in WSL. |
 | G12 | License (R10) | Settings links to the Git for Windows release and its license notices, which cover git and its bundled components. |
+
+Facts checked for this resolution (Git for Windows v2.56.1.windows.2, `tauri-cli` 2.13.0 / `tauri-bundler` 2.11.0,
+`gix` 0.91):
+
+- **MinGit** ([gitforwindows.org/mingit.html](https://gitforwindows.org/mingit.html)) is meant for third-party
+  applications that run `git.exe`; the BusyBox-based variant is labeled experimental. Each release ships standard and
+  BusyBox zips for 64-bit, arm64, and 32-bit, with a SHA-256 table in the release notes. Both 64-bit zips were
+  downloaded, matched those hashes, and were listed:
+
+  | | Standard | BusyBox |
+  |---|---|---|
+  | Download / unpacked | 52.7 MB / 128 MB | 48.1 MB / 118 MB |
+  | Shell for hooks | `usr/bin/sh.exe` | `busybox.exe` (`ash`) |
+  | `ssh.exe` | yes | yes |
+  | Git Credential Manager | yes | yes |
+  | Git LFS | no | no |
+
+  Its `etc/gitconfig` sets `credential.helper = manager`, so HTTPS sign-in goes through Git Credential Manager rather
+  than the app's askpass, and it declares the `lfs` filter as `required` without shipping `git-lfs`: a repository
+  using LFS fails to check out. Hence the full-install suggestion in G6.
+- **winget**: the `Git.Git` manifest offers a user-scope installer (x64 and arm64), but the installer elevates when
+  the account is an administrator (winget-pkgs issue #369735).
+- **WinHTTP**'s default redirect policy is `WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP`.
+- **Tauri**: `depends` from the config comes first and the WebKit/GTK packages are appended (`tauri-cli`,
+  `interface/rust.rs`); `recommends` is written for `.deb` and `.rpm` (`tauri-bundler`, `debian.rs`, `rpm.rs`).
+- **`gix` status**: `gix-status` and `gix-dir` are already in `Cargo.lock`, so the read-only fallback adds no new crates.
+
+Where this departs from the opinions above:
+
+- Both final opinions preferred the BusyBox variant, the first on the understanding that standard MinGit has no POSIX
+  shell, the second that only BusyBox brings `/bin/sh` and that SSH would have to come from Windows. The zips show
+  standard MinGit has `sh.exe`, `ssh.exe`, and Git Credential Manager, and BusyBox saves under 5 MB, so the stable
+  build is chosen.
+- The second opinion's `winget`-first order is adopted (G6, Phase 2a), with the elevation caveat it didn't mention.
+  `dugite-native` stays rejected for the reasons it gives.
 
 Phases, as settled:
 
 1. **Read-only mode:** G2–G5 and G9: the `gix` fallbacks, the missing state, dynamic program lookup, UI refresh on a
    change of git, `git-missing`, the read-only indicator, version floors.
-2. **Getting git:** G6–G8 and G10–G12: managed MinGit with WinHTTP, macOS and Linux actions, package dependencies,
-   settings page, both READMEs.
+2. **Getting git.** *2a:* `winget` on Windows, `xcode-select --install` on macOS, `recommends: ["git"]` and the
+   `/etc/os-release` command on Linux, settings page, both READMEs (G6, G9–G12). *2b:* the managed MinGit download
+   for Windows hosts without `winget` (G6–G8), built when 2a is out and such hosts still need it.
 3. **Low-risk `gix` reads by default:** parity tests, then `cat-file`, `ls-files`, and `branch_list` move to `gix`;
    `git status` stays on the CLI.
 
