@@ -862,6 +862,19 @@ pub fn text_diff(session: &Session, input: TextDiffIn) -> Api<Value> {
     json(dto)
 }
 
+#[derive(Deserialize)]
+pub struct LocalPathIn {
+    path: String,
+}
+
+/// Where a file of the working folder is on this computer — for showing it in the system's file manager.
+/// Only paths inside the working folder that exist, so the app shell is never handed anything else to open.
+pub fn local_path(session: &Session, input: LocalPathIn) -> Api<Value> {
+    let full = inside(session, &input.path)?;
+    std::fs::symlink_metadata(&full).map_err(|e| io(&input.path, e))?;
+    json(full.to_string_lossy())
+}
+
 /// Uncommitted lines — compared with the last commit (HEAD), returns added lines, modified lines, and deletion spots.
 /// Old content is not returned — marking only. Compared with HEAD regardless of staging.
 pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {
