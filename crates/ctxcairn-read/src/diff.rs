@@ -59,6 +59,31 @@ pub fn line_starts(bytes: &[u8]) -> Vec<usize> {
     starts
 }
 
+/// For each line of `new`, the 0-based line of `old` it is unchanged from, or `None` if it was added or changed.
+/// Lines are compared with their line endings, so normalize both sides first to ignore those.
+pub fn unchanged_lines(old: &[u8], new: &[u8]) -> Vec<Option<u32>> {
+    let input = InternedInput::new(old, new);
+    let diff = diff_with_slider_heuristics(Algorithm::Histogram, &input);
+    let count = input.after.len();
+    let mut out = vec![None; count];
+    let (mut o, mut n) = (0u32, 0u32);
+    for hunk in diff.hunks() {
+        while n < hunk.after.start {
+            out[n as usize] = Some(o);
+            o += 1;
+            n += 1;
+        }
+        o = hunk.before.end;
+        n = hunk.after.end;
+    }
+    while (n as usize) < count {
+        out[n as usize] = Some(o);
+        o += 1;
+        n += 1;
+    }
+    out
+}
+
 /// `context` is the number of lines shown around each change. With `u32::MAX` the whole file is one hunk.
 pub fn diff_lines(old: &[u8], new: &[u8], context: u32) -> FileDiff {
     let old_starts = line_starts(old);
