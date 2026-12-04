@@ -822,3 +822,24 @@ fn unsaved_edits_are_kept_as_drafts_outside_the_repository() {
     assert_eq!(r.call("draft_usage", json!({})).unwrap()["count"], 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_editors_text_is_diffed_against_the_last_commit() {
+    let r = open("e-text-diff");
+    let diff = |path: &str, text: &str| r.call("text_diff", json!({ "path": path, "text": text, "context": 3 })).unwrap();
+    // A committed CRLF file, compared as the editor holds it (`\n`): only the edited line differs.
+    r.put("win.txt", b"one\r\ntwo\r\nthree\r\n");
+    r.fixture.git(&["add", "win.txt"]);
+    r.fixture.git(&["commit", "-qm", "win"]);
+    let d = diff("win.txt", "one\nTWO\nthree\n");
+    assert_eq!((d["status"].clone(), d["added"].clone(), d["removed"].clone()), (json!("M"), json!(1), json!(1)));
+    let lines: Vec<String> = d["hunks"][0]["lines"].as_array().unwrap().iter().map(|l| format!("{}{}", l["k"].as_str().unwrap(), l["t"].as_str().unwrap())).collect();
+    assert_eq!(lines, [" one", "-two", "+TWO", " three"]);
+    // Unsaved: the file on disk still matches the commit, yet the editor's text is what's compared.
+    assert_eq!(r.bytes("win.txt"), b"one\r\ntwo\r\nthree\r\n");
+    assert!(diff("win.txt", "one\ntwo\nthree\n")["hunks"].as_array().unwrap().is_empty(), "same text, no changes");
+    // Not in the last commit: all added.
+    let d = diff("new.txt", "a\nb\n");
+    assert_eq!((d["status"].clone(), d["added"].clone()), (json!("A"), json!(2)));
+    assert_eq!(r.call("text_diff", json!({ "path": "../x.txt", "text": "" })).unwrap_err().code, "bad-request");
+}
