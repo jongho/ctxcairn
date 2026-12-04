@@ -33,6 +33,9 @@ import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
 
 /// List of screen modes. Adding a mode means adding one line here. Buttons, shortcuts (Ctrl/⌘ number), and the palette follow it.
+/** What happens to unsaved edits in edit mode — `autoSave` and `keepDrafts` in settings, offered as one choice. */
+type SaveMode = "keep" | "auto" | "off";
+
 const MODES: { id: Mode; label: MessageKey; hint: MessageKey; command: MessageKey }[] = [
   { id: "git", label: "mode.git", hint: "mode.gitHint", command: "cmd.modeGit" },
   { id: "edit", label: "mode.edit", hint: "mode.editHint", command: "cmd.modeEdit" },
@@ -131,6 +134,8 @@ export default function App() {
   const [authNeeded, setAuthNeeded] = createSignal(false);
   const [remembered, setRemembered] = createSignal<RememberedAuth[]>([]);
   const [draftUsage, setDraftUsage] = createSignal<DraftUsage>();
+  /// The settings' two switches as the one choice Settings shows.
+  const saveMode = (): SaveMode => (settings.autoSave ? "auto" : settings.keepDrafts ? "keep" : "off");
   /// What Settings shows from the core: remembered sign-ins and the space drafts take.
   const refreshRemembered = () => {
     void api.authList().then(setRemembered).catch(() => setRemembered([]));
@@ -1941,21 +1946,28 @@ export default function App() {
             <h3 class="settings-section">
               <Icon name="editor" /> {t("settings.secEditor")}
             </h3>
+            {/* Auto save and keeping drafts answer one question — what happens to unsaved edits — so they are one choice.
+                Auto save keeps drafts too, quietly, for the moment before a save or a save that failed. */}
             <label>
               <span>
-                {t("edit.autoSave")}
+                {t("edit.protect")}
                 <br />
-                <small class="dim">{t("edit.autoSaveHint")}</small>
+                <small class="dim">{t(`edit.protectHint.${saveMode()}`, { limit: formatBytes(draftUsage()?.limit ?? 50 * 1024 * 1024) })}</small>
               </span>
-              <input type="checkbox" checked={settings.autoSave} onChange={(e) => setSettings("autoSave", e.currentTarget.checked)} />
-            </label>
-            <label>
-              <span>
-                {t("edit.keepDrafts")}
-                <br />
-                <small class="dim">{t("edit.keepDraftsHint", { limit: formatBytes(draftUsage()?.limit ?? 50 * 1024 * 1024) })}</small>
-              </span>
-              <input type="checkbox" checked={settings.keepDrafts} onChange={(e) => setSettings("keepDrafts", e.currentTarget.checked)} />
+              <select
+                value={saveMode()}
+                onChange={(e) => {
+                  const mode = e.currentTarget.value as SaveMode;
+                  batch(() => {
+                    setSettings("autoSave", mode === "auto");
+                    setSettings("keepDrafts", mode !== "off");
+                  });
+                }}
+              >
+                <option value="keep">{t("edit.protect.keep")}</option>
+                <option value="auto">{t("edit.protect.auto")}</option>
+                <option value="off">{t("edit.protect.off")}</option>
+              </select>
             </label>
             <Show when={draftUsage()?.count}>
               <div class="row draft-usage">
