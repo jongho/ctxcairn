@@ -14,7 +14,7 @@ import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } f
 import { tags } from "@lezer/highlight";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, api, type DirEntryDto, type GrepResult, type LineMark, type MdRendered, type ReplaceResult, type TextFile, type TextView, type WorkStatus } from "../api";
+import { ApiError, api, type DirEntryDto, type GrepResult, type LineMark, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
 import { type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { modKey } from "../zoom";
@@ -48,15 +48,18 @@ export interface EditHandle {
   focusTree: () => void;
   /** Closes the current tab (asks if there are edits). False if there's no tab to close. */
   closeActive: () => boolean;
-  /** Converts the current file's line endings on the next save. Choosing the file's own cancels a conversion. */
+  /** Converts the current file's line endings on the next save. Choosing the file's own cancels a conversion. While viewing, starts editing first. */
   convertEol: (eol: string) => void;
 }
 
 /** What the bottom bar shows for the file open in edit mode. */
 export interface FileInfo {
-  file: TextFile;
+  /** The file as read for editing, or, while viewing, as the view found it (no read for editing needed). */
+  format: Pick<TextFile, "encoding" | "bom" | "eol" | "eolSource" | "eolCounts"> & Partial<Pick<TextFormat, "partial">>;
   /** Pending conversion of the line endings (see `EditHandle.convertEol`). */
   convert?: string;
+  /** The line endings can be converted: the file can be saved and has line endings to convert. */
+  editable: boolean;
 }
 
 interface Props {
@@ -129,8 +132,15 @@ interface Tab {
 }
 
 /// Encoding and line endings for the bottom bar, with a tooltip saying how the line endings were chosen.
-export function fileFormat({ file, convert }: FileInfo): { label: string; hint: string } {
+export function fileFormat({ format: file, convert }: FileInfo): { label: string; hint: string } {
   const encoding = `${file.encoding}${file.bom ? " BOM" : ""}`;
+  // Too large to read whole: only the beginning was looked at, so say so instead of claiming the whole file.
+  if (file.partial) {
+    const eol = !file.eol ? t("eol.none") : file.eol === "mixed" ? t("eol.mixedShort") : file.eol.toUpperCase();
+    return { label: `${encoding} · ${eol} (${t("eol.partial")})`, hint: t("eol.hint.partial") };
+  }
+  // No line break, seen while viewing. Which one new lines get is decided when editing starts.
+  if (!file.eol) return { label: `${encoding} · ${t("eol.none")}`, hint: t("eol.hint.none") };
   if (convert) {
     const from = file.eol === "mixed" ? t("eol.mixedShort") : file.eol.toUpperCase();
     return { label: `${encoding} · ${from} → ${convert.toUpperCase()}`, hint: t("eol.hint.convert", { eol: convert.toUpperCase() }) };
@@ -442,7 +452,13 @@ export default function EditMode(props: Props) {
   const tab = () => tabs[at()];
   createEffect(() => {
     const x = props.active ? tab() : undefined;
-    props.onFile(x?.file ? { file: x.file, convert: x.convert } : undefined);
+    if (!x) return props.onFile(undefined);
+    // Editing (or a conversion waiting to be saved): the file as read for editing.
+    if (x.file && (x.mode !== "view" || x.convert)) return props.onFile({ format: x.file, convert: x.convert, editable: !x.file.reason });
+    // Viewing: what the view itself read, so no extra read is needed. Binary files have none.
+    const seen = viewText();
+    const format = x.md ? x.rendered?.format : seen?.path === x.path ? seen.data.format : undefined;
+    props.onFile(format ? { format, editable: format.editable && !!format.eol } : undefined);
   });
   const patch = (path: string, change: Partial<Tab>) => setTabs((x) => x.path === path, change);
   /// Editor state per tab (text, cursor, undo history). Kept when switching tabs.
@@ -1501,9 +1517,16 @@ export default function EditMode(props: Props) {
         return true;
       },
       open: openTab,
-      convertEol: (eol) => {
-        const x = tab();
-        if (!x?.file || x.file.reason) return;
+      convertEol: async (eol) => {
+        let x: Tab | undefined = tab();
+        if (!x) return;
+        // Chosen while viewing: a conversion is an unsaved change, so start editing first (like the Edit button).
+        if (x.mode === "view") {
+          if (!x.pinned) patch(x.path, { pinned: true });
+          await beginEdit(x.path);
+          x = tabs.find((y) => y.path === x!.path);
+        }
+        if (!x?.file || x.file.reason || x.mode === "view") return;
         const convert = eol === x.file.eol ? undefined : eol;
         const text = textOf(x.path);
         const changed = text != null && text !== x.saved;

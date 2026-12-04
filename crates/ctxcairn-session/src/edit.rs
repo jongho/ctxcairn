@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::api::{Api, ApiError, json};
 use crate::dto::{
     DirEntryDto, EolCounts, FileCommit, FileHistory, GrepHit, GrepResult, LineMark, LineMarks, MdHeading, MdRendered, ReplaceCount, ReplaceResult, ReplaceSkip, TextFile,
-    TextView,
+    TextFormat, TextView,
 };
 use crate::remote::classify;
 use crate::session::Session;
@@ -31,6 +31,8 @@ const MAX_DIR_ENTRIES: usize = 5000;
 const MAX_EDIT_BYTES: u64 = 5 * 1024 * 1024;
 /// Maximum size of Markdown rendered for preview.
 const MAX_MD_BYTES: u64 = 8 * 1024 * 1024;
+/// How much of a file too large to view whole is looked at for its encoding and line endings.
+const SAMPLE_BYTES: u64 = 64 * 1024;
 const MAX_NAMES: usize = 200_000;
 const MAX_HITS: usize = 1000;
 
@@ -213,6 +215,7 @@ pub fn md_render(session: &Session, input: PathIn) -> Api<Value> {
         headings: rendered.headings.into_iter().map(|h| MdHeading { level: h.level, text: h.text, id: h.id }).collect(),
         links: rendered.links,
         token: token(&bytes),
+        format: Some(format_of(&bytes, &decoded, false)),
     })
 }
 
@@ -238,6 +241,7 @@ pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
     let mut out = TextView { kind: kind.map(|k| k.name().to_owned()).unwrap_or_default(), ..Default::default() };
     if meta.len() > MAX_EDIT_BYTES {
         out.reason = "too-large".to_owned();
+        out.format = sample_format(&path);
         return json(out);
     }
     let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
@@ -246,6 +250,7 @@ pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
         return json(out);
     }
     let decoded = text::decode(&bytes, None);
+    out.format = Some(format_of(&bytes, &decoded, false));
     let raw = normalize_eol(&decoded.text);
     match kind.filter(|_| input.pretty) {
         Some(kind) => match kind.format(&raw) {
@@ -280,6 +285,7 @@ pub fn md_preview(input: TextIn) -> Api<Value> {
         headings: rendered.headings.into_iter().map(|h| MdHeading { level: h.level, text: h.text, id: h.id }).collect(),
         links: rendered.links,
         token: String::new(),
+        format: None,
     })
 }
 
@@ -317,16 +323,8 @@ fn read_text(path: &Path, rel: &str) -> Api<TextFile> {
     let decoded = text::decode(&bytes, None);
     out.encoding = decoded.encoding.to_owned();
     out.eol_counts = eol_counts(&decoded.text);
-    let EolCounts { crlf, lf, cr } = out.eol_counts;
     // The file's own line endings win. With none at all, the caller decides (`fill_eol`).
-    out.eol = match (crlf > 0, lf > 0, cr > 0) {
-        (false, false, false) => "",
-        (true, false, false) => "crlf",
-        (false, true, false) => "lf",
-        (false, false, true) => "cr",
-        _ => "mixed",
-    }
-    .to_owned();
+    out.eol = eol_kind(out.eol_counts).to_owned();
     if !out.eol.is_empty() {
         out.eol_source = "file".to_owned();
     }
@@ -362,6 +360,57 @@ fn eol_counts(text: &str) -> EolCounts {
         i += 1;
     }
     counts
+}
+
+/// The file's line ending kind from its counts: `lf` · `crlf` · `cr` · `mixed`, or empty when there is none.
+fn eol_kind(EolCounts { crlf, lf, cr }: EolCounts) -> &'static str {
+    match (crlf > 0, lf > 0, cr > 0) {
+        (false, false, false) => "",
+        (true, false, false) => "crlf",
+        (false, true, false) => "lf",
+        (false, false, true) => "cr",
+        _ => "mixed",
+    }
+}
+
+/// Encoding and line endings of a file already read and decoded, for viewing. `bytes` is the whole file unless `partial`.
+/// Line endings come from the file only — a file with none yet is left empty, so viewing never runs git (`default_eol`).
+fn format_of(bytes: &[u8], decoded: &text::Decoded, partial: bool) -> TextFormat {
+    let eol_counts = eol_counts(&decoded.text);
+    let eol = eol_kind(eol_counts);
+    TextFormat {
+        encoding: decoded.encoding.to_owned(),
+        bom: bytes.starts_with(BOM),
+        eol: eol.to_owned(),
+        eol_source: if eol.is_empty() { "" } else { "file" }.to_owned(),
+        eol_counts,
+        partial,
+        // Same rules as `read_text`'s reasons.
+        editable: !partial && !decoded.had_errors && encoder(decoded.encoding).is_some(),
+    }
+}
+
+/// Encoding and line endings of a file too large to read whole, from its first `SAMPLE_BYTES` only.
+/// Reading stops there however large the file is, and even with no line break in it. `None` for binary files.
+fn sample_format(path: &Path) -> Option<TextFormat> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(SAMPLE_BYTES).read_to_end(&mut bytes).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    // The sample may end inside a UTF-8 character or between `\r` and `\n`. Drop the cut piece so neither
+    // turns into a wrong encoding guess or a lone `\r`.
+    if let Err(e) = std::str::from_utf8(&bytes)
+        && e.error_len().is_none()
+    {
+        bytes.truncate(e.valid_up_to());
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    let decoded = text::decode(&bytes, None);
+    Some(format_of(&bytes, &decoded, true))
 }
 
 /// Every line break as `\n`, the way the editor holds text (it splits lines on `\r\n`, `\r`, and `\n` alike).

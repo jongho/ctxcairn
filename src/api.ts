@@ -29,6 +29,7 @@ import type { FileHistory } from "./bindings/FileHistory";
 import type { GrepResult } from "./bindings/GrepResult";
 import type { MdRendered } from "./bindings/MdRendered";
 import type { TextFile } from "./bindings/TextFile";
+import type { TextFormat } from "./bindings/TextFormat";
 import type { TextView } from "./bindings/TextView";
 import type { OpResult } from "./bindings/OpResult";
 import type { RepoBadge } from "./bindings/RepoBadge";
@@ -53,7 +54,7 @@ export type { BranchInfo } from "./bindings/BranchInfo";
 export type { ConflictSegment } from "./bindings/ConflictSegment";
 export type { RepoState } from "./bindings/RepoState";
 export type { GitInfo, WorktreeInfo, WorktreeRemovePreview };
-export type { BranchList, CommitResult, ConflictFile, MergePreview, DirEntryDto, FileCommit, FileHistory, GrepResult, MdRendered, OpHistory, OpResult, RememberedAuth, LineMark, LineMarks, RepoBadge, ReplaceResult, TextFile, TextView, UndoResult, WorkStatus };
+export type { BranchList, CommitResult, ConflictFile, MergePreview, DirEntryDto, FileCommit, FileHistory, GrepResult, MdRendered, OpHistory, OpResult, RememberedAuth, LineMark, LineMarks, RepoBadge, ReplaceResult, TextFile, TextFormat, TextView, UndoResult, WorkStatus };
 
 export type ConflictPick = "ours" | "theirs" | "both" | "both-theirs-first" | "base" | "text";
 
