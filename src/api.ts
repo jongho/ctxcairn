@@ -106,6 +106,8 @@ async function rpc<T>(command: string, args: Record<string, unknown>): Promise<T
 
 export const api = {
   gitLocate: (path: string) => rpc<GitInfo>("git_locate", { path }),
+  /** Shows the file in the system's file manager. Only in the app; a browser can't. */
+  reveal: (session: number, path: string) => invoke<void>("reveal", { session, path }),
   initialRepo: () => (isTauri ? invoke<string | null>("initial_repo") : Promise.resolve(null)),
   openRepo: (path: string) => rpc<Summary>("open_repo", { path }),
   repoBadges: (paths: string[]) => rpc<RepoBadge[]>("repo_badges", { paths }),
@@ -153,7 +155,7 @@ export const api = {
   worktrees: (session: number) => rpc<WorktreeInfo[]>("worktrees", { session }),
   worktreeSuggest: (session: number, branch: string, location: "inside" | "sibling", base?: string) =>
     rpc<string>("worktree_suggest", { session, branch, location, base }),
-  worktreeAdd: (session: number, add: { path: string; branch?: string; newBranch?: string; start?: string; detach?: boolean }) =>
+  worktreeAdd: (session: number, add: { path: string; branch?: string; newBranch?: string; start?: string; detach?: boolean; track?: boolean }) =>
     rpc<string>("worktree_add", { session, ...add }),
   worktreeRemovePreview: (session: number, path: string) => rpc<WorktreeRemovePreview>("worktree_remove_preview", { session, path }),
   worktreeRemove: (session: number, path: string, force: boolean, deleteBranch: boolean) =>

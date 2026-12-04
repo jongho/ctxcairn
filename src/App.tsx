@@ -860,7 +860,19 @@ export default function App() {
     { title: "cmd.undo", icon: "undo", run: () => undoRedo("undo") },
     { title: "cmd.redo", icon: "redo", run: () => undoRedo("redo") },
     { title: "cmd.history", icon: "clock", run: () => setShowHistory(true) },
-    { title: "cmd.work", icon: "changes", run: () => setWorkMode(true) },
+    {
+      title: "cmd.work",
+      icon: "changes",
+      // In edit mode, the current file's changes, as its button shows them. Otherwise Git mode's working changes —
+      // switching to Git mode from edit mode, where setting the work view alone showed nothing.
+      run: () => {
+        if (settings.mode === "edit" && edit?.showChanges()) return;
+        batch(() => {
+          setSettings("mode", "git");
+          setWorkMode(true);
+        });
+      },
+    },
     {
       title: "cmd.commitFocus",
       icon: "commit",

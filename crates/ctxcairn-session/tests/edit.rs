@@ -843,3 +843,16 @@ fn the_editors_text_is_diffed_against_the_last_commit() {
     assert_eq!((d["status"].clone(), d["added"].clone()), (json!("A"), json!(2)));
     assert_eq!(r.call("text_diff", json!({ "path": "../x.txt", "text": "" })).unwrap_err().code, "bad-request");
 }
+
+#[test]
+fn only_existing_paths_inside_the_working_folder_get_a_local_path() {
+    let r = open("e-local-path");
+    let path = r.call("local_path", json!({ "path": "digits.txt" })).unwrap();
+    let path = std::path::PathBuf::from(path.as_str().unwrap());
+    assert!(path.is_absolute() && path.ends_with("digits.txt") && path.is_file(), "{path:?}");
+    // The working folder itself, for the explorer's empty area.
+    assert!(std::path::Path::new(r.call("local_path", json!({ "path": "" })).unwrap().as_str().unwrap()).is_dir());
+    assert_eq!(r.call("local_path", json!({ "path": "nope.txt" })).unwrap_err().code, "not-found");
+    assert_eq!(r.call("local_path", json!({ "path": "../x.txt" })).unwrap_err().code, "bad-request");
+    assert_eq!(r.call("local_path", json!({ "path": ".git/config" })).unwrap_err().code, "bad-request");
+}
