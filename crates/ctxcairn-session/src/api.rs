@@ -167,6 +167,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "find_in_files" => crate::edit::find(s, args(input)?),
         "file_history" => crate::edit::file_history(s, args(input)?),
         "line_marks" => crate::edit::line_marks(s, args(input)?),
+        "local_path" => crate::edit::local_path(s, args(input)?),
         "text_diff" => crate::edit::text_diff(s, args(input)?),
         "replace_in_files" => crate::edit::replace_in_files(s, args(input)?),
         "backlinks" => crate::edit::backlinks(s, args(input)?),

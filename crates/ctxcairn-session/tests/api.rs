@@ -949,3 +949,25 @@ fn worktrees_are_matched_through_a_linked_folder() {
     let exclude = std::fs::read_to_string(o.fixture.dir.join(".git/info/exclude")).unwrap();
     assert!(exclude.contains("/.worktrees/"), "{exclude}");
 }
+
+#[test]
+fn worktrees_start_at_tags_and_follow_remote_branches() {
+    let o = open("wt-tag-remote");
+    let at = |path: &str, rev: &str| o.fixture.git_text(&["-C", path, "rev-parse", rev]).trim().to_owned();
+    o.fixture.git(&["tag", "-a", "v1", "-m", "v1", "topic/a"]);
+    // A tag: no branch, at the tag's commit.
+    let tagged = o.fixture.dir.join("tagged");
+    let tagged = tagged.to_str().unwrap();
+    o.call("worktree_add", json!({ "path": tagged, "detach": true, "start": "refs/tags/v1" })).unwrap();
+    assert_eq!(o.fixture.git_text(&["-C", tagged, "branch", "--show-current"]).trim(), "");
+    assert_eq!(at(tagged, "HEAD"), at(o.fixture.dir.to_str().unwrap(), "topic/a"));
+    // A remote branch: a new local branch following it, even with automatic tracking turned off.
+    o.fixture.git(&["remote", "add", "origin", "https://example.test/repo.git"]);
+    o.fixture.git(&["update-ref", "refs/remotes/origin/topic/b", "topic/b"]);
+    o.fixture.git(&["config", "branch.autoSetupMerge", "false"]);
+    let remote = o.fixture.dir.join("remote");
+    let remote = remote.to_str().unwrap();
+    o.call("worktree_add", json!({ "path": remote, "newBranch": "rb", "start": "refs/remotes/origin/topic/b", "track": true })).unwrap();
+    assert_eq!(o.fixture.git_text(&["-C", remote, "branch", "--show-current"]).trim(), "rb");
+    assert_eq!(o.fixture.git_text(&["-C", remote, "rev-parse", "--abbrev-ref", "@{upstream}"]).trim(), "origin/topic/b");
+}

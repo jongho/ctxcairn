@@ -1,7 +1,7 @@
 // New worktree dialog. Checks out a new branch, an existing branch, or a commit without a branch, in a new folder.
 // The folder is suggested from the branch name and follows it until the user edits the folder themselves.
 
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { api, type BranchList } from "../api";
 import { t } from "../i18n";
 
@@ -13,8 +13,12 @@ export interface WorktreeCreateRequest {
   branch?: string;
   /** Where a new branch or a detached worktree starts. HEAD when absent. */
   start?: string;
-  /** How `start` is shown (a short commit id). */
+  /** How `start` is shown (a short commit id, or the tag or remote branch). */
   startLabel?: string;
+  /** The new branch's name to begin with, for `new`. */
+  newName?: string;
+  /** The new branch follows `start` (a remote branch) as its upstream. */
+  track?: boolean;
 }
 
 export default function WorktreeCreate(props: {
@@ -34,13 +38,16 @@ export default function WorktreeCreate(props: {
   // A branch already checked out somewhere can't be checked out again.
   const free = () => props.branches.branches.filter((b) => !b.current && !b.worktree);
   const [mode, setMode] = createSignal<WorktreeMode>(props.request.mode);
-  const [newName, setNewName] = createSignal("");
+  const [newName, setNewName] = createSignal(props.request.newName ?? "");
   const [existing, setExisting] = createSignal(props.request.branch ?? free()[0]?.name ?? "");
   const [path, setPath] = createSignal("");
   const [edited, setEdited] = createSignal(false);
   const [openAfter, setOpenAfter] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   let pathBox!: HTMLInputElement;
+  // "New branch" focuses its name box. The other modes have none, so the folder box takes the keyboard — otherwise
+  // nothing in the dialog has focus and Escape never reaches it.
+  onMount(() => props.request.mode !== "new" && pathBox.focus());
 
   const branchName = () => (mode() === "new" ? newName().trim() : mode() === "existing" ? existing() : "");
   const ready = () => !busy() && !!path().trim() && (mode() !== "new" || !!newName().trim()) && (mode() !== "existing" || !!existing());
@@ -78,7 +85,7 @@ export default function WorktreeCreate(props: {
       const created = await api.worktreeAdd(
         props.session,
         mode() === "new"
-          ? { path: target, newBranch: newName().trim(), start }
+          ? { path: target, newBranch: newName().trim(), start, track: props.request.track }
           : mode() === "existing"
             ? { path: target, branch: existing() }
             : { path: target, detach: true, start },

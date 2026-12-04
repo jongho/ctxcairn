@@ -1,7 +1,7 @@
 // Branch, remote, tag, and worktree lists. Clicking a name goes to that commit; checkboxes toggle it in the graph.
 // Branches are created, switched, renamed, and deleted here.
 
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { BranchInfo, BranchList, RefDto, Summary, WorktreeInfo } from "../api";
 import type { WorktreeCreateRequest } from "./WorktreeCreate";
 import { type MessageKey, t } from "../i18n";
@@ -73,6 +73,31 @@ export default function Sidebar(props: Props) {
     hit(r.name) || (r.kind === "worktree" && hit(props.worktrees.find((wt) => wt.path === r.worktree)?.branch));
   const shown = createMemo(() => props.summary.refs.filter(matches));
   const hidden = () => props.summary.refs.filter((r) => r.hidden).map((r) => r.fullName);
+
+  // "Only search results in the graph": while on and there is a search, the graph follows the search as it is typed.
+  // What was hidden before comes back when it is turned off or the search is emptied.
+  const [onlyFound, setOnlyFound] = createSignal(false);
+  let before: string[] | undefined;
+  let typing: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(typing));
+  createEffect(
+    on([() => onlyFound() && pattern().trim() !== "", pattern], ([filtering]) => {
+      clearTimeout(typing);
+      if (filtering) {
+        before ??= hidden();
+        // Each change reloads the graph, so wait for a pause in typing.
+        typing = setTimeout(() => {
+          const next = props.summary.refs.filter((r) => !matches(r)).map((r) => r.fullName);
+          const now = hidden();
+          if (next.length !== now.length || next.some((n) => !now.includes(n))) props.onHidden(next);
+        }, 250);
+      } else if (before) {
+        const back = before;
+        before = undefined;
+        props.onHidden(back);
+      }
+    }, { defer: true }),
+  );
   const info = (ref: RefDto): BranchInfo | undefined => props.branches?.branches.find((b) => b.fullName === ref.fullName);
   /// Another worktree has this branch checked out, so git won't switch to or delete it here.
   const elsewhere = (ref: RefDto) => (ref.kind === "branch" ? ref.worktree : null);
@@ -81,6 +106,16 @@ export default function Sidebar(props: Props) {
   const worktreesShown = createMemo(() =>
     props.worktrees.filter((wt) => hit(wt.name) || hit(wt.branch)),
   );
+
+  /// A worktree for a remote branch. The local branch following it, if one is free; otherwise a new one named after it
+  /// that follows it — as "Track and Switch" does, but in its own folder.
+  function worktreeFromRemote(ref: RefDto) {
+    const short = ref.name.slice(ref.name.indexOf("/") + 1);
+    const all = props.branches?.branches ?? [];
+    const local = all.find((b) => b.upstream === ref.name) ?? all.find((b) => b.name === short);
+    if (local && !local.current && !local.worktree) return props.worktreeActions.create({ mode: "existing", branch: local.name });
+    props.worktreeActions.create({ mode: "new", start: ref.fullName, startLabel: ref.name, newName: local ? "" : short, track: true });
+  }
 
   function toggle(ref: RefDto) {
     const now = new Set(hidden());
@@ -113,6 +148,14 @@ export default function Sidebar(props: Props) {
       });
     } else if (ref.kind === "remote") {
       items.push({ label: t("menu.trackAndSwitch"), disabled: !can, run: () => props.actions.switchTo(ref.name) });
+      items.push({ label: t("worktree.newFromRemote"), disabled: !props.branches || props.busy, run: () => worktreeFromRemote(ref) });
+    } else if (ref.kind === "tag") {
+      // A tag can't be checked out as a branch: without one by default, or a new branch starting there.
+      items.push({
+        label: t("worktree.newFromTag"),
+        disabled: !props.branches || props.busy,
+        run: () => props.worktreeActions.create({ mode: "detached", start: ref.fullName, startLabel: ref.name }),
+      });
     }
     if (ref.kind !== "tag") {
       items.push({ label: t("menu.combine"), disabled: !can || ref.head, run: () => props.actions.combine(ref.name) });
@@ -125,11 +168,12 @@ export default function Sidebar(props: Props) {
     }
     items.push(null);
     items.push({ label: ref.hidden ? t("menu.show") : t("menu.hide"), run: () => toggle(ref) });
-    // Hide everything except this one. To undo, use "Show all" at the top.
+    // Hide everything except this one. To undo, "Show all" right below (or at the top).
     items.push({
       label: t(ref.kind === "tag" ? "menu.onlyTag" : "menu.onlyBranch"),
       run: () => props.onHidden(props.summary.refs.filter((r) => r.fullName !== ref.fullName).map((r) => r.fullName)),
     });
+    items.push({ label: t("refs.showAll"), disabled: hidden().length === 0, run: () => props.onHidden([]) });
     items.push({ label: t("menu.copyName"), run: () => copyText(ref.name) });
     props.menu(event, items);
   }
@@ -153,18 +197,10 @@ export default function Sidebar(props: Props) {
           value={pattern()}
           onInput={(e) => setPattern(e.currentTarget.value)}
         />
-        <div class="row">
-          <button
-            class="quiet"
-            disabled={!pattern().trim()}
-            onClick={() => props.onHidden(props.summary.refs.filter((r) => !matches(r)).map((r) => r.fullName))}
-          >
-            {t("refs.showOnly")}
-          </button>
-          <button class="quiet" disabled={hidden().length === 0} onClick={() => props.onHidden([])}>
-            {t("refs.showAll")}
-          </button>
-        </div>
+        <label class="check" classList={{ dim: !pattern().trim() }} title={t("refs.onlyFoundHint")}>
+          <input type="checkbox" checked={onlyFound()} disabled={!pattern().trim()} onChange={(e) => setOnlyFound(e.currentTarget.checked)} />
+          {t("refs.onlyFound")}
+        </label>
         <Show when={props.branches && props.working}>
           <Show
             when={editing()}

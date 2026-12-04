@@ -14,7 +14,7 @@ import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } f
 import { tags } from "@lezer/highlight";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, api, type DirEntryDto, type Draft, type GrepResult, type LineMark, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
+import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
 import { type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { modKey } from "../zoom";
@@ -41,6 +41,8 @@ export interface EditHandle {
   flush: () => Promise<void>;
   /** Writes drafts still waiting for their timer right away — before the window closes or loses focus. */
   flushDrafts: () => Promise<void>;
+  /** "Show Changes" for the current tab, as its button does. False when there is no tab with changes to show. */
+  showChanges: () => boolean;
   quickOpen: () => void;
   /** Find in the current file — opens the editor's find box when editing, the view's when viewing. Does nothing for files that can't be searched. */
   findInFile: () => void;
@@ -437,18 +439,35 @@ export default function EditMode(props: Props) {
   }
 
   /// Expands the folders containing the file so it shows in the tree.
-  function reveal(path: string) {
+  /// Picks the file in the explorer: opens the folders down to it and scrolls its row into view once they are read.
+  /// `show` also brings the explorer up and gives it the keyboard ("Reveal in Explorer").
+  async function reveal(path: string, show = false) {
+    if (show) {
+      setSettings("showEditSide", true);
+      setSide("tree");
+    }
     let dir = dirOf(path);
     const chain: string[] = [];
     while (dir) {
       chain.unshift(dir);
       dir = dirOf(dir);
     }
-    for (const d of chain) {
-      setExpanded(d, true);
-      if (!dirs[d]) void loadDir(d);
-    }
+    for (const d of chain) setExpanded(d, true);
     setPicked(path);
+    // Outer folders first: an inner one's listing can't arrive before its parent is known.
+    for (const d of chain) if (!dirs[d]) await loadDir(d);
+    if (picked() !== path) return;
+    requestAnimationFrame(() => {
+      const index = rows().findIndex((r) => r.entry.path === path);
+      if (index >= 0 && treeBox) {
+        const top = index * ROW_H;
+        // Only when out of view, and then to the middle, so the row isn't left at an edge.
+        if (top < treeBox.scrollTop || top + ROW_H > treeBox.scrollTop + treeBox.clientHeight) {
+          treeBox.scrollTop = Math.max(0, top - (treeBox.clientHeight - ROW_H) / 2);
+        }
+      }
+      if (show) treeBox?.focus();
+    });
   }
 
   // ── Tabs ─────────────────────────────────────────
@@ -654,7 +673,7 @@ export default function EditMode(props: Props) {
       }
       void loadTab(path);
     }
-    reveal(path);
+    void reveal(path);
   }
 
   async function loadTab(path: string) {
@@ -1022,6 +1041,13 @@ export default function EditMode(props: Props) {
     if (kept >= 0) setAt(kept);
   }
 
+  /// "Reveal in File Explorer / Finder / file manager" — the system's own window, so only in the app.
+  const osReveal = /Mac/.test(navigator.platform) ? "edit.revealMac" : /Win/.test(navigator.platform) ? "edit.revealWin" : "edit.revealLinux";
+  const osRevealItem = (path: string) =>
+    isTauri ? [{ label: t(osReveal), run: () => void api.reveal(props.session, path).catch((e) => props.onError(e)) }] : [];
+  /// Both ways of finding a tab's file: in the system's file manager, and in the tree here.
+  const revealItems = (path: string) => [...osRevealItem(path), { label: t("edit.revealInTree"), run: () => void reveal(path, true) }];
+
   /// Tab context menu. Names and order follow VS Code's.
   function tabMenu(event: MouseEvent, index: number) {
     event.preventDefault();
@@ -1041,7 +1067,8 @@ export default function EditMode(props: Props) {
       null,
       { label: t("fh.title"), run: () => setHistoryOf(x.path) },
       ...copyItems(x.path),
-      { label: t("edit.revealInTree"), run: () => (setSide("tree"), reveal(x.path)) },
+      null,
+      ...revealItems(x.path),
     ]);
   }
 
@@ -1463,6 +1490,9 @@ export default function EditMode(props: Props) {
       items.push(null);
       items.push(...copyItems(entry.path));
     }
+    // Files and folders, and on the empty area the working folder itself.
+    const os = osRevealItem(entry?.path ?? "");
+    if (os.length) items.push(null, ...os);
     if (entry) setPicked(entry.path);
     props.menu(event, items);
   }
@@ -1762,6 +1792,12 @@ export default function EditMode(props: Props) {
         for (const x of [...tabs]) if (x.dirty) await save(x.path);
       },
       flushDrafts,
+      showChanges: () => {
+        const x = tab();
+        if (!x || !hasChanges(x)) return false;
+        void showChanges(x.path);
+        return true;
+      },
       findInFile,
       quickOpen: () => {
         void loadNames(true);
