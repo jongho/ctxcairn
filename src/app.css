@@ -3360,6 +3360,11 @@ kbd {
   background: var(--bg);
 }
 
+/* Focused only to take keys (Escape) as it opens; no ring around the whole panel. */
+.edit-diff:focus {
+  outline: none;
+}
+
 .edit-diff-bar {
   display: flex;
   align-items: center;
