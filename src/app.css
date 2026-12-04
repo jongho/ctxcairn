@@ -3542,6 +3542,13 @@ kbd {
   font: 11px var(--font);
 }
 
+/* The open repository's heading over its worktrees: its star, name, and group, as its entry row would show them. */
+.repos-home {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .repo-button-worktree {
   color: var(--ref-worktree);
 }

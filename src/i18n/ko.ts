@@ -80,6 +80,7 @@ export const ko = {
   "worktree.previewFailed": "제거하면 무엇이 사라지는지 확인하지 못했습니다.",
   "worktree.noFreeBranch": "모든 브랜치가 이미 워크트리에 체크아웃되어 있습니다. 새 브랜치를 만드세요.",
   "worktree.listTitle": "이 저장소의 워크트리",
+  "worktree.listOf": "{name} 저장소의 워크트리",
   "worktree.lock": "잠그기",
   "worktree.unlock": "잠금 풀기",
   "worktree.removeLockedWhy": "잠긴 워크트리는 제거할 수 없습니다 ({reason}). 먼저 잠금을 풀어 주세요.",
