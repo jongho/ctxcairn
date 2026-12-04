@@ -481,7 +481,6 @@ export const en: Record<MessageKey, string> = {
   "edit.draftClear": "Clear All",
   "edit.draftClearTitle": "Clear all kept edits?",
   "edit.draftClearBody": "Removes the kept unsaved edits of every repository. Edits in tabs open now stay, and are kept again as you go on editing.",
-  "draft.restored": "Brought back {count} unsaved edits.",
   "draft.evicted": "Over the space limit — removed {count} oldest kept edits.",
   "edit.hideIgnored": "Hide ignored files",
   "edit.hideIgnoredHint": "Leaves files and folders git ignores out of the tree. When off they are dimmed.",
