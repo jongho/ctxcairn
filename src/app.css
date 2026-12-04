@@ -3350,6 +3350,29 @@ kbd {
   position: relative;
 }
 
+/* Changes against the last commit, over the editor until going back. */
+.edit-diff {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.edit-diff-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.edit-diff > :last-child {
+  flex: 1;
+  min-height: 0;
+}
+
 /* Strips in the right scroll area. Thin, and beside the scrollbar so they don't cover it. */
 .change-ruler {
   position: absolute;

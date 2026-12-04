@@ -21,6 +21,7 @@ import { modKey } from "../zoom";
 import type { ConfirmRequest } from "./Confirm";
 import { copyText, type MenuItem } from "./ContextMenu";
 import { marksField, rulerBands, setMarks } from "./ChangeMarks";
+import DiffView from "./DiffView";
 import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
@@ -467,6 +468,30 @@ export default function EditMode(props: Props) {
   const patch = (path: string, change: Partial<Tab>) => setTabs((x) => x.path === path, change);
   /// Files with edits not saved yet — marked in the tree as well as on their tabs.
   const unsaved = createMemo(() => new Set(tabs.filter((x) => x.dirty).map((x) => x.path)));
+  // ── Changes against the last commit, unsaved edits included ─────────────────────────────────────────
+  // Same base as the marks beside the editor, so the button is on exactly when marks are shown, and shows those lines.
+  const [diffing, setDiffing] = createSignal<{ path: string; rev: number }>();
+  let diffRev = 0;
+  /// Marks beside the editor, or a change only git sees (a binary file, a staged change undone on disk).
+  const hasChanges = (x: Tab) => (x.marks?.length ?? 0) > 0 || marks().files.has(x.path);
+  const liveText = (path: string) => (path === shownPath && editor ? editor.state.doc.toString() : textOf(path));
+
+  async function showChanges(path: string) {
+    const x = tabs.find((y) => y.path === path);
+    if (!x) return;
+    if ((x.marks?.length ?? 0) > 0) {
+      let file = x.file;
+      if (!file) {
+        file = await api.textRead(props.session, path).catch(() => undefined);
+        if (file) patch(path, { file, saved: file.text });
+      }
+      if (file && !file.reason) return void setDiffing({ path, rev: ++diffRev });
+    }
+    // Nothing the editor can compare (binary, too large): Git mode's view of the working folder.
+    props.onShowChanges(path);
+  }
+  createEffect(on(() => tab()?.path, (path) => diffing() && diffing()!.path !== path && setDiffing(undefined), { defer: true }));
+
   /// Folders holding such files, at any depth.
   const unsavedDirs = createMemo(() => {
     const dirs = new Set<string>();
@@ -2016,9 +2041,9 @@ export default function EditMode(props: Props) {
               <button
                 type="button"
                 class="secondary small-button"
-                disabled={!marks().files.has(x().path)}
-                title={marks().files.has(x().path) ? undefined : t("edit.noChanges")}
-                onClick={() => props.onShowChanges(x().path)}
+                disabled={!hasChanges(x())}
+                title={hasChanges(x()) ? undefined : t("edit.noChanges")}
+                onClick={() => void showChanges(x().path)}
               >
                 {t("edit.showChanges")}
               </button>
@@ -2048,6 +2073,29 @@ export default function EditMode(props: Props) {
                       />
                     )}
                   </For>
+                </div>
+              )}
+            </Show>
+            <Show when={diffing() && tab()?.path === diffing()!.path ? tab() : undefined}>
+              {(x) => (
+                <div class="edit-diff" onKeyDown={(e) => e.key === "Escape" && setDiffing(undefined)}>
+                  <div class="edit-diff-bar">
+                    <button type="button" class="quiet" onClick={() => setDiffing(undefined)}>
+                      {t("edit.diffBack")}
+                    </button>
+                    <small class="dim">{t("edit.diffNote")}</small>
+                    <span class="spacer" />
+                    <button type="button" class="quiet" onClick={() => props.onShowChanges(x().path)}>
+                      {t("edit.diffInGit")}
+                    </button>
+                  </div>
+                  <DiffView
+                    session={props.session}
+                    source={{ kind: "text", text: () => liveText(x().path) ?? x().file?.text ?? "", encoding: x().file?.encoding ?? "", rev: diffing()!.rev }}
+                    path={x().path}
+                    status={marks().files.get(x().path) === "?" ? "A" : "M"}
+                    onError={props.onError}
+                  />
                 </div>
               )}
             </Show>

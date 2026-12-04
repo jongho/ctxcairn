@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::api::{Api, ApiError, json};
 use crate::dto::{
-    DirEntryDto, EolCounts, FileCommit, FileHistory, GrepHit, GrepResult, LineMark, LineMarks, MdHeading, MdRendered, ReplaceCount, ReplaceResult, ReplaceSkip, TextFile,
+    DirEntryDto, FileDiffDto, EolCounts, FileCommit, FileHistory, GrepHit, GrepResult, LineMark, LineMarks, MdHeading, MdRendered, ReplaceCount, ReplaceResult, ReplaceSkip, TextFile,
     TextFormat, TextView,
 };
 use crate::remote::classify;
@@ -817,6 +817,49 @@ pub struct MarksIn {
     /// The file's encoding. The last commit's content must be decoded with the same encoding for lines to match.
     #[serde(default)]
     encoding: String,
+}
+
+#[derive(Deserialize)]
+pub struct TextDiffIn {
+    path: String,
+    /// Current text in the editor (line endings `\n`), unsaved edits included.
+    text: String,
+    /// The file's encoding, to decode the last commit's content the same way.
+    #[serde(default)]
+    encoding: String,
+    #[serde(default)]
+    context: u32,
+    #[serde(default)]
+    force: bool,
+}
+
+/// The editor's text against the last commit (HEAD) — what "Show Changes" shows from edit mode. Same base as
+/// `line_marks`, so the diff shows exactly the lines marked beside the editor, unsaved edits included.
+/// Line endings are compared as `\n` on both sides, the way the editor holds text.
+pub fn text_diff(session: &Session, input: TextDiffIn) -> Api<Value> {
+    inside(session, &input.path)?;
+    let repo = session.repo.to_thread_local();
+    let base = repo
+        .head_id()
+        .ok()
+        .and_then(|id| ctxcairn_read::blob::read(&repo, &ctxcairn_read::blob::Source::Commit(id.detach()), &input.path).ok())
+        .map(|blob| blob.data);
+    let old = match &base {
+        // Binary stays as is, so the diff says so instead of comparing decoded noise.
+        Some(bytes) if bytes.contains(&0) => bytes.clone(),
+        Some(bytes) => {
+            let forced = (!input.encoding.is_empty()).then_some(input.encoding.as_str());
+            normalize_eol(&text::decode(bytes, forced).text).into_bytes()
+        }
+        None => Vec::new(),
+    };
+    let mut dto = FileDiffDto {
+        path: input.path.clone(),
+        status: if base.is_some() { "M" } else { "A" }.to_owned(),
+        ..Default::default()
+    };
+    crate::api::fill_diff(session, &mut dto, &old, input.text.as_bytes(), "edit:text", &input.path, input.context, input.force);
+    json(dto)
 }
 
 /// Uncommitted lines — compared with the last commit (HEAD), returns added lines, modified lines, and deletion spots.
