@@ -707,3 +707,75 @@ fn line_endings_are_kept_as_they_were() {
     assert_eq!(marks["marks"], json!([{ "line": 2, "kind": "mod" }]), "{marks}");
     assert!(r.temp_files().is_empty());
 }
+
+#[test]
+fn viewing_shows_the_files_own_format_without_reading_large_files_whole() {
+    let r = open("e-eol-view");
+    let view = |path: &str| r.call("text_view", json!({ "path": path })).unwrap()["format"].clone();
+
+    // Text and Markdown views say what the file has, so the bottom bar needs no read for editing.
+    r.put("win.txt", b"one\r\ntwo\r\n");
+    let format = view("win.txt");
+    assert_eq!((format["encoding"].clone(), format["eol"].clone(), format["eolSource"].clone()), (json!("UTF-8"), json!("crlf"), json!("file")));
+    assert_eq!((format["partial"].clone(), format["editable"].clone()), (json!(false), json!(true)));
+    r.put("notes.md", b"\xEF\xBB\xBF# Title\n\nBody\n");
+    let md = r.call("md_render", json!({ "path": "notes.md" })).unwrap()["format"].clone();
+    assert_eq!((md["eol"].clone(), md["bom"].clone()), (json!("lf"), json!(true)));
+
+    // Mixed `\r\n` and `\n`: the view counts each kind, the same way reading for editing does.
+    r.put("mixed.txt", b"a\r\nb\nc\r\nd\r\ne\n");
+    let format = view("mixed.txt");
+    assert_eq!((format["eol"].clone(), format["eolCounts"].clone()), (json!("mixed"), json!({ "crlf": 3, "lf": 2, "cr": 0 })));
+    assert_eq!(format["editable"], true);
+    r.put("mixed.md", b"# A\r\n\nB\n");
+    let md = r.call("md_render", json!({ "path": "mixed.md" })).unwrap()["format"].clone();
+    assert_eq!((md["eol"].clone(), md["eolCounts"].clone()), (json!("mixed"), json!({ "crlf": 1, "lf": 2, "cr": 0 })));
+
+    // No line break: viewing leaves it empty instead of asking git. Only reading for editing applies the rules.
+    r.put(".gitattributes", b"*.one eol=crlf\n");
+    r.put("single.one", b"no line break");
+    assert_eq!((view("single.one")["eol"].clone(), view("single.one")["eolSource"].clone()), (json!(""), json!("")));
+    let read = r.call("text_read", json!({ "path": "single.one" })).unwrap();
+    assert_eq!((read["eol"].clone(), read["eolSource"].clone()), (json!("crlf"), json!("gitattributes")));
+
+    // Too large to view whole: only the beginning is looked at, and the file can't be converted.
+    let big = 6 * 1024 * 1024;
+    let mut one_line = vec![b'x'; big];
+    one_line[..3].copy_from_slice("가".as_bytes());
+    r.put("one-line.txt", &one_line);
+    let format = view("one-line.txt");
+    assert_eq!((format["encoding"].clone(), format["eol"].clone()), (json!("UTF-8"), json!("")));
+    assert_eq!((format["partial"].clone(), format["editable"].clone()), (json!(true), json!(false)));
+
+    // The sample ends between `\r` and `\n`: still CRLF, not mixed.
+    let mut crlf = b"a\r\n".to_vec();
+    crlf.extend(std::iter::repeat_n(b'x', 64 * 1024 - 1 - crlf.len()));
+    while crlf.len() < big {
+        crlf.extend_from_slice(b"\r\n");
+    }
+    r.put("crlf-big.txt", &crlf);
+    assert_eq!(view("crlf-big.txt")["eol"], "crlf");
+
+    // Mixed within the sample: mixed, counted over the sample only.
+    let mut mixed = b"a\r\nb\n".to_vec();
+    while mixed.len() < big {
+        mixed.extend_from_slice(b"line\n");
+    }
+    r.put("mixed-big.txt", &mixed);
+    let format = view("mixed-big.txt");
+    assert_eq!((format["eol"].clone(), format["partial"].clone(), format["eolCounts"]["crlf"].clone()), (json!("mixed"), json!(true), json!(1)));
+    assert!(format["eolCounts"]["lf"].as_u64().unwrap() < 64 * 1024 / 5 + 2, "only the sample is counted");
+
+    // The sample ends inside a UTF-8 character: still UTF-8.
+    r.put("korean-big.txt", &"가나\n".repeat(big / 7).into_bytes());
+    let format = view("korean-big.txt");
+    assert_eq!((format["encoding"].clone(), format["eol"].clone()), (json!("UTF-8"), json!("lf")));
+
+    // Binary, large or not: nothing to show.
+    let mut blob = vec![b'x'; big];
+    blob[10] = 0;
+    r.put("blob-big.bin", &blob);
+    assert!(view("blob-big.bin").is_null());
+    r.put("blob.bin", b"a\0b");
+    assert!(view("blob.bin").is_null());
+}
