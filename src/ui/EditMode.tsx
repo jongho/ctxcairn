@@ -465,6 +465,8 @@ export default function EditMode(props: Props) {
     props.onFile(format ? { format, editable: format.editable && !!format.eol } : undefined);
   });
   const patch = (path: string, change: Partial<Tab>) => setTabs((x) => x.path === path, change);
+  /// Files with edits not saved yet — marked in the tree as well as on their tabs.
+  const unsaved = createMemo(() => new Set(tabs.filter((x) => x.dirty).map((x) => x.path)));
   /// Editor state per tab (text, cursor, undo history). Kept when switching tabs.
   const states = new Map<string, EditorState>();
   const timers = new Map<string, number>();
@@ -1503,7 +1505,6 @@ export default function EditMode(props: Props) {
     if (!settings.keepDrafts) return;
     const session = props.session;
     const paths = await api.draftPaths(session).catch(() => [] as string[]);
-    let restored = 0;
     for (const path of paths) {
       const draft = await api.draftRead(session, path).catch(() => null);
       if (!draft || session !== props.session) continue;
@@ -1513,12 +1514,10 @@ export default function EditMode(props: Props) {
       }
       try {
         await restoreDraft(path, draft);
-        restored++;
       } catch (e) {
         console.error("draft restore", path, e);
       }
     }
-    if (restored > 0) props.onNotice(t("draft.restored", { count: restored }));
   }
   // Selecting a tab reads it if not yet read (restored tabs read only the initially selected one).
   createEffect(() => {
@@ -1782,6 +1781,9 @@ export default function EditMode(props: Props) {
                 >
                   <span class="tree-twist">{row.entry.dir ? (expanded[row.entry.path] ? "▾" : "▸") : ""}</span>
                   <FileIcon name={row.entry.name} dir={row.entry.dir} open={!!expanded[row.entry.path]} />
+                  <Show when={!row.entry.dir && unsaved().has(row.entry.path)}>
+                    <span class="unsaved-dot" title={t("edit.unsaved")} />
+                  </Show>
                   <span class="tree-name" classList={{ dir: row.entry.dir }}>
                     {row.entry.name}
                     {row.entry.symlink ? " ↗" : ""}
@@ -1905,10 +1907,10 @@ export default function EditMode(props: Props) {
                   onClick={() => setAt(i())}
                   onDblClick={() => patch(x.path, { pinned: true })} onAuxClick={(e) => e.button === 1 && closeTab(i())} onContextMenu={(e) => tabMenu(e, i())}>
                   <FileIcon name={baseOf(x.path)} />
-                  <span class="edit-tab-name">
-                    {x.dirty ? "● " : ""}
-                    {baseOf(x.path)}
-                  </span>
+                  <Show when={x.dirty}>
+                    <span class="unsaved-dot" title={t("edit.unsaved")} />
+                  </Show>
+                  <span class="edit-tab-name">{baseOf(x.path)}</span>
                   <button type="button" class="edit-tab-close" title={t("edit.closeTab")} onClick={(e) => (e.stopPropagation(), closeTab(i()))}>
                     ×
                   </button>
