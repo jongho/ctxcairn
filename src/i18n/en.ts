@@ -9,6 +9,8 @@ export const en: Record<MessageKey, string> = {
   "app.empty": "Open a repository to get started.",
   "app.emptyHint": "Opening a repository shows the graph of all its branches.",
   "app.settings": "Settings",
+  "app.version": "CtxCairn {version}",
+  "app.versionDev": "CtxCairn {version} (dev build)",
   "app.palette": "Commands",
 
   "filter.text": "Filter by subject or author",

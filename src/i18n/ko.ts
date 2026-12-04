@@ -9,6 +9,8 @@ export const ko = {
   "app.empty": "저장소를 열어 시작하세요.",
   "app.emptyHint": "저장소를 열면 전체 브랜치 그래프가 표시됩니다.",
   "app.settings": "설정",
+  "app.version": "CtxCairn {version}",
+  "app.versionDev": "CtxCairn {version} (개발 빌드)",
   "app.palette": "커맨드",
 
   "filter.text": "제목 · 작성자로 필터링",

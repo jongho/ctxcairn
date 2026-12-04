@@ -1746,6 +1746,8 @@ export default function App() {
           <div class="dialog" role="dialog" aria-label={t("app.settings")} onClick={(e) => e.stopPropagation()}>
             <div class="row settings-head">
               <h2>{t("app.settings")}</h2>
+              {/* Which build is running. A dev build says so, so it isn't mistaken for a release. */}
+              <small class="dim app-version">{t(import.meta.env.DEV ? "app.versionDev" : "app.version", { version: __APP_VERSION__ })}</small>
               <span class="spacer" />
               <button type="button" class="secondary small-button" onClick={() => (setShowSettings(false), setShowKeys(true))}>
                 <Icon name="keys" /> {t("keys.title")}
