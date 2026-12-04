@@ -484,6 +484,8 @@ pub struct MdRendered {
     pub headings: Vec<MdHeading>,
     pub links: Vec<String>,
     pub token: String,
+    /// The file's encoding and line endings, for the bottom bar. `None` for unsaved text.
+    pub format: Option<TextFormat>,
 }
 
 /// A text file read for editing.
@@ -610,6 +612,28 @@ pub struct TextView {
     pub note: String,
     /// Why the whole text can't be given — `too-large` · `binary`. `text` is then empty.
     pub reason: String,
+    /// The file's encoding and line endings, for the bottom bar. `None` for binary files.
+    /// For a file too large to view whole, only its beginning is looked at (`partial`).
+    pub format: Option<TextFormat>,
+}
+
+/// A file's encoding and line endings as found in the file, without reading it for editing.
+/// Unlike `TextFile`, nothing decides line endings for a file that has none yet (`eol` is empty), so no git runs.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TextFormat {
+    pub encoding: String,
+    pub bom: bool,
+    /// `lf` · `crlf` · `cr` · `mixed`, or empty when there is no line break.
+    pub eol: String,
+    /// `file` when `eol` is set, empty otherwise. Same meaning as in `TextFile`.
+    pub eol_source: String,
+    pub eol_counts: EolCounts,
+    /// Only the beginning of the file was looked at — it is too large to read whole.
+    pub partial: bool,
+    /// The file can be opened for editing and saved back without loss.
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

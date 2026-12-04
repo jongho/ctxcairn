@@ -1609,9 +1609,9 @@ export default function App() {
                 {(info) => {
                   const format = () => fileFormat(info());
                   // Converting is offered only for files that can be saved.
-                  const editable = () => !info().file.reason;
+                  const editable = () => info().editable;
                   const choose = (event: MouseEvent) => {
-                    const { file, convert } = info();
+                    const { format: file, convert } = info();
                     const current = convert ?? file.eol;
                     const kinds = file.eol === "cr" || convert === "cr" ? ["lf", "crlf", "cr"] : ["lf", "crlf"];
                     openMenu(
