@@ -186,6 +186,9 @@ pub struct AddIn {
     start: Option<String>,
     #[serde(default)]
     detach: bool,
+    /// The new branch follows `start` (a remote branch) as its upstream, whatever `branch.autoSetupMerge` says.
+    #[serde(default)]
+    track: bool,
 }
 
 /// `git worktree add`. Returns the new worktree's path.
@@ -199,6 +202,9 @@ pub fn add(session: &Session, input: AddIn) -> Api<Value> {
     if let Some(name) = input.new_branch.as_deref() {
         valid_name(&git, name)?;
         args.extend(["-b", name]);
+        if input.track {
+            args.push("--track");
+        }
     } else if input.detach {
         args.push("--detach");
     }

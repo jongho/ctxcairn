@@ -19,7 +19,14 @@ export default function Palette(props: { commands: Command[]; onClose: () => voi
 
   const found = createMemo(() => {
     const q = query().trim().toLowerCase();
-    return props.commands.filter((c) => t(c.title).toLowerCase().includes(q));
+    // Exact names first, then names starting with the query, then the rest — so Enter on a full name runs that
+    // command, not a longer one that only contains it ("Show Changes" vs. "Show Changes: Inline ↔ Side by Side").
+    const rank = (title: string) => (title === q ? 0 : title.startsWith(q) ? 1 : 2);
+    return props.commands
+      .map((c, i) => ({ c, i, title: t(c.title).toLowerCase() }))
+      .filter((x) => x.title.includes(q))
+      .sort((a, b) => rank(a.title) - rank(b.title) || a.i - b.i)
+      .map((x) => x.c);
   });
 
   function run(command: Command | undefined) {
