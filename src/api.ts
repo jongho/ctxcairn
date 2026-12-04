@@ -135,6 +135,8 @@ export const api = {
   setWorkWatch: (session: number, enabled: boolean) => rpc<boolean>("set_work_watch", { session, enabled }),
   workDiff: (session: number, path: string, staged: boolean, context: number, force: boolean) =>
     rpc<FileDiffDto>("work_diff", { session, path, staged, context, force }),
+  textDiff: (session: number, input: { path: string; text: string; encoding: string; context: number; force: boolean }) =>
+    rpc<FileDiffDto>("text_diff", { session, ...input }),
   stage: (session: number, paths: string[]) => rpc<WorkStatus>("stage", { session, paths }),
   unstage: (session: number, paths: string[]) => rpc<WorkStatus>("unstage", { session, paths }),
   discard: (session: number, paths: string[]) => rpc<WorkStatus>("discard", { session, paths }),
