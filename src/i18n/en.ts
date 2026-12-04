@@ -29,6 +29,7 @@ export const en: Record<MessageKey, string> = {
   "refs.remotes": "Remotes",
   "refs.tags": "Tags",
   "refs.pattern": "Search by name",
+  "search.clear": "Clear",
   "refs.onlyFound": "Show only search results in the graph",
   "refs.onlyFoundHint": "The graph shows only the commits of matching branches and tags. Turn it off or clear the search to go back.",
   "refs.showAll": "Show all",
