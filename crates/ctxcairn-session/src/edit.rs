@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::api::{Api, ApiError, json};
 use crate::dto::{
-    DirEntryDto, FileCommit, FileHistory, GrepHit, GrepResult, LineMark, LineMarks, MdHeading, MdRendered, ReplaceCount, ReplaceResult, ReplaceSkip, TextFile,
+    DirEntryDto, EolCounts, FileCommit, FileHistory, GrepHit, GrepResult, LineMark, LineMarks, MdHeading, MdRendered, ReplaceCount, ReplaceResult, ReplaceSkip, TextFile,
     TextView,
 };
 use crate::remote::classify;
@@ -246,7 +246,7 @@ pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
         return json(out);
     }
     let decoded = text::decode(&bytes, None);
-    let raw = decoded.text.replace("\r\n", "\n");
+    let raw = normalize_eol(&decoded.text);
     match kind.filter(|_| input.pretty) {
         Some(kind) => match kind.format(&raw) {
             Ok(formatted) => {
@@ -288,7 +288,11 @@ const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 /// Reads a text file for editing. If it can't be edited, the reason comes along (viewing still works).
 pub fn text_read(session: &Session, input: PathIn) -> Api<Value> {
     let path = inside(session, &input.path)?;
-    json(read_text(&path, &input.path)?)
+    let mut file = read_text(&path, &input.path)?;
+    if file.reason.is_empty() {
+        fill_eol(session, &path, &input.path, &mut file);
+    }
+    json(file)
 }
 
 /// Reads a file for editing. If it can't be edited, the reason goes in `reason` and the text is left empty.
@@ -312,16 +316,23 @@ fn read_text(path: &Path, rel: &str) -> Api<TextFile> {
     out.bom = bytes.starts_with(BOM);
     let decoded = text::decode(&bytes, None);
     out.encoding = decoded.encoding.to_owned();
-    let crlf = decoded.text.matches("\r\n").count();
-    let lf = decoded.text.matches('\n').count() - crlf;
-    let lone_cr = decoded.text.matches('\r').count() - crlf;
-    out.eol = if crlf > 0 && lf == 0 && lone_cr == 0 { "crlf" } else { "lf" }.to_owned();
+    out.eol_counts = eol_counts(&decoded.text);
+    let EolCounts { crlf, lf, cr } = out.eol_counts;
+    // The file's own line endings win. With none at all, the caller decides (`fill_eol`).
+    out.eol = match (crlf > 0, lf > 0, cr > 0) {
+        (false, false, false) => "",
+        (true, false, false) => "crlf",
+        (false, true, false) => "lf",
+        (false, false, true) => "cr",
+        _ => "mixed",
+    }
+    .to_owned();
+    if !out.eol.is_empty() {
+        out.eol_source = "file".to_owned();
+    }
     out.reason = if decoded.had_errors {
         // Undecodable characters would be corrupted when written back.
         "decode"
-    } else if (crlf > 0 && lf > 0) || lone_cr > 0 {
-        // Mixed line endings would be unified by the editor, making every line show as changed.
-        "mixed-eol"
     } else if encoder(&out.encoding).is_none() {
         "encoding"
     } else {
@@ -329,16 +340,154 @@ fn read_text(path: &Path, rel: &str) -> Api<TextFile> {
     }
     .to_owned();
     // The editor treats line endings as a single `\n`. They are restored per `eol` on write.
-    out.text = if out.eol == "crlf" { decoded.text.replace("\r\n", "\n") } else { decoded.text };
+    out.text = normalize_eol(&decoded.text);
     Ok(out)
 }
 
-/// Encodes text back to bytes in the shape it was opened with (encoding, line endings, BOM). Rejects characters that encoding can't represent.
-fn encode_text(text: &str, label: &str, eol: &str, bom: bool) -> Api<Vec<u8>> {
-    let body = if eol == "crlf" { text.replace('\n', "\r\n") } else { text.to_owned() };
+/// Line breaks in `text`, by kind.
+fn eol_counts(text: &str) -> EolCounts {
+    let mut counts = EolCounts::default();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => {
+                counts.crlf += 1;
+                i += 1;
+            }
+            b'\r' => counts.cr += 1,
+            b'\n' => counts.lf += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    counts
+}
+
+/// Every line break as `\n`, the way the editor holds text (it splits lines on `\r\n`, `\r`, and `\n` alike).
+fn normalize_eol(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn eol_chars(eol: &str) -> &'static str {
+    match eol {
+        "crlf" => "\r\n",
+        "cr" => "\r",
+        _ => "\n",
+    }
+}
+
+/// Line ending for a file that has no line break yet: the first of `.editorconfig` (`end_of_line`), `.gitattributes`
+/// (`eol`), and git's `core.autocrlf` / `core.eol` that applies, else LF. Returns the line ending and where it came from.
+fn default_eol(session: &Session, path: &Path, rel: &str) -> (&'static str, &'static str) {
+    use ec4rs::property::EndOfLine;
+    if let Ok(props) = ec4rs::properties_of(path) {
+        match props.get::<EndOfLine>() {
+            Ok(EndOfLine::Lf) => return ("lf", "editorconfig"),
+            Ok(EndOfLine::CrLf) => return ("crlf", "editorconfig"),
+            Ok(EndOfLine::Cr) => return ("cr", "editorconfig"),
+            Err(_) => {}
+        }
+    }
+    let Ok(git) = runner(session) else { return ("lf", "default") };
+    // `<path>: text: set` · `<path>: eol: crlf`, one line per attribute.
+    let mut text_attr = String::new();
+    if let Ok(out) = git.run(&["check-attr", "text", "eol", "--", rel], None) {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut cells = line.rsplitn(3, ": ");
+            let (Some(value), Some(attr)) = (cells.next(), cells.next()) else { continue };
+            match (attr, value) {
+                ("eol", "lf") => return ("lf", "gitattributes"),
+                ("eol", "crlf") => return ("crlf", "gitattributes"),
+                ("text", value) => text_attr = value.to_owned(),
+                _ => {}
+            }
+        }
+    }
+    if text_attr == "unset" {
+        // `-text`: git leaves this file's line endings alone, so its settings say nothing about them.
+        return ("lf", "default");
+    }
+    let config = |key: &str| git.run(&["config", "--get", key], None).map(|out| String::from_utf8_lossy(&out.stdout).trim().to_lowercase()).unwrap_or_default();
+    if config("core.autocrlf") == "true" {
+        return ("crlf", "git-config");
+    }
+    if matches!(text_attr.as_str(), "set" | "auto") && config("core.eol") == "crlf" {
+        return ("crlf", "git-config");
+    }
+    ("lf", "default")
+}
+
+/// Settles the line ending of a file that has none yet (`eol` empty after `read_text`).
+fn fill_eol(session: &Session, path: &Path, rel: &str, file: &mut TextFile) {
+    if file.eol.is_empty() {
+        let (eol, source) = default_eol(session, path, rel);
+        file.eol = eol.to_owned();
+        file.eol_source = source.to_owned();
+    }
+}
+
+/// Turns the editor's `\n` line breaks back into the file's. With `mixed`, lines that are unchanged from `original`
+/// (the file as it is on disk) keep their own line ending, and new or changed lines take the most common one —
+/// `fallback` decides a tie.
+fn restore_eols(text: &str, eol: &str, original: Option<&str>, fallback: impl FnOnce() -> &'static str) -> String {
+    if eol != "mixed" {
+        return if eol == "lf" { text.to_owned() } else { text.replace('\n', eol_chars(eol)) };
+    }
+    let Some(original) = original else {
+        // The file is gone; there is nothing to keep.
+        return text.replace('\n', eol_chars(fallback()));
+    };
+    let EolCounts { crlf, lf, cr } = eol_counts(original);
+    let top = crlf.max(lf).max(cr);
+    let common = match [(crlf, "crlf"), (lf, "lf"), (cr, "cr")].into_iter().filter(|(n, _)| *n == top).collect::<Vec<_>>()[..] {
+        [(_, only)] => eol_chars(only),
+        _ => eol_chars(fallback()),
+    };
+    // The line break after each line of the original, in order.
+    let bytes = original.as_bytes();
+    let mut breaks = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => {
+                breaks.push("\r\n");
+                i += 1;
+            }
+            b'\r' => breaks.push("\r"),
+            b'\n' => breaks.push("\n"),
+            _ => {}
+        }
+        i += 1;
+    }
+    let same = diff::unchanged_lines(normalize_eol(original).as_bytes(), text.as_bytes());
+    let mut out = String::with_capacity(text.len() + text.len() / 32);
+    for (n, line) in text.split_inclusive('\n').enumerate() {
+        match line.strip_suffix('\n') {
+            Some(body) => {
+                out.push_str(body);
+                let kept = same.get(n).copied().flatten().and_then(|o| breaks.get(o as usize).copied());
+                out.push_str(kept.unwrap_or(common));
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// The file on disk, decoded the way it was opened. `None` if it can't be read.
+fn read_decoded(path: &Path, encoding: &str) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let forced = (!encoding.is_empty()).then_some(encoding);
+    Some(text::decode(&bytes, forced).text)
+}
+
+/// Encodes text, whose line endings are already the file's, back to bytes in the shape it was opened with (encoding,
+/// BOM). Rejects characters that encoding can't represent.
+fn encode_text(body: &str, label: &str, bom: bool) -> Api<Vec<u8>> {
     let label = if label.is_empty() { "UTF-8" } else { label };
     let encoding = encoder(label).ok_or_else(|| bad(format!("cannot save in this encoding: {label}")))?;
-    let (encoded, _, lossy) = encoding.encode(&body);
+    let (encoded, _, lossy) = encoding.encode(body);
     if lossy {
         return Err(ApiError::new("encoding", format!("some characters cannot be written in {label}; nothing was saved")));
     }
@@ -413,7 +562,9 @@ pub fn text_write(session: &Session, input: WriteIn) -> Api<Value> {
     if !input.force && current != input.token {
         return Err(ApiError::new("changed-on-disk", "the file changed on disk after it was opened; it was not overwritten"));
     }
-    let bytes = encode_text(&input.text, &input.encoding, &input.eol, input.bom)?;
+    let original = (input.eol == "mixed").then(|| read_decoded(&path, &input.encoding)).flatten();
+    let body = restore_eols(&input.text, &input.eol, original.as_deref(), || default_eol(session, &path, &input.path).0);
+    let bytes = encode_text(&body, &input.encoding, input.bom)?;
     write_atomic(&path, &bytes).map_err(|e| io(&input.path, e))?;
     json(serde_json::json!({ "token": token(&bytes), "size": bytes.len() }))
 }
@@ -559,7 +710,7 @@ pub fn replace_in_files(session: &Session, input: ReplaceIn) -> Api<Value> {
             skipped.push(ReplaceSkip { path: rel.clone(), reason: "symlink".to_owned() });
             continue;
         }
-        let file = match read_text(&path, rel) {
+        let mut file = match read_text(&path, rel) {
             Ok(file) => file,
             Err(e) => {
                 skipped.push(ReplaceSkip { path: rel.clone(), reason: e.code.to_owned() });
@@ -583,7 +734,10 @@ pub fn replace_in_files(session: &Session, input: ReplaceIn) -> Api<Value> {
                 last = *end;
             }
             changed.push_str(&file.text[last..]);
-            let bytes = match encode_text(&changed, &file.encoding, &file.eol, file.bom) {
+            fill_eol(session, &path, rel, &mut file);
+            let original = (file.eol == "mixed").then(|| read_decoded(&path, &file.encoding)).flatten();
+            let body = restore_eols(&changed, &file.eol, original.as_deref(), || default_eol(session, &path, rel).0);
+            let bytes = match encode_text(&body, &file.encoding, file.bom) {
                 Ok(bytes) => bytes,
                 Err(e) => {
                     // The replacement text can't be written in this file's encoding (CP949, etc.).
@@ -622,7 +776,7 @@ pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {
     let path = inside(session, &input.path)?;
     let normalize = |bytes: &[u8]| {
         let forced = (!input.encoding.is_empty()).then_some(input.encoding.as_str());
-        text::decode(bytes, forced).text.replace("\r\n", "\n")
+        normalize_eol(&text::decode(bytes, forced).text)
     };
     let now = match input.text {
         Some(text) => text,

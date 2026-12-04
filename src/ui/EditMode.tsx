@@ -48,6 +48,15 @@ export interface EditHandle {
   focusTree: () => void;
   /** Closes the current tab (asks if there are edits). False if there's no tab to close. */
   closeActive: () => boolean;
+  /** Converts the current file's line endings on the next save. Choosing the file's own cancels a conversion. */
+  convertEol: (eol: string) => void;
+}
+
+/** What the bottom bar shows for the file open in edit mode. */
+export interface FileInfo {
+  file: TextFile;
+  /** Pending conversion of the line endings (see `EditHandle.convertEol`). */
+  convert?: string;
 }
 
 interface Props {
@@ -61,6 +70,8 @@ interface Props {
   /** Whether this mode is visible. While hidden, rereads are deferred. */
   active: boolean;
   onShowChanges: (path: string) => void;
+  /** The active tab's file while this mode is visible, for the bottom bar's encoding and line endings. */
+  onFile: (info: FileInfo | undefined) => void;
   /** Opens another worktree of the repository, found as a folder in the tree. */
   onOpenWorktree: (path: string) => void;
   /** Shows a commit in Git mode's graph. */
@@ -100,6 +111,8 @@ interface Tab {
   file?: TextFile;
   /** The last saved (or read) text. If it differs from the current text, there's something to save. */
   saved: string;
+  /** Line ending chosen from the bottom bar, applied to the whole file on the next save. None keeps the file's own. */
+  convert?: string;
   dirty: boolean;
   saving: boolean;
   /** The file changed externally while being edited. */
@@ -115,11 +128,30 @@ interface Tab {
   markLines?: number;
 }
 
+/// Encoding and line endings for the bottom bar, with a tooltip saying how the line endings were chosen.
+export function fileFormat({ file, convert }: FileInfo): { label: string; hint: string } {
+  const encoding = `${file.encoding}${file.bom ? " BOM" : ""}`;
+  if (convert) {
+    const from = file.eol === "mixed" ? t("eol.mixedShort") : file.eol.toUpperCase();
+    return { label: `${encoding} · ${from} → ${convert.toUpperCase()}`, hint: t("eol.hint.convert", { eol: convert.toUpperCase() }) };
+  }
+  if (file.eol === "mixed") {
+    const counts = (["crlf", "lf", "cr"] as const)
+      .filter((kind) => file.eolCounts[kind] > 0)
+      .map((kind) => `${kind.toUpperCase()} ${file.eolCounts[kind]}`)
+      .join(" · ");
+    return { label: `${encoding} · ${t("eol.mixed", { counts })}`, hint: t("eol.hint.mixed") };
+  }
+  const source = file.eolSource || "file";
+  const eol = file.eol.toUpperCase();
+  const label = source === "file" ? eol : `${eol} (${t(`eol.source.${source}` as MessageKey)})`;
+  return { label: `${encoding} · ${label}`, hint: t(`eol.hint.${source}` as MessageKey) };
+}
+
 const REASONS: Record<string, MessageKey> = {
   "too-large": "edit.reason.tooLarge",
   binary: "edit.reason.binary",
   decode: "edit.reason.decode",
-  "mixed-eol": "edit.reason.mixedEol",
   encoding: "edit.reason.encoding",
 };
 
@@ -408,6 +440,10 @@ export default function EditMode(props: Props) {
   const [tabs, setTabs] = createStore<Tab[]>([]);
   const [at, setAt] = createSignal(-1);
   const tab = () => tabs[at()];
+  createEffect(() => {
+    const x = props.active ? tab() : undefined;
+    props.onFile(x?.file ? { file: x.file, convert: x.convert } : undefined);
+  });
   const patch = (path: string, change: Partial<Tab>) => setTabs((x) => x.path === path, change);
   /// Editor state per tab (text, cursor, undo history). Kept when switching tabs.
   const states = new Map<string, EditorState>();
@@ -631,7 +667,7 @@ export default function EditMode(props: Props) {
           scheduleMarks(path);
           // Don't compare the whole text. Different lengths mean changed; compare only when equal.
           const doc = update.state.doc;
-          const dirty = doc.length !== now.saved.length || doc.toString() !== now.saved;
+          const dirty = !!now.convert || doc.length !== now.saved.length || doc.toString() !== now.saved;
           if (dirty !== now.dirty) patch(path, dirty && !now.pinned ? { dirty, pinned: true } : { dirty });
           if (settings.autoSave) schedule(path);
           if (now.mode === "split") {
@@ -702,15 +738,22 @@ export default function EditMode(props: Props) {
     if (!now?.file || now.saving) return;
     if (path === shownPath && editor) states.set(path, editor.state);
     const text = textOf(path);
-    if (text == null || (text === now.saved && !force)) return;
+    if (text == null || (text === now.saved && !now.convert && !force)) return;
     patch(path, { saving: true });
     try {
-      const { file } = now;
-      const done = await api.textWrite(props.session, { path, text, encoding: file.encoding, eol: file.eol, bom: file.bom, token: file.token, force });
+      const { file, convert } = now;
+      const eol = convert ?? file.eol;
+      const done = await api.textWrite(props.session, { path, text, encoding: file.encoding, eol, bom: file.bom, token: file.token, force });
       const latest = textOf(path) ?? text;
       batch(() => {
-        patch(path, { saved: text, dirty: latest !== text, external: false });
+        patch(path, { saved: text, dirty: latest !== text, external: false, convert: undefined });
         setTabs((x) => x.path === path, "file", "token", done.token);
+        if (convert) {
+          // The whole file now has one kind of line ending: the one chosen.
+          const breaks = text.split("\n").length - 1;
+          const counts = { crlf: 0, lf: 0, cr: 0, [convert]: breaks };
+          setTabs((x) => x.path === path, "file", (f) => (f ? { ...f, eol: convert, eolSource: breaks > 0 ? "file" : f.eolSource, eolCounts: counts } : f));
+        }
       });
       if (now.md) patch(path, { rendered: await api.mdRender(props.session, path) });
       void refreshMarks(path);
@@ -735,7 +778,7 @@ export default function EditMode(props: Props) {
   async function reload(path: string) {
     try {
       const file = await api.textRead(props.session, path);
-      patch(path, { file, saved: file.text, dirty: false, external: false });
+      patch(path, { file, saved: file.text, dirty: false, external: false, convert: undefined });
       const state = path === shownPath && editor ? editor.state : states.get(path);
       if (state && !file.reason) {
         const change = state.update({ changes: { from: 0, to: state.doc.length, insert: file.text } });
@@ -1458,6 +1501,15 @@ export default function EditMode(props: Props) {
         return true;
       },
       open: openTab,
+      convertEol: (eol) => {
+        const x = tab();
+        if (!x?.file || x.file.reason) return;
+        const convert = eol === x.file.eol ? undefined : eol;
+        const text = textOf(x.path);
+        const changed = text != null && text !== x.saved;
+        patch(x.path, { convert, dirty: !!convert || changed, ...(convert ? { pinned: true } : {}) });
+        if (convert && settings.autoSave) schedule(x.path);
+      },
       flush: async () => {
         for (const x of [...tabs]) if (x.dirty) await save(x.path);
       },
@@ -1745,10 +1797,6 @@ export default function EditMode(props: Props) {
               <Show when={x().mode !== "view" && x().file}>
                 <span class="dim edit-status" classList={{ warn: x().external }}>
                   {status(x())}
-                </span>
-                <span class="dim edit-encoding">
-                  {x().file!.encoding}
-                  {x().file!.bom ? " BOM" : ""} · {x().file!.eol.toUpperCase()}
                 </span>
                 <button type="button" class="secondary small-button" disabled={!x().dirty || x().saving} title={`${modKey}S`} onClick={() => void save(x().path)}>
                   {t("edit.save")}
