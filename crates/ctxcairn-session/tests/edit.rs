@@ -807,16 +807,16 @@ fn unsaved_edits_are_kept_as_drafts_outside_the_repository() {
     assert!(read("a.txt").is_null());
     r.call("draft_drop", json!({ "path": "a.txt" })).unwrap();
 
-    // Over 50 MB the oldest go first — but not the files open now. Ten 5 MB drafts and their first lines pass the limit.
+    // Over 100 MB the oldest go first — but not the files open now. Twenty 5 MB drafts and their first lines pass the limit.
     let big = "x".repeat(5 * 1024 * 1024);
-    for i in 0..11 {
-        assert_eq!(save(&format!("big{i}.txt"), &big, &["big0.txt"]).unwrap()["evicted"], [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1][i], "{i}");
+    for i in 0..21 {
+        assert_eq!(save(&format!("big{i}.txt"), &big, &["big0.txt"]).unwrap()["evicted"], if i == 19 { 2 } else if i == 20 { 1 } else { 0 }, "{i}");
     }
     assert!(!read("big0.txt").is_null(), "open files keep their drafts");
     assert!(read("docs/b.md").is_null() && read("big1.txt").is_null() && read("big2.txt").is_null(), "the oldest others went");
     assert!(!read("big3.txt").is_null());
     let usage = r.call("draft_usage", json!({})).unwrap();
-    assert!(usage["bytes"].as_u64().unwrap() <= 50 * 1024 * 1024 && usage["count"] == 9, "{usage}");
+    assert!(usage["bytes"].as_u64().unwrap() <= 100 * 1024 * 1024 && usage["count"] == 19, "{usage}");
 
     r.call("draft_clear", json!({})).unwrap();
     assert_eq!(r.call("draft_usage", json!({})).unwrap()["count"], 0);
