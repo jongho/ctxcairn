@@ -859,3 +859,44 @@ pub enum EventDto {
         percent: Option<u8>,
     },
 }
+
+/// Unsaved edits of a file kept between runs (see `drafts`).
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Draft {
+    pub path: String,
+    /// The edited text, line endings as `\n` (as the editor holds it).
+    pub text: String,
+    /// Stamp of the file when editing started. If the file's stamp differs now, it changed outside meanwhile.
+    pub base: String,
+    pub encoding: String,
+    pub eol: String,
+    pub bom: bool,
+    /// Line-ending conversion waiting for the save. Empty if none.
+    pub convert: String,
+    /// When it was kept, in milliseconds since 1970.
+    #[ts(type = "number")]
+    pub saved_at: u64,
+}
+
+/// Result of keeping a draft.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DraftSaved {
+    /// Older drafts removed to stay under the size limit.
+    pub evicted: u32,
+}
+
+/// Space the drafts of every repository take.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DraftUsage {
+    #[ts(type = "number")]
+    pub bytes: u64,
+    pub count: u32,
+    #[ts(type = "number")]
+    pub limit: u64,
+}
