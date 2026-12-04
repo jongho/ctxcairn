@@ -18,7 +18,7 @@ use crate::dto::{Draft, DraftSaved, DraftUsage};
 use crate::session::{Manager, Session};
 
 /// All drafts together. A draft is at most the largest editable file (5 MB), so one never fills it alone.
-const LIMIT: u64 = 50 * 1024 * 1024;
+const LIMIT: u64 = 100 * 1024 * 1024;
 const EXT: &str = "draft";
 
 /// The first line of a draft file.
