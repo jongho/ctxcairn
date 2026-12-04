@@ -17,7 +17,9 @@ const CONTEXTS = [3, 10, 30, 1_000_000];
 export type DiffSource =
   | { kind: "commit"; id: string }
   /** `rev` is a number bumped on every state change. When it rises, the diff is reread. */
-  | { kind: "work"; staged: boolean; rev: number };
+  | { kind: "work"; staged: boolean; rev: number }
+  /** The editor's text (unsaved edits included) against the last commit. `rev` rises when it should be reread. */
+  | { kind: "text"; text: () => string; encoding: string; rev: number };
 
 export interface Cell {
   line: DiffLine;
@@ -110,7 +112,8 @@ export default function DiffView(props: Props) {
   let view: LineViewHandle | undefined;
   let findBox: HTMLInputElement | undefined;
   const context = () => CONTEXTS[contextStep()];
-  const owner = () => (props.source.kind === "commit" ? props.source.id : workOwner(props.source.staged));
+  const owner = () => (props.source.kind === "commit" ? props.source.id : props.source.kind === "work" ? workOwner(props.source.staged) : "edit:text");
+  const edited = () => (props.source.kind === "text" ? props.source : undefined);
   const work = () => (props.source.kind === "work" ? props.source : undefined);
 
   // Picking another file resets to the initial state.
@@ -132,14 +135,16 @@ export default function DiffView(props: Props) {
       context: context(),
       force: force(),
       staged: work()?.staged,
-      rev: work()?.rev,
+      rev: work()?.rev ?? edited()?.rev,
     })),
     async (key) => {
       setTokens(undefined);
       // Line numbers differ per diff. Clear the selection when rereading.
       setPicked(new Set<string>());
-      const result =
-        key.staged === undefined
+      const text = edited();
+      const result = text
+        ? await api.textDiff(key.session, { path: key.path, text: text.text(), encoding: text.encoding, context: key.context, force: key.force })
+        : key.staged === undefined
           ? await api.fileDiff(key.session, key.owner, key.path, key.context, key.force)
           : await api.workDiff(key.session, key.path, key.staged, key.context, key.force);
       // Show the body first and apply colors after.
