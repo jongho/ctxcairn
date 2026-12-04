@@ -129,15 +129,29 @@ export default function Repos(props: {
     void loadBadges();
   });
 
+  /// The open repository's worktrees, narrowed by the query like the entries.
+  const family = createMemo(() => {
+    if (props.worktrees.length < 2) return [];
+    const q = query().trim().toLowerCase();
+    return props.worktrees.filter((w) => !q || w.name.toLowerCase().includes(q) || (w.branch ?? "").toLowerCase().includes(q));
+  });
+
+  /// The open repository's entry. While its worktrees are listed above, it is shown there — star and group on their
+  /// heading — instead of again among the entries.
+  const homeEntry = () => settings.repos.find((r) => r.path === (props.home ?? props.current));
+  const merged = () => family().length > 0 && !!homeEntry();
+
   /// While searching, matches by score then recency; otherwise favorites → groups.
   const sections = createMemo<{ title: string; items: RepoEntry[] }[]>(() => {
     const q = query().trim();
+    const skip = merged() ? homeEntry()?.path : undefined;
+    const repos = settings.repos.filter((r) => r.path !== skip);
     const recent = (p: string) => {
       const i = settings.recentRepos.indexOf(p);
       return i < 0 ? 999 : i;
     };
     if (q) {
-      const scored = settings.repos
+      const scored = repos
         .map((r) => ({
           r,
           // Paths match almost everything if scattered characters count. Only count contiguous matches.
@@ -147,10 +161,10 @@ export default function Repos(props: {
       return [{ title: "", items: scored.map((x) => x.r) }];
     }
     const out: { title: string; items: RepoEntry[] }[] = [];
-    const favorites = settings.repos.filter((r) => r.favorite);
+    const favorites = repos.filter((r) => r.favorite);
     if (favorites.length) out.push({ title: t("repos.favorites"), items: favorites });
     const groups = new Map<string, RepoEntry[]>();
-    for (const r of settings.repos.filter((r) => !r.favorite)) {
+    for (const r of repos.filter((r) => !r.favorite)) {
       const list = groups.get(r.group) ?? [];
       list.push(r);
       groups.set(r.group, list);
@@ -164,12 +178,46 @@ export default function Repos(props: {
   const flat = createMemo(() => sections().flatMap((s) => s.items));
   /// Where opening an entry goes: the worktree it was last left in.
   const target = (repo: RepoEntry) => repo.lastWorktree ?? repo.path;
-  /// The open repository's worktrees, narrowed by the query like the entries.
-  const family = createMemo(() => {
-    if (props.worktrees.length < 2) return [];
-    const q = query().trim().toLowerCase();
-    return props.worktrees.filter((w) => !q || w.name.toLowerCase().includes(q) || (w.branch ?? "").toLowerCase().includes(q));
-  });
+
+  /// The group button of an entry, or its name box while being changed.
+  const groupControl = (repo: RepoEntry) => (
+    <Show
+      when={editing() === repo.path}
+      fallback={
+        <button
+          type="button"
+          class="repo-group"
+          title={t("repos.setGroup")}
+          onClick={(e) => {
+            e.stopPropagation();
+            setEditing(repo.path);
+          }}
+        >
+          {repo.group || t("repos.noGroup")}
+        </button>
+      }
+    >
+      <input
+        class="small repo-group-input"
+        type="text"
+        value={repo.group}
+        placeholder={t("repos.groupName")}
+        ref={(el) => queueMicrotask(() => el.focus())}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter" && !e.isComposing) {
+            update(repo.path, { group: e.currentTarget.value.trim() });
+            setEditing("");
+          } else if (e.key === "Escape") setEditing("");
+        }}
+        onBlur={(e) => {
+          update(repo.path, { group: e.currentTarget.value.trim() });
+          setEditing("");
+        }}
+      />
+    </Show>
+  );
 
   const update = (path: string, patch: Partial<RepoEntry>) =>
     setSettings("repos", (r) => r.path === path, patch);
@@ -272,7 +320,23 @@ export default function Repos(props: {
         <div class="repos-list">
           <Show when={family().length > 0 || (props.onNewWorktree && !query().trim())}>
             <h3 class="group-head">
-              <span>{t("worktree.listTitle")}</span>
+              <Show when={merged() ? homeEntry() : undefined} fallback={<span>{t("worktree.listTitle")}</span>}>
+                {(repo) => (
+                  <span class="repos-home">
+                    <button
+                      type="button"
+                      class="repo-star"
+                      classList={{ on: repo().favorite }}
+                      title={t("repos.favorite")}
+                      onClick={() => update(repo().path, { favorite: !repo().favorite })}
+                    >
+                      {repo().favorite ? "★" : "☆"}
+                    </button>
+                    <span>{t("worktree.listOf", { name: repo().name })}</span>
+                    {groupControl(repo())}
+                  </span>
+                )}
+              </Show>
               <Show when={props.onNewWorktree}>
                 {(create) => (
                   <button type="button" class="quiet" onClick={() => create()()}>
@@ -304,7 +368,7 @@ export default function Repos(props: {
               )}
             </For>
           </Show>
-          <Show when={flat().length > 0} fallback={<p class="dim repos-empty">{settings.repos.length ? t("repos.noMatch") : t("repos.empty")}</p>}>
+          <Show when={flat().length > 0 || merged()} fallback={<p class="dim repos-empty">{settings.repos.length ? t("repos.noMatch") : t("repos.empty")}</p>}>
             <For each={sections()}>
               {(section) => (
                 <>
@@ -414,42 +478,7 @@ export default function Repos(props: {
                               )}
                             </Show>
                           </span>
-                          <Show
-                            when={editing() === repo.path}
-                            fallback={
-                              <button
-                                type="button"
-                                class="repo-group"
-                                title={t("repos.setGroup")}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditing(repo.path);
-                                }}
-                              >
-                                {repo.group || t("repos.noGroup")}
-                              </button>
-                            }
-                          >
-                            <input
-                              class="small repo-group-input"
-                              type="text"
-                              value={repo.group}
-                              placeholder={t("repos.groupName")}
-                              ref={(el) => queueMicrotask(() => el.focus())}
-                              onClick={(e) => e.stopPropagation()}
-                              onKeyDown={(e) => {
-                                e.stopPropagation();
-                                if (e.key === "Enter" && !e.isComposing) {
-                                  update(repo.path, { group: e.currentTarget.value.trim() });
-                                  setEditing("");
-                                } else if (e.key === "Escape") setEditing("");
-                              }}
-                              onBlur={(e) => {
-                                update(repo.path, { group: e.currentTarget.value.trim() });
-                                setEditing("");
-                              }}
-                            />
-                          </Show>
+                          {groupControl(repo)}
                           <button
                             type="button"
                             class="repo-remove"

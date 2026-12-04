@@ -80,6 +80,7 @@ export const en: Record<MessageKey, string> = {
   "worktree.previewFailed": "Couldn't check what removing it would lose.",
   "worktree.noFreeBranch": "Every branch is checked out in a worktree already. Make a new branch instead.",
   "worktree.listTitle": "Worktrees of this repository",
+  "worktree.listOf": "Worktrees of {name}",
   "worktree.lock": "Lock",
   "worktree.unlock": "Unlock",
   "worktree.removeLockedWhy": "A locked worktree can't be removed ({reason}). Unlock it first.",
