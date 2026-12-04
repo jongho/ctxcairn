@@ -29,6 +29,7 @@ export const ko = {
   "refs.remotes": "원격",
   "refs.tags": "태그",
   "refs.pattern": "이름으로 검색",
+  "search.clear": "지우기",
   "refs.onlyFound": "검색 결과만 그래프에 표시",
   "refs.onlyFoundHint": "검색에 걸린 브랜치·태그의 커밋만 그래프에 보입니다. 끄거나 검색을 지우면 원래대로 돌아옵니다.",
   "refs.showAll": "모두 표시",
