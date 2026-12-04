@@ -11,7 +11,7 @@ import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
 import DetailPanel from "./ui/DetailPanel";
 import CommitDiff from "./ui/CommitDiff";
 import DiffView from "./ui/DiffView";
-import EditMode, { type EditHandle } from "./ui/EditMode";
+import EditMode, { type EditHandle, type FileInfo, fileFormat } from "./ui/EditMode";
 import FileView from "./ui/FileView";
 import GraphCanvas, { type GraphHandle } from "./ui/GraphCanvas";
 import Palette, { type Command } from "./ui/Palette";
@@ -100,6 +100,8 @@ export default function App() {
   const [workRev, setWorkRev] = createSignal(0);
   const [workMode, setWorkMode] = createSignal(false);
   const [workFile, setWorkFile] = createSignal<WorkSelection>();
+  /** The file open in edit mode, for the bottom bar. */
+  const [editFile, setEditFile] = createSignal<FileInfo>();
   const [confirming, setConfirming] = createSignal<ConfirmRequest>();
   const [branches, setBranches] = createSignal<BranchList>();
   const [worktrees, setWorktrees] = createSignal<WorktreeInfo[]>([]);
@@ -1232,6 +1234,7 @@ export default function App() {
                 rev={workRev()}
                 active={settings.mode === "edit"}
                 onShowChanges={showChanges}
+                onFile={setEditFile}
                 onOpenWorktree={(path) => void open(path)}
                 onShowCommit={(id) => (batch(() => (setSettings("mode", "git"), setWorkMode(false))), void jump(id))}
                 onError={fail}
@@ -1602,6 +1605,33 @@ export default function App() {
                 <span>{t("hud.bridge")}</span>
               </Show>
               <span>{t("hud.draw", { ms: drawMs().toFixed(2) })}</span>
+              <Show when={settings.mode === "edit" && editFile()}>
+                {(info) => {
+                  const format = () => fileFormat(info());
+                  // Converting is offered only for files that can be saved.
+                  const editable = () => !info().file.reason;
+                  const choose = (event: MouseEvent) => {
+                    const { file, convert } = info();
+                    const current = convert ?? file.eol;
+                    const kinds = file.eol === "cr" || convert === "cr" ? ["lf", "crlf", "cr"] : ["lf", "crlf"];
+                    openMenu(
+                      event,
+                      kinds.map((eol) => ({
+                        label: t("eol.convertTo", { eol: eol.toUpperCase() }),
+                        disabled: eol === current,
+                        run: () => edit?.convertEol(eol),
+                      })),
+                    );
+                  };
+                  return (
+                    <span class="hud-zoom hud-format">
+                      <button type="button" title={format().hint} disabled={!editable()} onClick={choose}>
+                        {format().label}
+                      </button>
+                    </span>
+                  );
+                }}
+              </Show>
               <span class="hud-zoom">
                 <button type="button" title={`${t("settings.zoomOut")} (${modKey}−)`} disabled={settings.zoom <= ZOOM_MIN} onClick={zoomOut}>
                   −

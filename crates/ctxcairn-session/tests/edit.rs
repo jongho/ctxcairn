@@ -248,8 +248,9 @@ fn files_that_cannot_be_edited_say_why() {
     let big = vec![b'a'; 5 * 1024 * 1024 + 1];
     r.put("big.txt", &big);
     let reason = |path: &str| r.call("text_read", json!({ "path": path })).unwrap()["reason"].as_str().unwrap().to_owned();
-    assert_eq!(reason("mixed.txt"), "mixed-eol");
-    assert_eq!(reason("old-mac.txt"), "mixed-eol");
+    // Mixed and CR-only line endings are editable; saving keeps them (see `line_endings_are_kept_as_they_were`).
+    assert_eq!(reason("mixed.txt"), "");
+    assert_eq!(reason("old-mac.txt"), "");
     assert_eq!(reason("blob.bin"), "binary");
     assert_eq!(reason("big.txt"), "too-large");
     assert_eq!(reason("digits.txt"), "");
@@ -451,12 +452,11 @@ fn replacing_in_files_keeps_each_files_shape_and_skips_what_cannot_be_edited() {
     // Counting first — nothing changes.
     let before = r.bytes("a.txt");
     let dry = r.call("replace_in_files", json!({ "query": "apple", "replacement": "pear", "paths": paths, "dryRun": true })).unwrap();
-    assert_eq!(dry["total"], 6, "{dry}");
+    assert_eq!(dry["total"], 7, "{dry}");
     assert_eq!(r.bytes("a.txt"), before);
     let counts: Vec<(String, u64)> = dry["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), f["count"].as_u64().unwrap())).collect();
-    assert_eq!(counts, [("a.txt".to_owned(), 4), ("crlf2.txt".to_owned(), 2)]);
+    assert_eq!(counts, [("a.txt".to_owned(), 4), ("crlf2.txt".to_owned(), 2), ("mixed.txt".to_owned(), 1)]);
     let skipped: Vec<(String, String)> = dry["skipped"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), f["reason"].as_str().unwrap().to_owned())).collect();
-    assert!(skipped.contains(&("mixed.txt".to_owned(), "mixed-eol".to_owned())), "{skipped:?}");
     assert!(skipped.contains(&("blob.bin".to_owned(), "binary".to_owned())), "{skipped:?}");
 
     // Case-sensitive changes only the lowercase ones.
@@ -467,6 +467,10 @@ fn replacing_in_files_keeps_each_files_shape_and_skips_what_cannot_be_edited() {
     assert_eq!(r.bytes("crlf2.txt"), b"pear one\r\npear two\r\n");
     let stat = r.fixture.git_text(&["diff", "--numstat", "--", "crlf2.txt"]);
     assert!(stat.starts_with("2\t2\t"), "{stat}");
+
+    // A file with mixed line endings keeps each line's own.
+    r.call("replace_in_files", json!({ "query": "apple", "replacement": "pear", "paths": ["mixed.txt"] })).unwrap();
+    assert_eq!(r.bytes("mixed.txt"), b"pear\nline\r\n");
 
     // Case-insensitive changes the rest too. Hangul and replacements of different length work.
     r.call("replace_in_files", json!({ "query": "APPLE", "replacement": "배", "paths": ["a.txt"] })).unwrap();
@@ -631,4 +635,75 @@ fn nested_worktrees_are_found_through_a_linked_folder() {
     let list = call("worktrees", json!({})).unwrap();
     assert_eq!(list[1]["nested"], true, "{list}");
     assert_eq!(call("file_delete", json!({ "path": ".worktrees" })).unwrap_err().code, "holds-worktree");
+}
+
+#[test]
+fn line_endings_are_kept_as_they_were() {
+    let r = open("e-eol");
+    let read = |path: &str| r.call("text_read", json!({ "path": path })).unwrap();
+
+    // One kind throughout: kept, CR-only files included.
+    r.put("old-mac.txt", b"one\rtwo\r");
+    assert_eq!((read("old-mac.txt")["eol"].clone(), read("old-mac.txt")["eolSource"].clone()), (json!("cr"), json!("file")));
+    assert_eq!(read("old-mac.txt")["text"], "one\ntwo\n");
+    r.edit("old-mac.txt", |text| format!("{text}three\n")).unwrap();
+    assert_eq!(r.bytes("old-mac.txt"), b"one\rtwo\rthree\r");
+
+    // Mixed: unchanged lines keep their own line ending, new and changed lines take the most common one.
+    r.put("mixed.txt", b"a\r\nb\nc\r\nd\r\ne\n");
+    let file = read("mixed.txt");
+    assert_eq!(file["eol"], "mixed");
+    assert_eq!(file["eolCounts"], json!({ "crlf": 3, "lf": 2, "cr": 0 }));
+    r.edit("mixed.txt", |text| text.to_owned()).unwrap();
+    assert_eq!(r.bytes("mixed.txt"), b"a\r\nb\nc\r\nd\r\ne\n", "saving as is changes nothing");
+    r.edit("mixed.txt", |text| text.replace("b\n", "B\n").replace("d\n", "d\nnew\n")).unwrap();
+    assert_eq!(r.bytes("mixed.txt"), b"a\r\nB\r\nc\r\nd\r\nnew\r\ne\n");
+    r.edit("mixed.txt", |text| text.replace("a\n", "")).unwrap();
+    assert_eq!(r.bytes("mixed.txt"), b"B\r\nc\r\nd\r\nnew\r\ne\n", "deleting a line leaves the others alone");
+
+    // Mixed, a tie: new lines follow the rule for files without line breaks (here LF).
+    r.fixture.git(&["config", "core.autocrlf", "false"]);
+    r.put("tie.txt", b"x\r\ny\n");
+    r.edit("tie.txt", |text| format!("{text}z\n")).unwrap();
+    assert_eq!(r.bytes("tie.txt"), b"x\r\ny\nz\n");
+
+    // No line break yet: LF by default...
+    r.put("one-line.txt", b"just one line");
+    assert_eq!((read("one-line.txt")["eol"].clone(), read("one-line.txt")["eolSource"].clone()), (json!("lf"), json!("default")));
+    // ...git's core.autocrlf...
+    r.fixture.git(&["config", "core.autocrlf", "true"]);
+    assert_eq!((read("one-line.txt")["eol"].clone(), read("one-line.txt")["eolSource"].clone()), (json!("crlf"), json!("git-config")));
+    r.edit("one-line.txt", |text| format!("{text}\nsecond\n")).unwrap();
+    assert_eq!(r.bytes("one-line.txt"), b"just one line\r\nsecond\r\n");
+    r.fixture.git(&["config", "core.autocrlf", "false"]);
+    // ....gitattributes...
+    r.put(".gitattributes", b"*.bat eol=crlf\n*.sh eol=lf\n");
+    r.put("run.bat", b"");
+    r.put("run.sh", b"");
+    assert_eq!((read("run.bat")["eol"].clone(), read("run.bat")["eolSource"].clone()), (json!("crlf"), json!("gitattributes")));
+    assert_eq!((read("run.sh")["eol"].clone(), read("run.sh")["eolSource"].clone()), (json!("lf"), json!("gitattributes")));
+    // ...and .editorconfig ahead of all of them.
+    r.put(".editorconfig", b"root = true\n\n[*.sh]\nend_of_line = crlf\n");
+    assert_eq!((read("run.sh")["eol"].clone(), read("run.sh")["eolSource"].clone()), (json!("crlf"), json!("editorconfig")));
+    // A file that has line endings ignores every rule.
+    r.put("lf.sh", b"echo\n");
+    assert_eq!((read("lf.sh")["eol"].clone(), read("lf.sh")["eolSource"].clone()), (json!("lf"), json!("file")));
+
+    // Converting from the bottom bar: saving with another `eol` rewrites every line ending, mixed or not.
+    r.put("convert.txt", b"a\r\nb\nc\r");
+    let file = read("convert.txt");
+    for (eol, want) in [("crlf", &b"a\r\nb\r\nc\r\n"[..]), ("lf", &b"a\nb\nc\n"[..])] {
+        let file = if eol == "crlf" { file.clone() } else { read("convert.txt") };
+        r.call("text_write", json!({ "path": "convert.txt", "text": file["text"], "encoding": file["encoding"], "eol": eol, "bom": file["bom"], "token": file["token"] })).unwrap();
+        assert_eq!(r.bytes("convert.txt"), want, "{eol}");
+    }
+
+    // Uncommitted lines line up in a CR-only file.
+    r.put("cr-marks.txt", b"one\rtwo\rthree\r");
+    r.fixture.git(&["add", "cr-marks.txt"]);
+    r.fixture.git(&["commit", "-q", "-m", "cr"]);
+    r.put("cr-marks.txt", b"one\rTWO\rthree\r");
+    let marks = r.call("line_marks", json!({ "path": "cr-marks.txt" })).unwrap();
+    assert_eq!(marks["marks"], json!([{ "line": 2, "kind": "mod" }]), "{marks}");
+    assert!(r.temp_files().is_empty());
 }
