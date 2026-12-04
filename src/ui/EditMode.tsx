@@ -1754,11 +1754,15 @@ export default function EditMode(props: Props) {
                   {t("edit.save")}
                 </button>
               </Show>
-              <Show when={marks().files.has(x().path)}>
-                <button type="button" class="secondary small-button" onClick={() => props.onShowChanges(x().path)}>
-                  {t("edit.showChanges")}
-                </button>
-              </Show>
+              <button
+                type="button"
+                class="secondary small-button"
+                disabled={!marks().files.has(x().path)}
+                title={marks().files.has(x().path) ? undefined : t("edit.noChanges")}
+                onClick={() => props.onShowChanges(x().path)}
+              >
+                {t("edit.showChanges")}
+              </button>
               <button type="button" class="secondary small-button" title={t("fh.hint")} onClick={() => setHistoryOf(x().path)}>
                 {t("fh.button")}
               </button>
