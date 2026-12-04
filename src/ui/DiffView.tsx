@@ -346,11 +346,14 @@ export default function DiffView(props: Props) {
             </span>
           </Show>
         </Show>
-        <Show when={(diff()?.hunks.length ?? 0) > 0 && contextStep() < CONTEXTS.length - 1}>
-          <button class="quiet" onClick={() => setContextStep((s) => s + 1)}>
-            {t("diff.moreContext")}
-          </button>
-        </Show>
+        <button
+          class="quiet"
+          disabled={(diff()?.hunks.length ?? 0) === 0 || contextStep() >= CONTEXTS.length - 1}
+          title={(diff()?.hunks.length ?? 0) === 0 || contextStep() >= CONTEXTS.length - 1 ? t("diff.noMoreContext") : undefined}
+          onClick={() => setContextStep((s) => s + 1)}
+        >
+          {t("diff.moreContext")}
+        </button>
         <div class="segmented" role="group">
           <button classList={{ on: settings.diffMode === "unified" }} onClick={() => setSettings("diffMode", "unified")}>
             {t("diff.unified")}
@@ -359,8 +362,13 @@ export default function DiffView(props: Props) {
             {t("diff.split")}
           </button>
         </div>
-        <Show when={props.onOpenFile && props.status !== "D"}>
-          <button class="quiet" onClick={() => props.onOpenFile?.()}>
+        <Show when={props.onOpenFile}>
+          <button
+            class="quiet"
+            disabled={props.status === "D"}
+            title={props.status === "D" ? t("diff.deletedFile") : undefined}
+            onClick={() => props.onOpenFile?.()}
+          >
             {t("diff.wholeFile")}
           </button>
         </Show>
