@@ -32,6 +32,8 @@ fn main() -> std::io::Result<()> {
     if let Some(dir) = std::env::var_os("CTXCAIRN_CACHE_DIR") {
         manager.set_cache_dir(dir.into());
     }
+    // Unsaved edits of the browser UI. A folder of its own, apart from the desktop app's.
+    manager.set_draft_dir(std::env::var_os("CTXCAIRN_DRAFT_DIR").map(Into::into).unwrap_or_else(|| std::env::temp_dir().join("ctxcairn-dev-drafts")));
     ctxcairn_session::warm_up();
 
     let listener = TcpListener::bind(ADDRESS)?;

@@ -9,12 +9,12 @@ import { markdown } from "@codemirror/lang-markdown";
 import { foldGutter, foldKeymap, HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorSelection, EditorState, type Extension, type Text as Doc } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, api, type DirEntryDto, type GrepResult, type LineMark, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
+import { ApiError, api, type DirEntryDto, type Draft, type GrepResult, type LineMark, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
 import { type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { modKey } from "../zoom";
@@ -24,11 +24,13 @@ import { marksField, rulerBands, setMarks } from "./ChangeMarks";
 import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
-import { createScrollSync } from "./ScrollSync";
+import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./Repos";
 
 const ROW_H = 22;
 const AUTOSAVE_MS = 1500;
+/** Unsaved edits are kept as a draft this long after typing pauses. Short, so little is lost if the app is killed. */
+const DRAFT_MS = 500;
 const PREVIEW_MS = 300;
 
 export interface EditHandle {
@@ -36,6 +38,8 @@ export interface EditHandle {
   open: (path: string, line?: number) => void;
   /** Saves all unsaved text. Called before leaving the repository. */
   flush: () => Promise<void>;
+  /** Writes drafts still waiting for their timer right away — before the window closes or loses focus. */
+  flushDrafts: () => Promise<void>;
   quickOpen: () => void;
   /** Find in the current file — opens the editor's find box when editing, the view's when viewing. Does nothing for files that can't be searched. */
   findInFile: () => void;
@@ -686,6 +690,7 @@ export default function EditMode(props: Props) {
           const dirty = !!now.convert || doc.length !== now.saved.length || doc.toString() !== now.saved;
           if (dirty !== now.dirty) patch(path, dirty && !now.pinned ? { dirty, pinned: true } : { dirty });
           if (settings.autoSave) schedule(path);
+          scheduleDraft(path);
           if (now.mode === "split") {
             window.clearTimeout(previewTimer);
             previewTimer = window.setTimeout(() => void refreshPreview(path), PREVIEW_MS);
@@ -703,6 +708,81 @@ export default function EditMode(props: Props) {
       path,
       window.setTimeout(() => void save(path), AUTOSAVE_MS),
     );
+  }
+
+  // ── Drafts: unsaved edits kept between runs, outside the file ─────────────────────────────────────────
+  const draftTimers = new Map<string, number>();
+  function scheduleDraft(path: string) {
+    if (!settings.keepDrafts) return;
+    window.clearTimeout(draftTimers.get(path));
+    draftTimers.set(
+      path,
+      window.setTimeout(() => void writeDraft(path), DRAFT_MS),
+    );
+  }
+
+  /// Keeps the tab's unsaved edits as its draft, or forgets the draft when nothing is unsaved anymore.
+  async function writeDraft(path: string) {
+    window.clearTimeout(draftTimers.get(path));
+    draftTimers.delete(path);
+    const x = tabs.find((y) => y.path === path);
+    if (!x?.file || !settings.keepDrafts) return;
+    const session = props.session;
+    if (!x.dirty) return dropDraft(path);
+    const text = path === shownPath && editor ? editor.state.doc.toString() : textOf(path);
+    if (text == null) return;
+    const { file } = x;
+    try {
+      const done = await api.draftSave(session, {
+        path,
+        text,
+        base: file.token,
+        encoding: file.encoding,
+        eol: file.eol,
+        bom: file.bom,
+        convert: x.convert,
+        keep: tabs.map((y) => y.path),
+      });
+      if (done.evicted > 0) props.onNotice(t("draft.evicted", { count: done.evicted }));
+    } catch (e) {
+      console.error("draft_save", e);
+    }
+  }
+
+  function dropDraft(path: string) {
+    window.clearTimeout(draftTimers.get(path));
+    draftTimers.delete(path);
+    void api.draftDrop(props.session, path).catch(() => {});
+  }
+
+  async function flushDrafts() {
+    await Promise.all([...draftTimers.keys()].map((path) => writeDraft(path)));
+  }
+
+  /// Opens a file's draft from an earlier run: the file as it is now underneath, the draft's text on top (one undo
+  /// brings the file back). If the file changed since the draft was made, it is flagged so saving asks first.
+  async function restoreDraft(path: string, draft: Draft) {
+    let file: TextFile;
+    try {
+      file = await api.textRead(props.session, path);
+    } catch (e) {
+      // Deleted meanwhile: the draft is all there is. Saving creates the file again.
+      if (!(e instanceof ApiError && e.code === "not-found")) throw e;
+      file = { text: "", encoding: draft.encoding, eol: draft.eol, eolSource: "file", eolCounts: { crlf: 0, lf: 0, cr: 0 }, bom: draft.bom, token: "", size: 0, reason: "" };
+    }
+    if (file.reason) return;
+    await loadLanguage(path);
+    const external = draft.base !== file.token;
+    // The stamp the draft was made against, so saving over a file changed since then is caught.
+    const base = { ...file, encoding: draft.encoding, eol: draft.eol, bom: draft.bom, token: draft.base };
+    patch(path, { file: base, saved: file.text, convert: draft.convert || undefined, dirty: true, pinned: true, external, loading: false, mode: "edit" });
+    const x = tabs.find((y) => y.path === path);
+    if (!x) return;
+    states.delete(path);
+    const start = stateFor(x);
+    states.set(path, start.update({ changes: { from: 0, to: start.doc.length, insert: draft.text } }).state);
+    if (shownPath === path) shownPath = "";
+    if (tab()?.path === path) mount(tab());
   }
 
   async function refreshPreview(path: string) {
@@ -733,6 +813,7 @@ export default function EditMode(props: Props) {
     // When shown after being hidden, the size must be remeasured.
     requestAnimationFrame(() => {
       editor?.requestMeasure();
+      if (editor) applyPlace(editor, x.path);
       if (x.line) {
         goLine(x.path, x.line);
         patch(x.path, { line: undefined });
@@ -761,6 +842,8 @@ export default function EditMode(props: Props) {
       const eol = convert ?? file.eol;
       const done = await api.textWrite(props.session, { path, text, encoding: file.encoding, eol, bom: file.bom, token: file.token, force });
       const latest = textOf(path) ?? text;
+      if (latest === text) dropDraft(path);
+      else scheduleDraft(path);
       batch(() => {
         patch(path, { saved: text, dirty: latest !== text, external: false, convert: undefined });
         setTabs((x) => x.path === path, "file", "token", done.token);
@@ -794,6 +877,7 @@ export default function EditMode(props: Props) {
   async function reload(path: string) {
     try {
       const file = await api.textRead(props.session, path);
+      dropDraft(path);
       patch(path, { file, saved: file.text, dirty: false, external: false, convert: undefined });
       const state = path === shownPath && editor ? editor.state : states.get(path);
       if (state && !file.reason) {
@@ -828,6 +912,8 @@ export default function EditMode(props: Props) {
       });
     }
     window.clearTimeout(timers.get(x.path));
+    // Closed with edits unsaved: they were thrown away, so their draft goes too.
+    if (x.dirty) dropDraft(x.path);
     states.delete(x.path);
     if (shownPath === x.path) shownPath = "";
     batch(() => {
@@ -905,9 +991,41 @@ export default function EditMode(props: Props) {
     ]);
   }
 
+  /// Where the screen was when switching between view and edit, carried to the other side: the line at the top and,
+  /// when both sides hold the same text, the selection.
+  let place: { path: string; line: number; sel?: { anchor: number; head: number }; doc?: Doc } | undefined;
+
+  function capture(x: Tab): typeof place {
+    const fromEditor = (view: EditorView) => {
+      const { anchor, head } = view.state.selection.main;
+      return { path: x.path, line: topLine(view), sel: { anchor, head }, doc: view.state.doc };
+    };
+    if (x.mode !== "view") return editor && shownPath === x.path ? fromEditor(editor) : undefined;
+    if (x.md) {
+      // Rendered Markdown: the source line from the markers the core puts in each block.
+      if (!viewBox?.isConnected) return undefined;
+      const list = readAnchors(viewBox);
+      return { path: x.path, line: yToLine(list, viewBox.scrollTop, list[list.length - 1]?.line ?? 0, viewBox.scrollHeight) };
+    }
+    // Pretty (indented) text has lines of its own that don't match the file's.
+    const data = whole();
+    return viewer && data && !data.formatted && viewerPath === x.path ? fromEditor(viewer) : undefined;
+  }
+
+  /// Puts a carried place into an editor (the edit one or the view-only one). The selection goes along only onto the same text.
+  function applyPlace(view: EditorView, path: string) {
+    const now = place;
+    if (now?.path !== path) return;
+    place = undefined;
+    const doc = view.state.doc;
+    if (now.sel && now.doc?.eq(doc)) view.dispatch({ selection: EditorSelection.single(now.sel.anchor, now.sel.head) });
+    scrollToLine(view, now.line);
+  }
+
   function setMode(mode: ViewMode) {
     const x = tab();
     if (!x) return;
+    if (mode !== x.mode) place = capture(x);
     if (mode === "view") return patch(x.path, { mode });
     // A file about to be edited is pinned — clicking another file must not replace the tab being edited.
     if (!x.pinned) patch(x.path, { pinned: true });
@@ -1328,6 +1446,8 @@ export default function EditMode(props: Props) {
       () => {
         for (const timer of timers.values()) window.clearTimeout(timer);
         timers.clear();
+        for (const timer of draftTimers.values()) window.clearTimeout(timer);
+        draftTimers.clear();
         states.clear();
         shownPath = "";
         batch(() => {
@@ -1372,10 +1492,33 @@ export default function EditMode(props: Props) {
           if (first) void loadTab(first.path);
         }
       }
+      await restoreDrafts();
     } finally {
       stateRoot = root;
       restoring = false;
     }
+  }
+  /// Reopens every file of this repository that has a draft, its tab included even if the tab wasn't kept.
+  async function restoreDrafts() {
+    if (!settings.keepDrafts) return;
+    const session = props.session;
+    const paths = await api.draftPaths(session).catch(() => [] as string[]);
+    let restored = 0;
+    for (const path of paths) {
+      const draft = await api.draftRead(session, path).catch(() => null);
+      if (!draft || session !== props.session) continue;
+      if (!tabs.some((x) => x.path === path)) {
+        setTabs(tabs.length, { path, pinned: true, md: isMarkdown(path), mode: "view", loading: true, saved: "", dirty: false, saving: false, external: false });
+        if (at() < 0) setAt(0);
+      }
+      try {
+        await restoreDraft(path, draft);
+        restored++;
+      } catch (e) {
+        console.error("draft restore", path, e);
+      }
+    }
+    if (restored > 0) props.onNotice(t("draft.restored", { count: restored }));
   }
   // Selecting a tab reads it if not yet read (restored tabs read only the initially selected one).
   createEffect(() => {
@@ -1411,6 +1554,30 @@ export default function EditMode(props: Props) {
   createEffect(() => {
     const x = tab();
     fill(viewBox, x?.mode === "view" ? x.rendered?.html : undefined, x?.path ?? "");
+    // Coming from editing: scroll the rendered document to the editor's top line.
+    const now = place;
+    if (x?.mode === "view" && x.md && x.rendered && now?.path === x.path) {
+      place = undefined;
+      const last = (now.doc?.lines ?? 1) - 1;
+      // The rendered document keeps settling for a few frames after it appears (it shrinks as it is laid out), so
+      // the spot is set again each frame until its height holds still. A scroll by the user ends it.
+      const box = viewBox;
+      let frames = 0;
+      let still = 0;
+      let height = -1;
+      const stop = () => (frames = Number.POSITIVE_INFINITY);
+      box?.addEventListener("wheel", stop, { once: true, passive: true });
+      box?.addEventListener("pointerdown", stop, { once: true });
+      box?.addEventListener("keydown", stop, { once: true });
+      const step = () => {
+        if (!box?.isConnected || frames++ > 60) return;
+        still = box.scrollHeight === height ? still + 1 : 0;
+        height = box.scrollHeight;
+        box.scrollTop = lineToY(readAnchors(box), now.line, last, box.scrollHeight);
+        if (still < 3) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }
   });
   createEffect(() => {
     const x = tab();
@@ -1478,7 +1645,10 @@ export default function EditMode(props: Props) {
       if (!data.formatted) viewer.dispatch({ effects: setMarks.of(tab()?.marks ?? []) });
       requestAnimationFrame(() => {
         viewer?.requestMeasure();
-        if (viewer && keep) viewer.scrollDOM.scrollTop = keep;
+        if (!viewer) return;
+        // Coming from editing: the place carried from the editor wins over the one kept from before.
+        if (place?.path === path) applyPlace(viewer, path);
+        else if (keep) viewer.scrollDOM.scrollTop = keep;
       });
     });
   });
@@ -1532,10 +1702,15 @@ export default function EditMode(props: Props) {
         const changed = text != null && text !== x.saved;
         patch(x.path, { convert, dirty: !!convert || changed, ...(convert ? { pinned: true } : {}) });
         if (convert && settings.autoSave) schedule(x.path);
+        scheduleDraft(x.path);
       },
+      // Before leaving the repository or switching branches. With drafts kept and autosave off, the files stay as
+      // they are and the edits wait as drafts; otherwise they are saved, as before drafts existed.
       flush: async () => {
+        if (settings.keepDrafts && !settings.autoSave) return flushDrafts();
         for (const x of [...tabs]) if (x.dirty) await save(x.path);
       },
+      flushDrafts,
       findInFile,
       quickOpen: () => {
         void loadNames(true);
