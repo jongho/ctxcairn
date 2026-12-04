@@ -481,7 +481,6 @@ export const ko = {
   "edit.draftClear": "모두 지우기",
   "edit.draftClearTitle": "보관 중인 편집을 모두 지울까요?",
   "edit.draftClearBody": "모든 저장소에서 저장하지 않은 편집 보관본을 지웁니다. 지금 열려 있는 탭의 편집 내용은 그대로 남고, 계속 편집하면 다시 보관됩니다.",
-  "draft.restored": "저장하지 않은 편집 {count}개를 불러왔습니다.",
   "draft.evicted": "보관 용량을 넘어서 오래된 편집 보관본 {count}개를 지웠습니다.",
   "edit.hideIgnored": "무시된 파일 숨기기",
   "edit.hideIgnoredHint": "Git 이 무시하는 파일과 폴더를 탐색기에서 숨깁니다. 끄면 흐리게 표시합니다.",
