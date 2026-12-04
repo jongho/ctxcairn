@@ -48,6 +48,7 @@ It stays responsive on large repositories and needs no sign-in.
 
 - Working-folder file tree, Markdown preview, pretty view for JSON and XML
 - Editing with an editor (CodeMirror 6), find and replace
+- Unsaved edits kept across restarts — files change only when you save
 - Per-file change history
 
 **Common** — Korean and English, light and dark themes, command palette, zoom

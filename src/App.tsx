@@ -1,9 +1,9 @@
 // Screen assembly. Holds one repository's state (summary, selection, filter, search) and connects the panels.
 
 import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { ApiError, api, type BranchList, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
+import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
-import { currentLanguage, formatNumber, type Language, languages, t } from "./i18n";
+import { currentLanguage, formatBytes, formatNumber, type Language, languages, t } from "./i18n";
 import { type Mode, setSettings, settings, type Theme } from "./settings";
 import { isDark } from "./theme";
 import wordmarkDark from "./assets/brand/ctxcairn-wordmark-dark.svg";
@@ -130,7 +130,12 @@ export default function App() {
   // A remote operation is blocked by failed auth. Kept in the banner until signed in.
   const [authNeeded, setAuthNeeded] = createSignal(false);
   const [remembered, setRemembered] = createSignal<RememberedAuth[]>([]);
-  const refreshRemembered = () => void api.authList().then(setRemembered).catch(() => setRemembered([]));
+  const [draftUsage, setDraftUsage] = createSignal<DraftUsage>();
+  /// What Settings shows from the core: remembered sign-ins and the space drafts take.
+  const refreshRemembered = () => {
+    void api.authList().then(setRemembered).catch(() => setRemembered([]));
+    void api.draftUsage().then(setDraftUsage).catch(() => setDraftUsage(undefined));
+  };
   let commitBox: HTMLTextAreaElement | undefined;
   let graph: GraphHandle | undefined;
   let edit: EditHandle | undefined;
@@ -1034,12 +1039,18 @@ export default function App() {
     const stopClose = onCloseTab(closeCurrent);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
+    // Unsaved edits are written as drafts before the window closes or is left, not only when their timer fires.
+    const onBlur = () => void edit?.flushDrafts();
+    window.addEventListener("blur", onBlur);
+    const stopBeforeClose = beforeClose(async () => await edit?.flushDrafts());
     onCleanup(() => {
       stop();
       stopMenu();
       stopClose();
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      stopBeforeClose();
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearTimeout(filterTimer);
       window.clearTimeout(searchTimer);
@@ -1938,6 +1949,34 @@ export default function App() {
               </span>
               <input type="checkbox" checked={settings.autoSave} onChange={(e) => setSettings("autoSave", e.currentTarget.checked)} />
             </label>
+            <label>
+              <span>
+                {t("edit.keepDrafts")}
+                <br />
+                <small class="dim">{t("edit.keepDraftsHint", { limit: formatBytes(draftUsage()?.limit ?? 50 * 1024 * 1024) })}</small>
+              </span>
+              <input type="checkbox" checked={settings.keepDrafts} onChange={(e) => setSettings("keepDrafts", e.currentTarget.checked)} />
+            </label>
+            <Show when={draftUsage()?.count}>
+              <div class="row draft-usage">
+                <small class="dim">{t("edit.draftUsage", { count: draftUsage()!.count, size: formatBytes(draftUsage()!.bytes) })}</small>
+                <span class="spacer" />
+                <button
+                  type="button"
+                  class="quiet"
+                  onClick={() =>
+                    setConfirming({
+                      title: t("edit.draftClearTitle"),
+                      body: t("edit.draftClearBody"),
+                      ok: t("edit.draftClear"),
+                      run: () => void api.draftClear().then(refreshRemembered).catch(fail),
+                    })
+                  }
+                >
+                  {t("edit.draftClear")}
+                </button>
+              </div>
+            </Show>
             <label>
               <span>
                 {t("edit.hideIgnored")}

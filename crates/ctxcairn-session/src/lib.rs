@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod dto;
+mod drafts;
 mod edit;
 mod files;
 mod merge;

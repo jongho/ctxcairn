@@ -3,8 +3,9 @@
 // For each block of the rendered document (paragraph, heading, list item, code, table, quote, rule), the core inserts an empty
 // marker carrying the source line number (`span.md-src[data-line]`). Between markers, positions are interpolated by line count.
 // Image sizes and folded regions keep it from being exact; approximate sync is intended.
+// The same reckoning carries the place across when switching between viewing and editing (`EditMode`).
 
-import type { EditorView } from "@codemirror/view";
+import { EditorView } from "@codemirror/view";
 
 interface Anchor {
   /** Source line (0-based). */
@@ -13,31 +14,81 @@ interface Anchor {
   y: number;
 }
 
+/** Source-line markers in a rendered document and where they sit, in order. */
+export function readAnchors(box: HTMLElement): Anchor[] {
+  const top = box.getBoundingClientRect().top - box.scrollTop;
+  const list: Anchor[] = [];
+  for (const el of box.querySelectorAll<HTMLElement>(".md-src")) {
+    const line = Number(el.dataset.line);
+    const y = el.getBoundingClientRect().top - top;
+    // Line numbers and positions only move forward. Ones going backward (inside tables, etc.) are dropped so the interpolation doesn't break.
+    const last = list[list.length - 1];
+    if (Number.isFinite(line) && (!last || (line > last.line && y >= last.y))) list.push({ line, y });
+  }
+  return list;
+}
+
+/** Position (px from the top) of a source line (0-based, may be fractional) in a rendered document. */
+export function lineToY(list: Anchor[], line: number, lastLine: number, height: number) {
+  let i = 0;
+  while (i < list.length && list[i].line <= line) i++;
+  const a = list[i - 1] ?? { line: 0, y: 0 };
+  const b = list[i] ?? { line: lastLine + 1, y: height };
+  const span = b.line - a.line;
+  return a.y + (span > 0 ? ((b.y - a.y) * (line - a.line)) / span : 0);
+}
+
+/** Source line (0-based, may be fractional) at a position (px from the top) in a rendered document. */
+export function yToLine(list: Anchor[], y: number, lastLine: number, height: number) {
+  let i = 0;
+  while (i < list.length && list[i].y <= y) i++;
+  const a = list[i - 1] ?? { line: 0, y: 0 };
+  const b = list[i] ?? { line: lastLine + 1, y: height };
+  const span = b.y - a.y;
+  return a.line + (span > 0 ? ((b.line - a.line) * (y - a.y)) / span : 0);
+}
+
+// Where the document starts within the scroll area (top padding). `view.documentTop` holds the old value until the next measure,
+// so it's off inside scroll events — measure the current position directly.
+function padding(view: EditorView) {
+  const scroller = view.scrollDOM;
+  const content = view.contentDOM;
+  return (
+    content.getBoundingClientRect().top -
+    scroller.getBoundingClientRect().top +
+    scroller.scrollTop +
+    (Number.parseFloat(getComputedStyle(content).paddingTop) || 0)
+  );
+}
+
+/** Line (0-based, fractional within the line) at the top of an editor's screen. */
+export function topLine(view: EditorView): number {
+  const top = view.scrollDOM.scrollTop - padding(view);
+  const block = view.lineBlockAtHeight(Math.max(0, top));
+  return view.state.doc.lineAt(block.from).number - 1 + (block.height > 0 ? Math.min(1, Math.max(0, (top - block.top) / block.height)) : 0);
+}
+
+/** Scrolls an editor so the line (0-based) is at the top of its screen. Through the editor itself, which measures lines
+ * not drawn yet — right after being shown, its own heights are still estimates. */
+export function scrollToLine(view: EditorView, line: number) {
+  const doc = view.state.doc;
+  const whole = Math.max(0, Math.min(doc.lines - 1, Math.floor(line + 0.05)));
+  view.dispatch({ effects: EditorView.scrollIntoView(doc.line(whole + 1).from, { y: "start", yMargin: 0 }) });
+}
+
 export function createScrollSync(editor: () => EditorView | undefined, preview: () => HTMLElement | undefined) {
   let anchors: Anchor[] | undefined;
   // Syncing one side fires a scroll event on that side too. Treating it as a user scroll and syncing back makes them drag each other around.
   // Events from the side just synced are briefly ignored (when the value is unchanged no event fires at all, so a flag approach goes wrong).
   let quiet: { side: "editor" | "preview"; until: number } | undefined;
 
-  function read(box: HTMLElement): Anchor[] {
-    const top = box.getBoundingClientRect().top - box.scrollTop;
-    const list: Anchor[] = [];
-    for (const el of box.querySelectorAll<HTMLElement>(".md-src")) {
-      const line = Number(el.dataset.line);
-      const y = el.getBoundingClientRect().top - top;
-      // Line numbers and positions only move forward. Ones going backward (inside tables, etc.) are dropped so the interpolation doesn't break.
-      const last = list[list.length - 1];
-      if (Number.isFinite(line) && (!last || (line > last.line && y >= last.y))) list.push({ line, y });
-    }
-    return list;
-  }
 
   // When window or pane sizes change, lines rewrap and positions change. Remeasure if width or total height changed.
   let measured = "";
   function anchorsOf(box: HTMLElement) {
     const size = `${box.clientWidth}x${box.scrollHeight}`;
     if (!anchors || size !== measured) {
-      anchors = read(box);
+      anchors = readAnchors(box);
       measured = size;
     }
     return anchors;
@@ -48,23 +99,7 @@ export function createScrollSync(editor: () => EditorView | undefined, preview: 
     anchors = undefined;
   }
 
-  function lineToY(list: Anchor[], line: number, lastLine: number, height: number) {
-    let i = 0;
-    while (i < list.length && list[i].line <= line) i++;
-    const a = list[i - 1] ?? { line: 0, y: 0 };
-    const b = list[i] ?? { line: lastLine + 1, y: height };
-    const span = b.line - a.line;
-    return a.y + (span > 0 ? ((b.y - a.y) * (line - a.line)) / span : 0);
-  }
 
-  function yToLine(list: Anchor[], y: number, lastLine: number, height: number) {
-    let i = 0;
-    while (i < list.length && list[i].y <= y) i++;
-    const a = list[i - 1] ?? { line: 0, y: 0 };
-    const b = list[i] ?? { line: lastLine + 1, y: height };
-    const span = b.y - a.y;
-    return a.line + (span > 0 ? ((b.line - a.line) * (y - a.y)) / span : 0);
-  }
 
   function set(el: HTMLElement, side: "editor" | "preview", top: number) {
     const value = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, Math.round(top)));
@@ -75,18 +110,6 @@ export function createScrollSync(editor: () => EditorView | undefined, preview: 
 
   const muted = (side: "editor" | "preview") => quiet?.side === side && performance.now() < quiet.until;
 
-  // Where the document starts within the scroll area (top padding). `view.documentTop` holds the old value until the next measure,
-  // so it's off inside scroll events — measure the current position directly.
-  function padding(view: EditorView) {
-    const scroller = view.scrollDOM;
-    const content = view.contentDOM;
-    return (
-      content.getBoundingClientRect().top -
-      scroller.getBoundingClientRect().top +
-      scroller.scrollTop +
-      (Number.parseFloat(getComputedStyle(content).paddingTop) || 0)
-    );
-  }
 
   function fromEditor() {
     const view = editor();

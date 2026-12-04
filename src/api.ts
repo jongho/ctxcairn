@@ -31,6 +31,9 @@ import type { MdRendered } from "./bindings/MdRendered";
 import type { TextFile } from "./bindings/TextFile";
 import type { TextFormat } from "./bindings/TextFormat";
 import type { TextView } from "./bindings/TextView";
+import type { Draft } from "./bindings/Draft";
+import type { DraftSaved } from "./bindings/DraftSaved";
+import type { DraftUsage } from "./bindings/DraftUsage";
 import type { OpResult } from "./bindings/OpResult";
 import type { RepoBadge } from "./bindings/RepoBadge";
 import type { ReplaceResult } from "./bindings/ReplaceResult";
@@ -54,7 +57,7 @@ export type { BranchInfo } from "./bindings/BranchInfo";
 export type { ConflictSegment } from "./bindings/ConflictSegment";
 export type { RepoState } from "./bindings/RepoState";
 export type { GitInfo, WorktreeInfo, WorktreeRemovePreview };
-export type { BranchList, CommitResult, ConflictFile, MergePreview, DirEntryDto, FileCommit, FileHistory, GrepResult, MdRendered, OpHistory, OpResult, RememberedAuth, LineMark, LineMarks, RepoBadge, ReplaceResult, TextFile, TextFormat, TextView, UndoResult, WorkStatus };
+export type { BranchList, CommitResult, ConflictFile, MergePreview, DirEntryDto, FileCommit, FileHistory, GrepResult, MdRendered, OpHistory, OpResult, RememberedAuth, LineMark, LineMarks, RepoBadge, ReplaceResult, Draft, DraftUsage, TextFile, TextFormat, TextView, UndoResult, WorkStatus };
 
 export type ConflictPick = "ours" | "theirs" | "both" | "both-theirs-first" | "base" | "text";
 
@@ -194,6 +197,15 @@ export const api = {
   fileCreate: (session: number, path: string, dir: boolean) => rpc<null>("file_create", { session, path, dir }),
   fileRename: (session: number, from: string, to: string) => rpc<null>("file_rename", { session, from, to }),
   fileDelete: (session: number, path: string) => rpc<null>("file_delete", { session, path }),
+  draftSave: (
+    session: number,
+    input: { path: string; text: string; base: string; encoding: string; eol: string; bom: boolean; convert?: string; keep: string[] },
+  ) => rpc<DraftSaved>("draft_save", { session, ...input }),
+  draftRead: (session: number, path: string) => rpc<Draft | null>("draft_read", { session, path }),
+  draftDrop: (session: number, path: string) => rpc<null>("draft_drop", { session, path }),
+  draftPaths: (session: number) => rpc<string[]>("draft_paths", { session }),
+  draftUsage: () => rpc<DraftUsage>("draft_usage", {}),
+  draftClear: () => rpc<null>("draft_clear", {}),
   openExternal: (session: number, url: string) => rpc<null>("open_external", { session, url }),
   opHistory: (session: number) => rpc<OpHistory>("op_history", { session }),
   opUndo: (session: number) => rpc<UndoResult>("op_undo", { session }),
@@ -227,6 +239,19 @@ export async function pickFile(): Promise<string | null> {
 export function onCloseTab(handler: () => void): () => void {
   if (!isTauri) return () => {};
   const unlisten = listen("close-tab", () => handler());
+  return () => void unlisten.then((stop) => stop());
+}
+
+/** The window is about to close. The handler runs first (awaited, but given at most `limit` ms) and the window closes
+ * after it — for writing what must survive, like drafts. Browsers: on page unload, without waiting. */
+export function beforeClose(handler: () => Promise<void>, limit = 1500): () => void {
+  const bounded = () => Promise.race([handler().catch(() => {}), new Promise<void>((done) => window.setTimeout(done, limit))]);
+  if (!isTauri) {
+    const unload = () => void bounded();
+    window.addEventListener("pagehide", unload);
+    return () => window.removeEventListener("pagehide", unload);
+  }
+  const unlisten = import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().onCloseRequested(bounded));
   return () => void unlisten.then((stop) => stop());
 }
 

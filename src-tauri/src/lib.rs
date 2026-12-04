@@ -130,6 +130,10 @@ pub fn run() {
             if let Ok(dir) = app.path().app_cache_dir() {
                 manager.set_cache_dir(dir.join("commits"));
             }
+            // Unsaved edits are kept here between runs — app data, not cache, which the system may clear.
+            if let Ok(dir) = app.path().app_data_dir() {
+                manager.set_draft_dir(dir.join("drafts"));
+            }
             app.manage(manager);
             ctxcairn_session::warm_up();
             // The window is created hidden (`tauri.conf.json`). It is shown after being set to last time's size and position.
