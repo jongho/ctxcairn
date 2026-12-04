@@ -1952,7 +1952,7 @@ export default function App() {
               <span>
                 {t("edit.protect")}
                 <br />
-                <small class="dim">{t(`edit.protectHint.${saveMode()}`, { limit: formatBytes(draftUsage()?.limit ?? 50 * 1024 * 1024) })}</small>
+                <small class="dim">{t(`edit.protectHint.${saveMode()}`, { limit: formatBytes(draftUsage()?.limit ?? 100 * 1024 * 1024) })}</small>
               </span>
               <select
                 value={saveMode()}
