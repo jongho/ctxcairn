@@ -492,6 +492,27 @@ export default function EditMode(props: Props) {
   }
   createEffect(on(() => tab()?.path, (path) => diffing() && diffing()!.path !== path && setDiffing(undefined), { defer: true }));
 
+  /// Takes the keyboard into the diff as it opens, so Escape (and arrows, Page Up/Down) work without clicking it
+  /// first — the click that opened it left focus on the button underneath. The line list appears once the diff
+  /// arrives, so focus moves on to it then, unless the user went elsewhere meanwhile.
+  function focusDiff(box: HTMLDivElement) {
+    queueMicrotask(() => box.focus());
+    let frames = 0;
+    const step = () => {
+      const lines = box.querySelector<HTMLElement>(".lines");
+      if (lines && document.activeElement === box) return lines.focus();
+      if (box.isConnected && frames++ < 60 && document.activeElement === box) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  /// Back from the diff to where the edits are.
+  function closeDiff() {
+    const path = diffing()?.path;
+    setDiffing(undefined);
+    if (editor && path === shownPath && tab()?.mode !== "view") editor.focus();
+  }
+
   /// Folders holding such files, at any depth.
   const unsavedDirs = createMemo(() => {
     const dirs = new Set<string>();
@@ -2078,9 +2099,9 @@ export default function EditMode(props: Props) {
             </Show>
             <Show when={diffing() && tab()?.path === diffing()!.path ? tab() : undefined}>
               {(x) => (
-                <div class="edit-diff" onKeyDown={(e) => e.key === "Escape" && setDiffing(undefined)}>
+                <div class="edit-diff" tabIndex={-1} ref={focusDiff} onKeyDown={(e) => e.key === "Escape" && closeDiff()}>
                   <div class="edit-diff-bar">
-                    <button type="button" class="quiet" onClick={() => setDiffing(undefined)}>
+                    <button type="button" class="quiet" onClick={closeDiff}>
                       {t("edit.diffBack")}
                     </button>
                     <small class="dim">{t("edit.diffNote")}</small>
