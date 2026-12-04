@@ -23,6 +23,8 @@
   --raised-border: #c4ccd6;
   --scrim: rgb(20 24 30 / 0.38);
   --accent: #2f7de1;
+  /* Edits not saved yet. One orange for both themes (not redefined for dark): it reads on light and dark alike. */
+  --unsaved: #e8770e;
   --danger-bg: #fbe4e2;
   --danger-fg: #8a1f17;
   --warn-bg: #fdf2d0;
@@ -2116,15 +2118,19 @@ button.danger-text {
   text-overflow: ellipsis;
 }
 
-/* Edits not saved yet — on the tab and in the tree. One orange for both themes: it reads on light and dark alike
-   and doesn't clash with the git colors of names (modified, added, conflict). */
+/* Edits not saved yet — on the tab and in the tree. Apart from the git colors of names (modified, added, conflict). */
 .unsaved-dot {
   flex: none;
   width: 7px;
   height: 7px;
   margin: 0 2px;
   border-radius: 50%;
-  background: #e8770e;
+  background: var(--unsaved);
+}
+
+/* A folder holding unsaved files takes the dot's color for its name, over its git color. */
+.tree-row.unsaved-dir .tree-name {
+  color: var(--unsaved);
 }
 
 .edit-tab-close {

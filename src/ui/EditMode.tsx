@@ -467,6 +467,12 @@ export default function EditMode(props: Props) {
   const patch = (path: string, change: Partial<Tab>) => setTabs((x) => x.path === path, change);
   /// Files with edits not saved yet — marked in the tree as well as on their tabs.
   const unsaved = createMemo(() => new Set(tabs.filter((x) => x.dirty).map((x) => x.path)));
+  /// Folders holding such files, at any depth.
+  const unsavedDirs = createMemo(() => {
+    const dirs = new Set<string>();
+    for (const path of unsaved()) for (let dir = dirOf(path); dir && !dirs.has(dir); dir = dirOf(dir)) dirs.add(dir);
+    return dirs;
+  });
   /// Editor state per tab (text, cursor, undo history). Kept when switching tabs.
   const states = new Map<string, EditorState>();
   const timers = new Map<string, number>();
@@ -1772,7 +1778,12 @@ export default function EditMode(props: Props) {
               {(row, i) => (
                 <div
                   class={`tree-row${treeKind(row.entry) ? ` g-${treeKind(row.entry)}` : ""}`}
-                  classList={{ on: picked() === row.entry.path, ignored: row.entry.ignored, open: tab()?.path === row.entry.path }}
+                  classList={{
+                    on: picked() === row.entry.path,
+                    ignored: row.entry.ignored,
+                    open: tab()?.path === row.entry.path,
+                    "unsaved-dir": row.entry.dir && unsavedDirs().has(row.entry.path),
+                  }}
                   style={{ top: `${(slice().first + i()) * ROW_H}px`, "padding-left": `${6 + row.depth * 14}px` }}
                   title={row.entry.path}
                   onClick={() => (setPicked(row.entry.path), toggle(row.entry))}
