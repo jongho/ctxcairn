@@ -494,16 +494,31 @@ pub struct TextFile {
     /// Text with line endings normalized to `\n`.
     pub text: String,
     pub encoding: String,
-    /// `lf` · `crlf`
+    /// Line ending used when saving: `lf` · `crlf` · `cr` · `mixed`. With `mixed` every unchanged line keeps its own
+    /// line ending and new lines take the most common one.
     pub eol: String,
+    /// Where `eol` came from: `file` (the file's own line endings) · `editorconfig` · `gitattributes` · `git-config` ·
+    /// `default`. Anything but `file` means the file has no line break yet.
+    pub eol_source: String,
+    /// How many line breaks of each kind the file has.
+    pub eol_counts: EolCounts,
     pub bom: bool,
     /// Stamp returned when saving, to check whether the file changed in the meantime.
     pub token: String,
     #[ts(type = "number")]
     pub size: u64,
     /// Why it can't be edited. Empty if it can.
-    /// `too-large` · `binary` · `decode` · `mixed-eol` · `encoding`
+    /// `too-large` · `binary` · `decode` · `encoding`
     pub reason: String,
+}
+
+/// Line breaks in a file, by kind. A `\r` or `\n` on its own counts once; `\r\n` counts as `crlf` only.
+#[derive(Debug, Clone, Copy, Default, Serialize, TS)]
+#[ts(export)]
+pub struct EolCounts {
+    pub crlf: u32,
+    pub lf: u32,
+    pub cr: u32,
 }
 
 /// One uncommitted line. `line` is the line number in the current text (1-based).
