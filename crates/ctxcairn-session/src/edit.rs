@@ -45,7 +45,7 @@ fn io(path: &str, e: std::io::Error) -> ApiError {
     ApiError::new(code, format!("{path}: {e}"))
 }
 
-fn workdir(session: &Session) -> Api<PathBuf> {
+pub(crate) fn workdir(session: &Session) -> Api<PathBuf> {
     session
         .repo
         .to_thread_local()

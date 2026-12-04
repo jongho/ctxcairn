@@ -87,6 +87,12 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
     if command == "git_locate" {
         return json(git_locate(args(input)?));
     }
+    if command == "draft_usage" {
+        return crate::drafts::usage(manager);
+    }
+    if command == "draft_clear" {
+        return crate::drafts::clear(manager);
+    }
     if let Some(result) = auth(manager, command, &input) {
         return result;
     }
@@ -166,6 +172,10 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "file_create" => crate::edit::file_create(s, args(input)?),
         "file_rename" => crate::edit::file_rename(s, args(input)?),
         "file_delete" => crate::edit::file_delete(s, args(input)?),
+        "draft_save" => crate::drafts::save(manager, s, args(input)?),
+        "draft_read" => crate::drafts::read(manager, s, args(input)?),
+        "draft_drop" => crate::drafts::drop(manager, s, args(input)?),
+        "draft_paths" => crate::drafts::paths(manager, s),
         "open_external" => crate::edit::open_external(args(input)?),
         "op_history" => crate::undo::history(s),
         "op_undo" => crate::undo::undo(s),

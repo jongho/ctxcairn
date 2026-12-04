@@ -45,6 +45,8 @@ export interface Settings {
   zoom: number;
   /** Edit mode — save when typing pauses. When off, save only with Ctrl/⌘ S. */
   autoSave: boolean;
+  /** Edit mode — keep unsaved edits (drafts) between runs, outside the files, until saved or thrown away. */
+  keepDrafts: boolean;
   /** Edit mode — hide files git ignores in the tree. */
   hideIgnored: boolean;
   /** Edit mode — show the outline and the list of documents pointing to this one. */
@@ -114,7 +116,8 @@ function load(): Settings {
     mode: "git",
     startMode: "last",
     zoom: 1,
-    autoSave: true,
+    autoSave: false,
+    keepDrafts: true,
     hideIgnored: false,
     showOutline: true,
     editTreeWidth: 260,

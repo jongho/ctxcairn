@@ -779,3 +779,46 @@ fn viewing_shows_the_files_own_format_without_reading_large_files_whole() {
     r.put("blob.bin", b"a\0b");
     assert!(view("blob.bin").is_null());
 }
+
+#[test]
+fn unsaved_edits_are_kept_as_drafts_outside_the_repository() {
+    let r = open("e-drafts");
+    let save = |path: &str, text: &str, keep: &[&str]| {
+        r.call("draft_save", json!({ "path": path, "text": text, "base": "t1", "encoding": "UTF-8", "eol": "crlf", "bom": false, "convert": "lf", "keep": keep }))
+    };
+    let read = |path: &str| r.call("draft_read", json!({ "path": path })).unwrap();
+
+    // With no folder set, nothing is kept and nothing fails.
+    assert_eq!(save("a.txt", "x", &[]).unwrap()["evicted"], 0);
+    assert!(read("a.txt").is_null());
+
+    let dir = r.fixture.dir.with_extension("drafts");
+    r.manager.set_draft_dir(dir.clone());
+    save("a.txt", "첫 줄\n둘째 줄\n", &[]).unwrap();
+    let draft = read("a.txt");
+    assert_eq!((draft["text"].clone(), draft["base"].clone(), draft["eol"].clone(), draft["convert"].clone()), (json!("첫 줄\n둘째 줄\n"), json!("t1"), json!("crlf"), json!("lf")));
+    save("docs/b.md", "b", &[]).unwrap();
+    assert_eq!(r.call("draft_paths", json!({})).unwrap(), json!(["a.txt", "docs/b.md"]));
+    // Kept outside the repository: the working folder shows nothing new.
+    assert!(!r.fixture.dir.join("a.txt.draft").exists() && std::fs::read_dir(&dir).unwrap().count() == 2);
+    assert_eq!(save("../outside.txt", "x", &[]).unwrap_err().code, "bad-request");
+
+    r.call("draft_drop", json!({ "path": "a.txt" })).unwrap();
+    assert!(read("a.txt").is_null());
+    r.call("draft_drop", json!({ "path": "a.txt" })).unwrap();
+
+    // Over 50 MB the oldest go first — but not the files open now. Ten 5 MB drafts and their first lines pass the limit.
+    let big = "x".repeat(5 * 1024 * 1024);
+    for i in 0..11 {
+        assert_eq!(save(&format!("big{i}.txt"), &big, &["big0.txt"]).unwrap()["evicted"], [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1][i], "{i}");
+    }
+    assert!(!read("big0.txt").is_null(), "open files keep their drafts");
+    assert!(read("docs/b.md").is_null() && read("big1.txt").is_null() && read("big2.txt").is_null(), "the oldest others went");
+    assert!(!read("big3.txt").is_null());
+    let usage = r.call("draft_usage", json!({})).unwrap();
+    assert!(usage["bytes"].as_u64().unwrap() <= 50 * 1024 * 1024 && usage["count"] == 9, "{usage}");
+
+    r.call("draft_clear", json!({})).unwrap();
+    assert_eq!(r.call("draft_usage", json!({})).unwrap()["count"], 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}

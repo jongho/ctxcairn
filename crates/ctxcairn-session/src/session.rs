@@ -756,6 +756,8 @@ pub struct Manager {
     pub broker: Option<Broker>,
     helper: Mutex<Option<PathBuf>>,
     cache_dir: Mutex<Option<PathBuf>>,
+    /// Where unsaved edits are kept between runs (`drafts`). None: they aren't kept.
+    draft_dir: Mutex<Option<PathBuf>>,
     /// Most-recently-used order (last is most recent). When sessions exceed the limit, they are evicted from the front.
     recent: Mutex<Vec<u32>>,
     /// The clone currently running.
@@ -789,6 +791,7 @@ impl Manager {
             broker,
             helper: Mutex::new(None),
             cache_dir: Mutex::new(None),
+            draft_dir: Mutex::new(None),
             recent: Mutex::new(Vec::new()),
             clone_job: Mutex::new(None),
         }
@@ -867,6 +870,15 @@ impl Manager {
     /// doesn't read every commit again. Nothing is ever written inside a repository. Applies to repositories opened afterwards.
     pub fn set_cache_dir(&self, dir: PathBuf) {
         *self.cache_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    /// Sets the folder where unsaved edits are kept between runs, outside every repository (see `drafts`).
+    pub fn set_draft_dir(&self, dir: PathBuf) {
+        *self.draft_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    pub(crate) fn draft_dir(&self) -> Option<PathBuf> {
+        self.draft_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn get(&self, id: u32) -> Option<Arc<Session>> {
