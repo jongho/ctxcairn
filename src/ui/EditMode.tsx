@@ -1320,11 +1320,12 @@ export default function EditMode(props: Props) {
   }
 
   function onDocClick(e: MouseEvent) {
-    const link = (e.target as HTMLElement).closest<HTMLElement>("a.md-link");
-    const x = tab();
-    if (!link || !x) return;
+    const anchor = (e.target as HTMLElement).closest<HTMLElement>("a");
+    if (!anchor) return;
     e.preventDefault();
-    const outside = link.dataset.href;
+    const x = tab();
+    if (!x || !anchor.classList.contains("md-link")) return;
+    const outside = anchor.dataset.href;
     if (outside) {
       // Don't open right away as the document says. Show where it goes and ask.
       return props.confirm({
@@ -1335,7 +1336,7 @@ export default function EditMode(props: Props) {
         run: () => void api.openExternal(props.session, outside).catch(props.onError),
       });
     }
-    if (link.dataset.path) void follow(x.path, link.dataset.path);
+    if (anchor.dataset.path) void follow(x.path, anchor.dataset.path);
   }
 
   // ── Quick open and find in folder ─────────────────────────────────────────

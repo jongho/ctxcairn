@@ -155,6 +155,97 @@ fn plain(events: &[Event]) -> String {
     out.trim().to_owned()
 }
 
+fn emit_inline_event<'a>(
+    event: Event<'a>,
+    iter: &mut dyn Iterator<Item = Event<'a>>,
+    out: &mut Vec<Event<'a>>,
+    links: &mut Vec<String>,
+    in_link: bool,
+) {
+    match event {
+        Event::Html(text) | Event::InlineHtml(text) => out.push(Event::Text(text)),
+        Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
+        Event::Start(Tag::Link { dest_url, title, .. }) => emit_link(iter, &dest_url, &title, out, links, in_link),
+        Event::Start(Tag::Image { dest_url, title, .. }) => emit_image(iter, &dest_url, &title, out, in_link),
+        other => out.push(other),
+    }
+}
+
+fn emit_link<'a>(
+    iter: &mut dyn Iterator<Item = Event<'a>>,
+    dest_url: &str,
+    title: &str,
+    out: &mut Vec<Event<'a>>,
+    links: &mut Vec<String>,
+    in_link: bool,
+) {
+    let raw = |text: String| Event::Html(CowStr::from(text));
+    let kind = target(dest_url);
+    if !in_link {
+        let title = if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escape(title)) };
+        match kind {
+            Target::Outside => out.push(raw(format!("<a class=\"md-link out\" data-href=\"{}\"{title}>", escape(dest_url)))),
+            Target::Inside => {
+                if !dest_url.starts_with('#') {
+                    links.push(dest_url.to_owned());
+                }
+                out.push(raw(format!("<a class=\"md-link in\" data-path=\"{}\"{title}>", escape(dest_url))));
+            }
+            // An unaccepted address is left as plain text, not a link.
+            Target::Refused => out.push(raw("<span class=\"md-link refused\">".to_owned())),
+        }
+    }
+    while let Some(e) = iter.next() {
+        if matches!(e, Event::End(TagEnd::Link)) {
+            break;
+        }
+        emit_inline_event(e, iter, out, links, true);
+    }
+    if !in_link {
+        out.push(raw(if kind == Target::Refused { "</span>" } else { "</a>" }.to_owned()));
+    }
+}
+
+fn emit_image<'a>(
+    iter: &mut dyn Iterator<Item = Event<'a>>,
+    dest_url: &str,
+    title: &str,
+    out: &mut Vec<Event<'a>>,
+    in_link: bool,
+) {
+    let raw = |text: String| Event::Html(CowStr::from(text));
+    let mut inner: Vec<Event> = Vec::new();
+    for e in iter {
+        if matches!(e, Event::End(TagEnd::Image)) {
+            break;
+        }
+        inner.push(e);
+    }
+    let alt = plain(&inner);
+    let label = if alt.is_empty() { title.to_owned() } else { alt };
+    match target(dest_url) {
+        // An image in the repository. The screen fetches the content from the core — the address is not put in `src` here.
+        Target::Inside => out.push(raw(format!(
+            "<img class=\"md-image\" data-path=\"{}\" alt=\"{}\">",
+            escape(dest_url),
+            escape(&label)
+        ))),
+        // Internet images are not loaded. The address is shown as text.
+        Target::Outside if in_link => out.push(raw(format!(
+            "<span class=\"md-remote-image\">{} ({})</span>",
+            escape(&label),
+            escape(dest_url)
+        ))),
+        Target::Outside => out.push(raw(format!(
+            "<a class=\"md-link out md-remote-image\" data-href=\"{}\">{} ({})</a>",
+            escape(dest_url),
+            escape(&label),
+            escape(dest_url)
+        ))),
+        Target::Refused => out.push(Event::Text(CowStr::from(label))),
+    }
+}
+
 pub fn render(source: &str) -> Rendered {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -216,80 +307,35 @@ pub fn render(source: &str) -> Rendered {
                 out.push(raw(code_block(&lang, &code)));
             }
             Event::Start(Tag::Heading { level: l, .. }) => {
-                let mut inner: Vec<Event> = Vec::new();
+                let mut raw_inner: Vec<Event> = Vec::new();
                 for (e, _) in parser.by_ref() {
-                    match e {
-                        Event::End(TagEnd::Heading(_)) => break,
-                        Event::Html(t) | Event::InlineHtml(t) => inner.push(Event::Text(t)),
-                        other => inner.push(other),
+                    if matches!(e, Event::End(TagEnd::Heading(_))) {
+                        break;
                     }
+                    raw_inner.push(e);
                 }
                 let id = format!("h-{}", rendered.headings.len() + 1);
                 let n = level(l);
-                rendered.headings.push(Heading { level: n, text: plain(&inner), id: id.clone() });
+                rendered.headings.push(Heading { level: n, text: plain(&raw_inner), id: id.clone() });
                 out.push(raw(format!("<h{n} id=\"{id}\">")));
-                out.extend(inner);
+                let mut iter = raw_inner.into_iter();
+                while let Some(e) = iter.next() {
+                    emit_inline_event(e, &mut iter, &mut out, &mut rendered.links, false);
+                }
                 out.push(raw(format!("</h{n}>\n")));
             }
             Event::Start(Tag::Link { dest_url, title, .. }) => {
-                let kind = target(&dest_url);
-                let title = if title.is_empty() { String::new() } else { format!(" title=\"{}\"", escape(&title)) };
-                match kind {
-                    Target::Outside => out.push(raw(format!("<a class=\"md-link out\" data-href=\"{}\"{title}>", escape(&dest_url)))),
-                    Target::Inside => {
-                        if !dest_url.starts_with('#') {
-                            rendered.links.push(dest_url.to_string());
-                        }
-                        out.push(raw(format!("<a class=\"md-link in\" data-path=\"{}\"{title}>", escape(&dest_url))));
-                    }
-                    // An unaccepted address is left as plain text, not a link.
-                    Target::Refused => out.push(raw("<span class=\"md-link refused\">".to_owned())),
-                }
-                // Remember what was opened so the closing tag matches.
-                let mut depth = 1;
-                for (e, _) in parser.by_ref() {
-                    match e {
-                        Event::Start(Tag::Link { .. }) => depth += 1,
-                        Event::End(TagEnd::Link) => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        Event::Html(t) | Event::InlineHtml(t) => out.push(Event::Text(t)),
-                        other => out.push(other),
-                    }
-                }
-                out.push(raw(if kind == Target::Refused { "</span>" } else { "</a>" }.to_owned()));
+                let mut iter = (&mut parser).map(|(e, _)| e);
+                emit_link(&mut iter, &dest_url, &title, &mut out, &mut rendered.links, false);
             }
             Event::Start(Tag::Image { dest_url, title, .. }) => {
-                let mut inner: Vec<Event> = Vec::new();
-                for (e, _) in parser.by_ref() {
-                    if matches!(e, Event::End(TagEnd::Image)) {
-                        break;
-                    }
-                    inner.push(e);
-                }
-                let alt = plain(&inner);
-                let label = if alt.is_empty() { title.to_string() } else { alt };
-                match target(&dest_url) {
-                    // An image in the repository. The screen fetches the content from the core — the address is not put in `src` here.
-                    Target::Inside => out.push(raw(format!(
-                        "<img class=\"md-image\" data-path=\"{}\" alt=\"{}\">",
-                        escape(&dest_url),
-                        escape(&label)
-                    ))),
-                    // Internet images are not loaded. The address is shown as text.
-                    Target::Outside => out.push(raw(format!(
-                        "<a class=\"md-link out md-remote-image\" data-href=\"{}\">{} ({})</a>",
-                        escape(&dest_url),
-                        escape(&label),
-                        escape(&dest_url)
-                    ))),
-                    Target::Refused => out.push(Event::Text(CowStr::from(label))),
-                }
+                let mut iter = (&mut parser).map(|(e, _)| e);
+                emit_image(&mut iter, &dest_url, &title, &mut out, false);
             }
-            other => out.push(other),
+            other => {
+                let mut iter = (&mut parser).map(|(e, _)| e);
+                emit_inline_event(other, &mut iter, &mut out, &mut rendered.links, false);
+            }
         }
     }
     html::push_html(&mut rendered.html, out.into_iter());
@@ -335,6 +381,29 @@ mod tests {
             assert!(!html.contains(&format!("data-path=\"{scheme}")), "{html}");
         }
         assert_eq!(html.matches("md-link refused").count(), 3, "{html}");
+    }
+
+    #[test]
+    fn nested_links_and_images_are_sanitized() {
+        let nasty = r#"# [눌러 봐](javascript:alert(10))
+
+# ![그림](https://example.test/h.png)
+
+[![배지](https://example.test/badge.png)](https://example.test/ci)
+
+[![악성](javascript:alert(11))](javascript:alert(12))
+"#;
+        let html = render(nasty).html;
+        for tag in tags(&html) {
+            for attribute in [" href=", " src=", " on", " style="] {
+                assert!(!tag.contains(attribute), "<{tag}> has {attribute}:\n{html}");
+            }
+        }
+        assert!(!html.contains("<img"), "remote image must not emit <img>:\n{html}");
+        assert!(!html.contains("javascript:"), "{html}");
+        assert_eq!(html.matches("<a ").count(), 2, "only the heading remote-image link and outer badge link:\n{html}");
+        assert_eq!(html.matches("</a>").count(), 2, "matching closing tags:\n{html}");
+        assert!(html.contains("<span class=\"md-remote-image\">"), "{html}");
     }
 
     /// Tags in the HTML (inside angle brackets). A `&lt;` turned into text is not a tag.
