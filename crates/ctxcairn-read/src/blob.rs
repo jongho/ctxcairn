@@ -1,5 +1,6 @@
 //! Reads file contents at a point in time and decides how the file should be shown.
 
+use std::io::Read as _;
 use std::path::{Component, Path};
 
 use gix::ObjectId;
@@ -59,7 +60,12 @@ pub fn read(repo: &gix::Repository, source: &Source, path: &str) -> Result<Blob>
             }
             let size = std::fs::metadata(&real)?.len();
             if size > MAX_BYTES {
-                return Ok(Blob { kind: Kind::TooLarge, size, data: Vec::new() });
+                // Read a small header sample so large binaries can still be identified without loading the whole file.
+                let mut sample = Vec::new();
+                if let Ok(file) = std::fs::File::open(&real) {
+                    let _ = std::io::Read::take(file, 65_536).read_to_end(&mut sample);
+                }
+                return Ok(Blob { kind: Kind::TooLarge, size, data: sample });
             }
             std::fs::read(&real)?
         }

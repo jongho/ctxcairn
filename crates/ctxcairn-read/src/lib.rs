@@ -7,6 +7,7 @@ pub mod changes;
 pub mod commit;
 pub mod diff;
 pub mod highlight;
+pub mod inspect;
 pub mod markdown;
 pub mod pretty;
 pub mod text;
