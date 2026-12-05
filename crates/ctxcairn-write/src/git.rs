@@ -131,11 +131,21 @@ impl Git {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| GitError::Spawn(e.to_string()))?;
-        if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            // Even if the receiver closes first (bad patch, etc.), the exit code and stderr tell us.
-            let _ = pipe.write_all(bytes);
-        }
-        let out = child.wait_with_output().map_err(|e| GitError::Spawn(e.to_string()))?;
+        let out = std::thread::scope(|scope| {
+            // Write stdin concurrently while reading stdout/stderr so large inputs (e.g. `check-ignore`) cannot deadlock on full pipe buffers.
+            let writer = stdin.zip(child.stdin.take()).map(|(bytes, mut pipe)| {
+                scope.spawn(move || {
+                    // Even if the receiver closes first (bad patch, etc.), the exit code and stderr tell us.
+                    let _ = pipe.write_all(bytes);
+                })
+            });
+            let out = child.wait_with_output();
+            if let Some(handle) = writer {
+                let _ = handle.join();
+            }
+            out
+        })
+        .map_err(|e| GitError::Spawn(e.to_string()))?;
         Ok((
             out.status.code(),
             Output { stdout: out.stdout, stderr: String::from_utf8_lossy(&out.stderr).into_owned() },
@@ -350,5 +360,30 @@ mod tests {
         let err = git.run_streaming(&["no-such-command"], &Cancel::default(), &mut |l| lines.push(l.to_owned())).unwrap_err();
         assert!(matches!(err, GitError::Failed { .. }));
         assert!(lines.iter().any(|l| l.contains("is not a git command")), "{lines:?}");
+    }
+
+    #[test]
+    fn large_stdin_and_stdout_do_not_deadlock() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("ctxcairn-pipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let git = Git::new(&dir);
+        git.run(&["init", "-q"], None).unwrap();
+        std::fs::write(dir.join(".gitignore"), "*\n").unwrap();
+
+        let paths: Vec<String> = (0..8000).map(|i| format!("ignored/folder/entry-{i:04}.txt")).collect();
+        let input = paths.join("\0");
+        assert!(input.len() > 200 * 1024);
+        let (code, out) = git.run_raw(&["check-ignore", "--no-index", "-z", "--stdin"], Some(input.as_bytes())).unwrap();
+        assert_eq!(code, Some(0));
+        let returned = String::from_utf8_lossy(&out.stdout).split('\0').filter(|s| !s.is_empty()).count();
+        assert_eq!(returned, paths.len());
     }
 }
