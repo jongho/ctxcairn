@@ -186,6 +186,12 @@ fn kill_tree(child: &mut Child) {
         // Signal the whole separately created process group. Killing only git leaves ssh behind.
         let _ = Command::new("kill").args(["-TERM", &format!("-{}", child.id())]).status();
     }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        no_console(&mut cmd).args(["/PID", &child.id().to_string(), "/T", "/F"]);
+        let _ = cmd.output();
+    }
     let _ = child.kill();
 }
 
@@ -216,9 +222,20 @@ impl Git {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        if cancel.is_cancelled() {
+            return Err(GitError::Cancelled);
+        }
         let mut child = command.spawn().map_err(|e| GitError::Spawn(e.to_string()))?;
         let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
-        *cancel.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+        {
+            let mut slot = cancel.child.lock().unwrap_or_else(|e| e.into_inner());
+            if cancel.is_cancelled() {
+                kill_tree(&mut child);
+                let _ = child.wait();
+                return Err(GitError::Cancelled);
+            }
+            *slot = Some(child);
+        }
 
         // Reading runs separately, so a cancelled command doesn't make us wait on leftover children holding the pipe.
         let (line_tx, line_rx) = mpsc::channel::<String>();
@@ -385,5 +402,14 @@ mod tests {
         assert_eq!(code, Some(0));
         let returned = String::from_utf8_lossy(&out.stdout).split('\0').filter(|s| !s.is_empty()).count();
         assert_eq!(returned, paths.len());
+    }
+
+    #[test]
+    fn streaming_with_pre_cancelled_handle_returns_cancelled_immediately() {
+        let git = Git::new(std::env::temp_dir());
+        let cancel = Cancel::default();
+        cancel.cancel();
+        let err = git.run_streaming(&["version"], &cancel, &mut |_| {}).unwrap_err();
+        assert!(matches!(err, GitError::Cancelled));
     }
 }
