@@ -544,8 +544,8 @@ export default function EditMode(props: Props) {
   createEffect(() => {
     const x = props.active ? tab() : undefined;
     if (!x || x.link) return props.onFile(undefined);
-    // Editing (or a conversion waiting to be saved): the file as read for editing.
-    if (x.file && (x.mode !== "view" || x.convert)) return props.onFile({ format: x.file, convert: x.convert, editable: !x.file.reason });
+    // Editing, dirty buffer, or pending EOL conversion: keep using the editable file's format in the bottom bar.
+    if (x.file && (x.mode !== "view" || x.convert || x.dirty)) return props.onFile({ format: x.file, convert: x.convert, editable: !x.file.reason });
     // Viewing: what the view itself read, so no extra read is needed. Binary files have none.
     const seen = viewText();
     const format = x.md ? x.rendered?.format : seen?.path === x.path ? seen.data.format : undefined;
@@ -675,15 +675,18 @@ export default function EditMode(props: Props) {
   const isBinaryFile = (x: Tab) => fileKind()?.path === x.path && fileKind()!.kind === "binary";
   const canEdit = (x: Tab) => !x.link && !isBinary(x) && !x.file?.reason && !(viewText()?.path === x.path && viewText()!.data.reason);
   const isEditingMode = (x: Tab) => canEdit(x) && x.mode !== "view";
+  const svgDataUrl = (text: string | undefined) => (text != null ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}` : undefined);
   /// Whether the current tab must be read whole for display. Not applicable to Markdown, which has a rendered view.
   const wantsWhole = () => {
     const x = tab();
     // SVG views as a picture, which the file viewer draws.
     if (!x || x.md || x.loading || x.link || x.mode !== "view" || isSvg(x.path)) return undefined;
     const pretty = settings.viewPretty && !!prettyKind(x.path);
+    // When a file has unsaved edits in memory, view that live text instead of the stale copy on disk.
+    const text = x.dirty ? liveText(x.path) : undefined;
     // Text files in view state are shown with the same editor as when editing (view-only) — find box, folding, and colors match editing.
     // For images, binaries, and files over 5 MB the core returns a reason, and the file viewer shows instead.
-    return { path: x.path, pretty };
+    return { path: x.path, pretty, text };
   };
   /// The whole text is ready and can be shown. Otherwise (too large, still reading) the normal file viewer shows.
   const whole = () => {
@@ -1236,9 +1239,36 @@ export default function EditMode(props: Props) {
 
   function setMode(mode: ViewMode) {
     const x = tab();
-    if (!x || x.link) return;
-    if (mode !== x.mode) place = capture(x);
-    if (mode === "view") return patch(x.path, { mode });
+    if (!x || x.link || mode === x.mode) return;
+    if (mode === "view") {
+      if (x.dirty && !settings.keepDrafts) {
+        props.onError(new Error(t("edit.cantViewUnsaved")));
+        return;
+      }
+      if (shownPath === x.path && editor) states.set(x.path, editor.state);
+      place = capture(x);
+      if (x.md && x.file) {
+        const live = liveText(x.path) ?? x.file.text;
+        void api.mdPreview(props.session, live, isHtml(x.path)).then(
+          (rendered) => {
+            const now = tabs.find((y) => y.path === x.path);
+            if (!now) return;
+            patch(x.path, {
+              rendered: { ...rendered, token: now.rendered?.token ?? "", format: now.rendered?.format ?? null },
+              mode: "view",
+            });
+          },
+          props.onError,
+        );
+        return;
+      }
+      if (!x.md) {
+        if (viewText()?.path === x.path) setViewText(undefined);
+        setViewRev((n) => n + 1);
+      }
+      return patch(x.path, { mode: "view" });
+    }
+    place = capture(x);
     // A file about to be edited is pinned — clicking another file must not replace the tab being edited.
     if (!x.pinned) patch(x.path, { pinned: true });
     void beginEdit(x.path, false, mode).then(() => {
@@ -1929,10 +1959,10 @@ export default function EditMode(props: Props) {
     if (!want) return;
     const session = props.session;
     void api
-      .textView(session, want.path, want.pretty)
+      .textView(session, want.path, want.pretty, want.text)
       .then((data) => {
         const now = wantsWhole();
-        if (session !== props.session || now?.path !== want.path || now.pretty !== want.pretty) return;
+        if (session !== props.session || now?.path !== want.path || now.pretty !== want.pretty || now.text !== want.text) return;
         // Refetched every time the window regains focus. If the text is unchanged the view isn't rebuilt, so the scroll position
         // is kept and the screen doesn't flicker.
         const old = viewText();
@@ -2500,6 +2530,7 @@ export default function EditMode(props: Props) {
                           path={x().path}
                           marks={x().marks}
                           hidePath
+                          imageOverride={isSvg(x().path) && x().dirty ? svgDataUrl(liveText(x().path)) : undefined}
                           onKind={(kind) => setFileKind({ path: x().path, kind })}
                           onContextMenu={(e) => viewMenu(e, "file")}
                         />
