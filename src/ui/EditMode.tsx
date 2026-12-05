@@ -2342,13 +2342,13 @@ export default function EditMode(props: Props) {
               </Show>
               <Show when={!x().link && !isBinary(x())}>
                 <div class="segmented" role="group">
-                  <button type="button" classList={{ on: x().mode === "view" }} onClick={() => setMode("view")}>
-                    <Icon name="eye" size={12} />
-                    <span>{t("edit.view")}</span>
-                  </button>
                   <button type="button" classList={{ on: x().mode === "edit" }} onClick={() => setMode("edit")}>
                     <Icon name="editor" size={12} />
                     <span>{t("edit.edit")}</span>
+                  </button>
+                  <button type="button" classList={{ on: x().mode === "view" }} onClick={() => setMode("view")}>
+                    <Icon name="eye" size={12} />
+                    <span>{t("edit.view")}</span>
                   </button>
                   <Show when={x().md}>
                     <button type="button" classList={{ on: x().mode === "split" }} onClick={() => setMode("split")}>

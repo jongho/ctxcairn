@@ -2022,8 +2022,8 @@ export default function App() {
                 <small class="dim">{t("edit.defaultFileViewHint")}</small>
               </span>
               <select value={settings.defaultFileView} onChange={(e) => setSettings("defaultFileView", e.currentTarget.value as DefaultFileView)}>
-                <option value="view">{t("edit.view")}</option>
                 <option value="edit">{t("edit.edit")}</option>
+                <option value="view">{t("edit.view")}</option>
               </select>
             </label>
             <label>
@@ -2033,8 +2033,8 @@ export default function App() {
                 <small class="dim">{t("edit.defaultMdViewHint")}</small>
               </span>
               <select value={settings.defaultMdView} onChange={(e) => setSettings("defaultMdView", e.currentTarget.value as DefaultMdView)}>
-                <option value="view">{t("edit.view")}</option>
                 <option value="edit">{t("edit.edit")}</option>
+                <option value="view">{t("edit.view")}</option>
                 <option value="split">{t("edit.split")}</option>
               </select>
             </label>
