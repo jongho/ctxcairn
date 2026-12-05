@@ -36,6 +36,8 @@ const PATHS = {
   panelBottom: [{ d: "M2.2 2.8h11.6a.8.8 0 0 1 .8.8v8.8a.8.8 0 0 1-.8.8H2.2a.8.8 0 0 1-.8-.8V3.6a.8.8 0 0 1 .8-.8zM1.4 9.6h13.2" }],
   /** Change view layout — two side-by-side panes. */
   columns: [{ d: "M2.2 2.8h11.6a.8.8 0 0 1 .8.8v8.8a.8.8 0 0 1-.8.8H2.2a.8.8 0 0 1-.8-.8V3.6a.8.8 0 0 1 .8-.8zM8 2.8v10.4" }],
+  /** Refresh — a circling arrow. */
+  refresh: [{ d: "M13.2 8a5.2 5.2 0 1 1-1.6-3.8M11.8 1.6v3h-3" }],
   /** Command palette — a prompt. */
   command: [{ d: "M2.8 4.4l3.6 3.6-3.6 3.6M8 11.8h5.2" }],
   /** Settings — a gear. */

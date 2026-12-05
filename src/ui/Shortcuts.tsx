@@ -59,6 +59,7 @@ const GROUPS: { title: MessageKey; rows: Row[] }[] = [
       { keys: [`${CTRL}Tab`, `${CTRL}${SHIFT}Tab`], label: "keys.cycleTabs" },
       { keys: ["↑", "↓", "←", "→", "Enter"], label: "keys.treeMove" },
       { keys: ["F2"], label: "edit.rename" },
+      { keys: ["F5"], label: "edit.refreshTree" },
       { keys: [mac ? "⌘⌫" : "Delete"], label: "edit.delete" },
     ],
   },

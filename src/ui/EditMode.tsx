@@ -25,6 +25,7 @@ import DiffView from "./DiffView";
 import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
+import Icon from "./Icon";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./Repos";
 
@@ -53,6 +54,10 @@ export interface EditHandle {
   cycle: (delta: number) => void;
   /** Shows the explorer and focuses it. */
   focusTree: () => void;
+  /** Files or folders came, went, or were renamed in these folders (`""` is the top). Rereads the ones on screen. */
+  filesChanged: (dirs: string[]) => void;
+  /** Rereads the whole explorer and the git status. */
+  refreshTree: () => void;
   /** Closes the current tab (asks if there are edits). False if there's no tab to close. */
   closeActive: () => boolean;
   /** Converts the current file's line endings on the next save. Choosing the file's own cancels a conversion. While viewing, starts editing first. */
@@ -80,6 +85,8 @@ interface Props {
   /** Whether this mode is visible. While hidden, rereads are deferred. */
   active: boolean;
   onShowChanges: (path: string) => void;
+  /** Rereads the working-folder status (the change marks in the explorer). */
+  onRefreshStatus: () => void;
   /** The active tab's file while this mode is visible, for the bottom bar's encoding and line endings. */
   onFile: (info: FileInfo | undefined) => void;
   /** Opens another worktree of the repository, found as a folder in the tree. */
@@ -324,6 +331,36 @@ export default function EditMode(props: Props) {
     }
   }
 
+  /// Files or folders came, went, or were renamed in these folders. The ones on screen are reread; the others are
+  /// forgotten, so they are read fresh when opened.
+  async function rereadDirs(changed: string[]) {
+    const shown = changed.filter((d) => d === "" || expanded[d]);
+    batch(() => {
+      for (const d of changed) if (!shown.includes(d) && dirs[d]) setDirs(d, undefined!);
+    });
+    await Promise.all(shown.map((d) => loadDir(d)));
+  }
+
+  const [refreshing, setRefreshing] = createSignal(false);
+  /// Rereads a folder and every open folder below it (`""` for the whole explorer), and asks for the git status again.
+  /// Closed folders below are forgotten, so they are read fresh when opened.
+  async function refreshTree(path = "") {
+    const inside = (d: string) => path === "" || d === path || d.startsWith(`${path}/`);
+    const below = Object.keys(dirs).filter((d) => d !== path && inside(d));
+    batch(() => {
+      for (const d of below) if (!expanded[d]) setDirs(d, undefined!);
+    });
+    props.onRefreshStatus();
+    setRefreshing(true);
+    const started = Date.now();
+    try {
+      await Promise.all([path, ...below.filter((d) => expanded[d])].map((d) => loadDir(d)));
+    } finally {
+      // Keep the button turning long enough to be seen, even when the reread is instant.
+      window.setTimeout(() => setRefreshing(false), Math.max(0, 450 - (Date.now() - started)));
+    }
+  }
+
   /// Git status letter per file, and folders containing changes (with the highest-priority kind inside).
   const marks = createMemo(() => {
     const files = new Map<string, string>();
@@ -419,6 +456,7 @@ export default function EditMode(props: Props) {
     else if (e.key === "End") go(list.length - 1);
     else if (e.key === "PageDown") go(index + Math.floor(treeBox.clientHeight / ROW_H));
     else if (e.key === "PageUp") go(index - Math.floor(treeBox.clientHeight / ROW_H));
+    else if (e.key === "F5") void refreshTree();
     else if (!now) return;
     else if (e.key === "ArrowRight") {
       if (now.dir && !expanded[now.path]) toggle(now);
@@ -1483,6 +1521,8 @@ export default function EditMode(props: Props) {
     }
     items.push({ label: t("edit.newFile"), run: () => create(inDir, false) });
     items.push({ label: t("edit.newFolder"), run: () => create(inDir, true) });
+    // A folder rereads itself and what's open inside it; the empty area rereads the whole explorer.
+    if (!entry || entry.dir) items.push({ label: entry ? t("edit.refresh") : t("edit.refreshTree"), run: () => void refreshTree(entry?.path ?? "") });
     if (entry) {
       items.push(null);
       items.push({ label: t("edit.rename"), run: () => rename(entry) });
@@ -1821,6 +1861,8 @@ export default function EditMode(props: Props) {
         setSide("tree");
         queueMicrotask(() => treeBox.focus());
       },
+      filesChanged: (changed) => void rereadDirs(changed),
+      refreshTree: () => void refreshTree(),
     });
   });
 
@@ -1843,16 +1885,23 @@ export default function EditMode(props: Props) {
   return (
     <div class="edit-mode">
       <aside class="edit-side" classList={{ hidden: !settings.showEditSide }} style={{ width: `${settings.editTreeWidth}px` }}>
-        <div class="segmented edit-side-tabs" role="group">
-          <button type="button" classList={{ on: side() === "tree" }} onClick={() => setSide("tree")}>
-            {t("edit.files")}
-          </button>
-          <button type="button" classList={{ on: side() === "find" }} title={`${modKey}⇧F`} onClick={() => (setSide("find"), queueMicrotask(() => findBox?.focus()))}>
-            {t("edit.find")}
-          </button>
-          <button type="button" title={`${t("edit.quickOpen")} (${modKey}P)`} onClick={() => (void loadNames(true), setQuickText(""), setQuickAt(0), setQuick(true))}>
-            {t("edit.quickOpenShort")}
-          </button>
+        <div class="edit-side-head">
+          <div class="segmented edit-side-tabs" role="group">
+            <button type="button" classList={{ on: side() === "tree" }} onClick={() => setSide("tree")}>
+              {t("edit.files")}
+            </button>
+            <button type="button" classList={{ on: side() === "find" }} title={`${modKey}⇧F`} onClick={() => (setSide("find"), queueMicrotask(() => findBox?.focus()))}>
+              {t("edit.find")}
+            </button>
+            <button type="button" title={`${t("edit.quickOpen")} (${modKey}P)`} onClick={() => (void loadNames(true), setQuickText(""), setQuickAt(0), setQuick(true))}>
+              {t("edit.quickOpenShort")}
+            </button>
+          </div>
+          <Show when={side() === "tree"}>
+            <button type="button" class="icon tree-refresh" classList={{ turning: refreshing() }} title={`${t("edit.refreshTree")} (F5)`} aria-label={t("edit.refreshTree")} onClick={() => void refreshTree()}>
+              <Icon name="refresh" />
+            </button>
+          </Show>
         </div>
         <div class="edit-tree" classList={{ hidden: side() !== "tree" }} ref={treeBox} tabIndex={0} onKeyDown={treeKey} onScroll={(e) => setTreeTop(e.currentTarget.scrollTop)} onContextMenu={(e) => treeMenu(e)}>
           <div style={{ height: `${rows().length * ROW_H}px`, position: "relative" }}>

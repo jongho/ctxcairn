@@ -1887,9 +1887,47 @@ button.danger-text {
   background: var(--chrome);
 }
 
-.edit-side-tabs {
+.edit-side-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 6px;
-  align-self: flex-start;
+}
+
+.edit-side-tabs {
+  min-width: 0;
+}
+
+/* Sits at the right end of the header, round like the tree's own hover, and turns once while rereading. */
+button.tree-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+}
+
+button.tree-refresh:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--row-alt);
+}
+
+button.tree-refresh.turning .icon {
+  animation: tree-refresh-turn 0.45s ease-in-out;
+}
+
+@keyframes tree-refresh-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.tree-refresh.turning .icon {
+    animation: none;
+  }
 }
 
 .edit-tree,

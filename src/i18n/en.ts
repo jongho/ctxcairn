@@ -437,6 +437,8 @@ export const en: Record<MessageKey, string> = {
   "edit.noChanges": "This file has no uncommitted changes",
   "edit.newFile": "New file",
   "edit.newFolder": "New folder",
+  "edit.refresh": "Refresh",
+  "edit.refreshTree": "Refresh explorer",
   "edit.rename": "Rename · move",
   "edit.delete": "Delete",
   "edit.copyRelative": "Copy Relative Path",

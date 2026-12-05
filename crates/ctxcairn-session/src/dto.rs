@@ -835,6 +835,10 @@ pub enum EventDto {
     /// The index or HEAD changed. Time to reread the working-folder status.
     #[serde(rename_all = "camelCase")]
     WorkChanged { session: u32 },
+    /// Files or folders came, went, or were renamed in these folders of the working tree — relative to the working
+    /// folder, `/`-separated, `""` for the top. Sent quickly and without `git status`, for the explorer to reread them.
+    #[serde(rename_all = "camelCase")]
+    FilesChanged { session: u32, dirs: Vec<String> },
     /// Another worktree of the repository switched branches, or a worktree was added or removed.
     #[serde(rename_all = "camelCase")]
     WorktreesChanged { session: u32 },
