@@ -31,7 +31,6 @@ import Shortcuts from "./ui/Shortcuts";
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
-import SearchField from "./ui/SearchField";
 
 /// List of screen modes. Adding a mode means adding one line here. Buttons, shortcuts (Ctrl/⌘ number), and the palette follow it.
 /** What happens to unsaved edits in edit mode — `autoSave` and `keepDrafts` in settings, offered as one choice. */
@@ -1278,13 +1277,13 @@ export default function App() {
             </div>
             <div class="mode-pane" classList={{ hidden: settings.mode !== "git" }}>
             <div class="filterbar">
-              <SearchField
-                ref={(el) => (filterBox = el)}
-                class="small"
-                grow
+              <input
+                ref={filterBox}
+                class="small grow"
+                type="search"
                 placeholder={t("filter.text")}
                 value={filter().text}
-                onInput={(text) => setFilter({ ...filter(), text })}
+                onInput={(e) => setFilter({ ...filter(), text: e.currentTarget.value })}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
                     e.preventDefault();
@@ -1293,7 +1292,13 @@ export default function App() {
                   }
                 }}
               />
-              <SearchField class="small" placeholder={t("filter.author")} value={filter().author} onInput={(author) => setFilter({ ...filter(), author })} />
+              <input
+                class="small"
+                type="search"
+                placeholder={t("filter.author")}
+                value={filter().author}
+                onInput={(e) => setFilter({ ...filter(), author: e.currentTarget.value })}
+              />
               <label class="dim">
                 {t("filter.since")} <input class="small" type="date" value={since()} onInput={(e) => setSince(e.currentTarget.value)} />
               </label>
@@ -1307,13 +1312,13 @@ export default function App() {
                 </button>
               </Show>
               <span class="divider" />
-              <SearchField
-                ref={(el) => (searchBox = el)}
-                class="small"
-                grow
+              <input
+                ref={searchBox}
+                class="small grow"
+                type="search"
                 placeholder={t("search.placeholder")}
                 value={query()}
-                onInput={onQuery}
+                onInput={(e) => onQuery(e.currentTarget.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") stepHit(e.shiftKey ? -1 : 1);
                   else if (e.key === "Escape") {

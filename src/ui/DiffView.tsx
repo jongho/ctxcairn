@@ -10,7 +10,6 @@ import { setSettings, settings } from "../settings";
 import type { ConfirmRequest } from "./Confirm";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
 import { stableKey } from "./stableKey";
-import SearchField from "./SearchField";
 
 /// Steps for widening the context. The last value is "whole file".
 const CONTEXTS = [3, 10, 30, 1_000_000];
@@ -331,12 +330,13 @@ export default function DiffView(props: Props) {
           )}
         </Show>
         <Show when={(diff()?.hunks.length ?? 0) > 0}>
-          <SearchField
-            ref={(el) => (findBox = el)}
+          <input
+            ref={findBox}
             class="small"
+            type="search"
             placeholder={t("find.placeholder")}
             value={query()}
-            onInput={find}
+            onInput={(e) => find(e.currentTarget.value)}
             onKeyDown={(e) => e.key === "Enter" && step(e.shiftKey ? -1 : 1)}
           />
           <Show when={needle()}>
