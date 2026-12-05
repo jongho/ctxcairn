@@ -60,6 +60,10 @@ export interface Settings {
   viewPretty: boolean;
   /** Edit mode — text width of rendered Markdown. Narrow (readable line length), wide, or window width. */
   mdWidth: "narrow" | "wide" | "full";
+  /** Edit mode — initial mode when opening a regular file. */
+  defaultFileView: DefaultFileView;
+  /** Edit mode — initial mode when opening a Markdown or HTML file. */
+  defaultMdView: DefaultMdView;
   /** Edit-mode screen per repository — open tabs, selected tab, expanded folders. Keyed by repository path. */
   editState: Record<string, EditState>;
   /** Registered repositories. List order is display order. */
@@ -88,6 +92,9 @@ export type Theme = "system" | "light" | "dark";
 
 /** Screen modes. When adding a mode, add it here and to the mode list in `App.tsx`. */
 export type Mode = "git" | "edit";
+
+export type DefaultFileView = "view" | "edit";
+export type DefaultMdView = "view" | "edit" | "split";
 
 const KEY = "ctxcairn.settings.v1";
 
@@ -125,6 +132,8 @@ function load(): Settings {
     viewWrap: false,
     viewPretty: false,
     mdWidth: "narrow",
+    defaultFileView: "view",
+    defaultMdView: "view",
     editState: {},
     repos: [],
     recentRepos: [],

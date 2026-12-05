@@ -805,7 +805,17 @@ export default function EditMode(props: Props) {
         patch(path, { link: undefined, loading: false });
       }
       // If arriving to find a line, show that line right away — in the editor if the text is editable, otherwise in the view.
+      const latest = tabs.find((y) => y.path === path);
       if (now.line) await beginEdit(path, true);
+      else if (latest && !latest.dirty && latest.mode === "view") {
+        const initialMode = hasRenderedView(path) ? settings.defaultMdView : settings.defaultFileView;
+        if (initialMode !== "view") {
+          await beginEdit(path, true, initialMode);
+          if (initialMode === "split" && tabs.find((y) => y.path === path)?.mode === "split") {
+            void refreshPreview(path);
+          }
+        }
+      }
     } catch (e) {
       props.onError(e);
     } finally {
@@ -2370,8 +2380,8 @@ export default function EditMode(props: Props) {
                   </For>
                 </div>
               </Show>
-              {/* A binary file already carries its own badge. */}
-              <Show when={!isBinaryFile(x()) && x().file?.reason}>{(reason) => <span class="edit-readonly">{t(REASONS[reason()] ?? "edit.reason.binary")}</span>}</Show>
+              {/* Images and binary files already show their own preview or badge. */}
+              <Show when={!isBinary(x()) && x().file?.reason}>{(reason) => <span class="edit-readonly">{t(REASONS[reason()] ?? "edit.reason.binary")}</span>}</Show>
               {/* Wrap and pretty view are meaningless for images and binaries. The buttons aren't offered. */}
               <Show when={x().mode === "view" && !x().md && !x().link && !isBinary(x()) && !isSvg(x().path)}>
                 <button type="button" class="secondary small-button" classList={{ on: settings.viewWrap }} title={t("edit.wrapHint")} onClick={() => setSettings("viewWrap", (v) => !v)}>
