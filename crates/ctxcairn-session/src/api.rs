@@ -753,10 +753,13 @@ fn diff_tokens(session: &Session, input: DiffTokensIn) -> Api<Value> {
 fn with_file<T>(session: &Session, key: &FileKey, f: impl FnOnce(&mut OpenFile) -> Api<T>) -> Api<T> {
     let mut guard = session.open_file.lock().unwrap_or_else(|e| e.into_inner());
     if guard.as_ref().is_none_or(|open| open.key != *key) {
-        // A link Windows can't follow is read from the file it points to; the file keeps the key it was asked by.
-        let target = match (&key.commit, crate::edit::workdir(session)) {
-            (None, Ok(root)) => FileKey { path: crate::edit::follow(session, &key.path, root.join(&key.path))?.0, ..key.clone() },
-            _ => key.clone(),
+        // Check the path before reading, and follow any WSL link Windows can't traverse while keeping the requested key.
+        let target = match &key.commit {
+            None => {
+                let checked = crate::edit::inside(session, &key.path)?;
+                FileKey { path: crate::edit::follow(session, &key.path, checked)?.0, ..key.clone() }
+            }
+            Some(_) => key.clone(),
         };
         let mut open = OpenFile::load(&session.repo.to_thread_local(), &target).map_err(git)?;
         open.key = key.clone();
