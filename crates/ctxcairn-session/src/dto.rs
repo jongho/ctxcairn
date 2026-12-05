@@ -238,6 +238,29 @@ pub struct DiffTokens {
     pub hunks: Vec<Vec<Vec<u32>>>,
 }
 
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BinaryDetail {
+    pub key: String,
+    pub value: String,
+}
+
+/// Format detection and header summary for a binary (or oversized) file.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BinaryInfo {
+    pub name: String,
+    pub short_name: Option<String>,
+    pub media_type: String,
+    pub extension: String,
+    pub category: String,
+    pub summary: String,
+    pub details: Vec<BinaryDetail>,
+    pub hex_preview: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -258,6 +281,8 @@ pub struct FileInfo {
     /// Real size the LFS pointer refers to.
     #[ts(type = "number | null")]
     pub lfs_size: Option<u64>,
+    /// Format details for binary (and oversized) files.
+    pub binary: Option<BinaryInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

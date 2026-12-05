@@ -4,8 +4,8 @@
 
 import { batch, createEffect, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, createMemo } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { api, type FileInfo, type FileKey, type LineMark } from "../api";
-import { formatBytes, formatNumber, t } from "../i18n";
+import { api, type BinaryInfo, type FileInfo, type FileKey, type LineMark } from "../api";
+import { formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
 import { stableKey } from "./stableKey";
 
@@ -223,10 +223,29 @@ export default function FileView(props: Props) {
                 <div class="notice">{t("file.lfs", { size: formatBytes(file().lfsSize ?? 0) })}</div>
               </Match>
               <Match when={file().kind === "too-large"}>
-                <div class="notice">{t("file.tooLarge", { size: formatBytes(file().size) })}</div>
+                <Show
+                  when={file().binary}
+                  fallback={<div class="notice">{t("file.tooLarge", { size: formatBytes(file().size) })}</div>}
+                >
+                  {(bin) => (
+                    <div class="binary-view">
+                      <div class="notice">{t("file.tooLarge", { size: formatBytes(file().size) })}</div>
+                      <BinaryCard info={bin()} size={file().size} />
+                    </div>
+                  )}
+                </Show>
               </Match>
               <Match when={true}>
-                <div class="notice">{t("file.binary", { size: formatBytes(file().size) })}</div>
+                <Show
+                  when={file().binary}
+                  fallback={<div class="notice">{t("file.binary", { size: formatBytes(file().size) })}</div>}
+                >
+                  {(bin) => (
+                    <div class="binary-view">
+                      <BinaryCard info={bin()} size={file().size} />
+                    </div>
+                  )}
+                </Show>
               </Match>
             </Switch>
             <footer class="viewer-foot">
@@ -239,9 +258,69 @@ export default function FileView(props: Props) {
                 </span>
                 <Show when={file().language}>{(l) => <span>{l()}</span>}</Show>
               </Show>
+              <Show when={file().binary}>
+                {(bin) => (
+                  <>
+                    <span>{bin().shortName || bin().name}</span>
+                    <span>{bin().mediaType}</span>
+                  </>
+                )}
+              </Show>
             </footer>
           </>
         )}
+      </Show>
+    </div>
+  );
+}
+
+function BinaryCard(props: { info: BinaryInfo; size: number }) {
+  const title = () => {
+    const { name, shortName } = props.info;
+    return shortName && !name.includes(shortName) ? `${name} (${shortName})` : name;
+  };
+  const categoryLabel = () => t(`file.cat.${props.info.category}` as MessageKey);
+  const detailLabel = (key: string) => t(`file.detail.${key}` as MessageKey);
+
+  return (
+    <div class="binary-card">
+      <div class="binary-head">
+        <h2>{title()}</h2>
+        <p class="binary-summary">{props.info.summary}</p>
+      </div>
+      <dl class="binary-meta">
+        <div class="binary-row">
+          <dt>{t("file.binaryMime")}</dt>
+          <dd class="mono">{props.info.mediaType}</dd>
+        </div>
+        <div class="binary-row">
+          <dt>{t("file.binaryCategory")}</dt>
+          <dd>{categoryLabel()}</dd>
+        </div>
+        <Show when={props.info.extension}>
+          <div class="binary-row">
+            <dt>{t("file.binaryExtension")}</dt>
+            <dd class="mono">.{props.info.extension}</dd>
+          </div>
+        </Show>
+        <div class="binary-row">
+          <dt>{t("file.binarySize")}</dt>
+          <dd>{formatBytes(props.size)}</dd>
+        </div>
+        <For each={props.info.details}>
+          {(d) => (
+            <div class="binary-row">
+              <dt>{detailLabel(d.key)}</dt>
+              <dd class="mono">{d.value}</dd>
+            </div>
+          )}
+        </For>
+      </dl>
+      <Show when={props.info.hexPreview}>
+        <div class="binary-hex-wrap">
+          <div class="binary-hex-label">{t("file.binaryHeader")}</div>
+          <pre class="binary-hex">{props.info.hexPreview}</pre>
+        </div>
       </Show>
     </div>
   );
