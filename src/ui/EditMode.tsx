@@ -1713,6 +1713,19 @@ export default function EditMode(props: Props) {
             started = first.path;
             void loadTab(first.path);
           }
+          // Symbolic links are told apart only by reading, so ask about the others now: their tabs get the link mark
+          // right away. A link needs nothing more to show, so it counts as read.
+          const session = props.session;
+          for (const x of tabs) {
+            if (x.path === started) continue;
+            void api
+              .linkInfo(session, x.path)
+              .then((link) => {
+                const now = tabs.find((y) => y.path === x.path);
+                if (link && session === props.session && now?.loading && !now.rendered && !now.file) patch(x.path, { link, mode: "view", loading: false });
+              })
+              .catch(() => {});
+          }
         }
       }
       await restoreDrafts();
