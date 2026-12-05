@@ -527,10 +527,12 @@ fn commit_files(session: &Session, input: ById) -> Api<Value> {
                 submodule: c.submodule,
             };
             // Line counts are only computed within a set time, so the list stays fast for commits with thousands of files.
-            let small = blob_size(&repo, c.old_id) <= STATS_MAX_BYTES && blob_size(&repo, c.new_id) <= STATS_MAX_BYTES;
+            // Past it, not even the sizes are looked up: the first read of a newly written object can be slow (an
+            // antivirus scanning it on Windows), and thousands of them would cost seconds.
             if !c.submodule
-                && small
                 && started.elapsed() < STATS_BUDGET
+                && blob_size(&repo, c.old_id) <= STATS_MAX_BYTES
+                && blob_size(&repo, c.new_id) <= STATS_MAX_BYTES
                 && let (Ok(old), Ok(new)) = (blob_data(&repo, c.old_id), blob_data(&repo, c.new_id))
             {
                 if diff::is_binary(&old) || diff::is_binary(&new) {
