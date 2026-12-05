@@ -992,7 +992,10 @@ mod tests {
 
         let nested = [root.join(".worktrees/a"), root.join(".worktrees/b"), root.join("tools/wt")];
         let plan = work_watch_plan(&root, &nested);
-        let rel = |p: &PathBuf| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+        // Joined with `/` whatever the platform's separator, so the expected list reads the same everywhere.
+        let rel = |p: &PathBuf| {
+            p.strip_prefix(&root).unwrap().components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+        };
         let got: Vec<(String, bool)> = plan.iter().map(|(p, r)| (rel(p), *r)).collect();
         let want: Vec<(String, bool)> = [("", false), (".worktrees", false), ("src", true), ("tools", false), ("tools/other", true)]
             .iter()
