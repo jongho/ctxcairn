@@ -554,6 +554,17 @@ pub(crate) fn work_watch_plan(root: &std::path::Path, nested: &[PathBuf]) -> Vec
     out
 }
 
+/// The folder, relative to the working folder and `/`-separated (`""` for the top), whose listing a file or folder at
+/// `path` appears in. None for the working folder itself, anything outside it, and anything inside a `.git`.
+pub(crate) fn listed_in(root: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+    if parts.is_empty() || parts.iter().any(|p| p == ".git") {
+        return None;
+    }
+    Some(parts[..parts.len() - 1].join("/"))
+}
+
 /// What a repository-watcher event touched.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
@@ -568,9 +579,13 @@ impl Session {
     ///
     /// Not creating load comes first.
     /// - No periodic scanning. Only OS change notifications are used (no notifications, no work)
-    /// - Bursts of notifications are batched into one (300 ms), with a minimum interval between checks
+    /// - Bursts of notifications are batched into one (150 ms), with a minimum interval between checks
     /// - The UI is notified only when the status actually changed
-    /// - If notifications keep coming with no change (ignored files like build output), the check interval grows up to 10 s
+    /// - If notifications keep coming with no change (ignored files like build output), the check interval grows up to 4 s
+    ///
+    /// Files and folders coming, going, or being renamed are reported on their own as `FilesChanged`, with the folders
+    /// they are in, after a short batch (100 ms). That needs no `git status`, and it covers what the status never shows:
+    /// empty folders and ignored files. The explorer rereads just those folders.
     pub(crate) fn set_work_watch(self: &Arc<Self>, enabled: bool, emit: Emit) {
         let mut slot = self.work_watcher.lock().unwrap_or_else(|e| e.into_inner());
         if !enabled {
@@ -584,7 +599,10 @@ impl Session {
         }
         let Some(git) = self.git.clone() else { return };
         let (tx, rx) = mpsc::channel::<WorkSignal>();
+        let (dir_tx, dir_rx) = mpsc::channel::<String>();
         let plan = self.work_plan.clone();
+        // The spelling the watches are made with, so event paths can be made relative to it.
+        let root = crate::edit::real(git.workdir());
         let handler = move |event: notify::Result<notify::Event>| {
             let Ok(event) = event else { return };
             // Reads are not changes. The app reading a file to show it, and `git status` reading the tree, would otherwise
@@ -610,6 +628,11 @@ impl Session {
                 let plan = plan.lock().unwrap_or_else(|e| e.into_inner());
                 event.paths.iter().any(|p| plan.iter().any(|(dir, recursive)| !recursive && p.parent() == Some(dir.as_path())))
             };
+            if comes_or_goes {
+                for dir in event.paths.iter().filter_map(|p| listed_in(&root, p)) {
+                    let _ = dir_tx.send(dir);
+                }
+            }
             let _ = tx.send(if replan { WorkSignal::Replan } else { WorkSignal::Changed });
         };
         let Ok(watcher) = notify::recommended_watcher(handler) else { return };
@@ -622,10 +645,26 @@ impl Session {
         }
 
         let weak: Weak<Self> = Arc::downgrade(self);
+        let files_emit = emit.clone();
+        let files_weak = weak.clone();
+        // Ends when the watcher, and the handler holding the sender with it, is dropped.
         std::thread::spawn(move || {
-            const QUIET: Duration = Duration::from_millis(300);
-            const BASE: Duration = Duration::from_millis(700);
-            const SLOWEST: Duration = Duration::from_secs(10);
+            const QUIET: Duration = Duration::from_millis(100);
+            while let Ok(first) = dir_rx.recv() {
+                std::thread::sleep(QUIET);
+                let mut dirs = std::collections::BTreeSet::from([first]);
+                dirs.extend(dir_rx.try_iter());
+                let Some(session) = files_weak.upgrade() else { break };
+                if !session.work_watch_enabled() {
+                    break;
+                }
+                files_emit(Event::FilesChanged { session: session.id, dirs: dirs.into_iter().collect() });
+            }
+        });
+        std::thread::spawn(move || {
+            const QUIET: Duration = Duration::from_millis(150);
+            const BASE: Duration = Duration::from_millis(500);
+            const SLOWEST: Duration = Duration::from_secs(4);
             let mut interval = BASE;
             let mut last = work_fingerprint(&git);
             let mut checked = Instant::now();
@@ -909,6 +948,19 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_paths_name_the_folder_that_lists_them() {
+        let root = std::env::temp_dir().join("ctxcairn-listed");
+        assert_eq!(listed_in(&root, &root.join("notes.md")), Some(String::new()));
+        assert_eq!(listed_in(&root, &root.join("docs").join("new folder")), Some("docs".to_owned()));
+        assert_eq!(listed_in(&root, &root.join("a").join("b").join("c.txt")), Some("a/b".to_owned()));
+        // The working folder itself, anything outside it, and git's own folder aren't in the explorer.
+        assert_eq!(listed_in(&root, &root), None);
+        assert_eq!(listed_in(&root, &std::env::temp_dir().join("elsewhere.txt")), None);
+        assert_eq!(listed_in(&root, &root.join(".git").join("index")), None);
+        assert_eq!(listed_in(&root, &root.join("sub").join(".git").join("HEAD")), None);
+    }
 
     #[test]
     fn work_watch_plan_leaves_nested_worktrees_out() {

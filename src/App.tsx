@@ -857,6 +857,7 @@ export default function App() {
     { title: "cmd.quickOpen", icon: "file", run: () => (setSettings("mode", "edit"), edit?.quickOpen()) },
     { title: "cmd.findInFiles", icon: "search", run: () => (setSettings("mode", "edit"), edit?.find()) },
     { title: "cmd.replaceInFiles", icon: "search", run: () => (setSettings("mode", "edit"), edit?.find(true)) },
+    { title: "edit.refreshTree", icon: "refresh", run: () => (setSettings("mode", "edit"), edit?.focusTree(), edit?.refreshTree()) },
     { title: "cmd.benchScroll", icon: "gauge", run: () => void benchScroll() },
     { title: "cmd.undo", icon: "undo", run: () => undoRedo("undo") },
     { title: "cmd.redo", icon: "redo", run: () => undoRedo("redo") },
@@ -925,6 +926,7 @@ export default function App() {
       }
       if (!s || event.session !== s.session) return;
       if (event.type === "workChanged") return void refreshWork();
+      if (event.type === "filesChanged") return void edit?.filesChanged(event.dirs);
       if (event.type === "worktreesChanged") {
         // Branch markers come with the branch list.
         void refreshWorktrees();
@@ -1263,6 +1265,7 @@ export default function App() {
                 rev={workRev()}
                 active={settings.mode === "edit"}
                 onShowChanges={showChanges}
+                onRefreshStatus={() => void refreshWork()}
                 onFile={setEditFile}
                 onOpenWorktree={(path) => void open(path)}
                 onShowCommit={(id) => (batch(() => (setSettings("mode", "git"), setWorkMode(false))), void jump(id))}

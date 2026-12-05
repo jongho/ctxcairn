@@ -437,6 +437,8 @@ export const ko = {
   "edit.noChanges": "이 파일에는 커밋하지 않은 변경이 없습니다.",
   "edit.newFile": "새 파일",
   "edit.newFolder": "새 폴더",
+  "edit.refresh": "새로 고침",
+  "edit.refreshTree": "탐색기 새로 고침",
   "edit.rename": "이름 바꾸기 · 이동",
   "edit.delete": "삭제",
   "edit.copyRelative": "상대 경로 복사",
