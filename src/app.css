@@ -16,6 +16,7 @@
   --selected: #dbe8fb;
   --hit: #fff3c4;
   --border: #dcdfe2;
+  --editor-grid: #e8eaec;
   --chrome: #f3f4f3;
   /* Floating windows (settings, command palette, confirm dialogs). Separate background, title band, and backdrop so they stand apart from the main screen at a glance. */
   --raised: #ffffff;
@@ -72,6 +73,7 @@
     --selected: #23395a;
     --hit: #4a3f12;
     --border: #2b3138;
+    --editor-grid: #232830;
     --chrome: #1b1f24;
     --raised: #20252c;
     --raised-head: #273242;
@@ -119,6 +121,7 @@
   --selected: #23395a;
   --hit: #4a3f12;
   --border: #2b3138;
+  --editor-grid: #232830;
   --chrome: #1b1f24;
   --raised: #20252c;
   --raised-head: #273242;
@@ -2540,6 +2543,14 @@ button.tree-refresh.turning .icon {
 .edit-editor .cm-scroller {
   font-family: var(--mono);
   line-height: 1.55;
+}
+
+/* Subtle graph-paper grid behind the editable surface only (never on view-only panes or gutters). */
+.edit-editor.edit-grid:not(.edit-viewer) .cm-scroller {
+  background-image:
+    linear-gradient(to right, var(--editor-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--editor-grid) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 
 .edit-editor .cm-gutters {

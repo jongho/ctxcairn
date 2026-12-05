@@ -442,6 +442,8 @@ export const en: Record<MessageKey, string> = {
   "edit.wrapHint": "Wraps long lines at the window width. The file is not changed.",
   "edit.pretty": "Formatted view",
   "edit.prettyHint": "JSON and XML are indented, YAML is kept as is — colored and foldable. The file is not changed.",
+  "edit.grid": "Grid background",
+  "edit.gridHint": "Shows a subtle grid pattern behind the editor while editing.",
   "edit.prettyFailed": "Could not format — {why}",
   "edit.wholeTooLarge": "Too large, shown in the normal view (over 5 MB)",
   "edit.files": "Explorer",
