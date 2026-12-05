@@ -2,7 +2,7 @@
 //
 // Lines and syntax highlighting are fetched by page for the visible range only. Lines are drawn first and colors follow.
 
-import { batch, createEffect, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, createMemo } from "solid-js";
+import { batch, createEffect, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, createMemo } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { api, type BinaryInfo, type FileInfo, type FileKey, type LineMark } from "../api";
 import { formatBytes, formatNumber, type MessageKey, t } from "../i18n";
@@ -231,9 +231,7 @@ export default function FileView(props: Props) {
                 </LineView>
               </Match>
               <Match when={file().kind === "image"}>
-                <div class="image-box">
-                  <img src={file().image ?? ""} alt={props.path} classList={{ vector: !!file().image?.startsWith("data:image/svg+xml") }} />
-                </div>
+                <ImageView src={file().image ?? ""} alt={props.path} />
               </Match>
               <Match when={file().kind === "lfs"}>
                 <div class="notice">{t("file.lfs", { size: formatBytes(file().lfsSize ?? 0) })}</div>
@@ -338,6 +336,118 @@ function BinaryCard(props: { info: BinaryInfo; size: number }) {
           <pre class="binary-hex">{props.info.hexPreview}</pre>
         </div>
       </Show>
+    </div>
+  );
+}
+
+/// Zoom steps in percent: close together around 100%, where a step is easiest to judge, and wider apart toward the ends.
+const ZOOM_STEPS = [10, 25, 33, 50, 67, 75, 100, 125, 150, 200, 300, 400, 500, 600, 800];
+
+/// A picture with its own zoom, apart from the app's. It opens fitted to the box; the bar below steps through
+/// `ZOOM_STEPS`, and Ctrl/⌘ + wheel over the picture does the same.
+function ImageView(props: { src: string; alt: string }) {
+  const [zoom, setZoom] = createSignal<number | "fit">("fit");
+  const [natural, setNatural] = createSignal<{ w: number; h: number }>();
+  const [room, setRoom] = createSignal({ w: 0, h: 0 });
+  let box!: HTMLDivElement;
+  // An SVG scales cleanly, so fitting may enlarge it. A bitmap is only shrunk, never blown up past its own size.
+  const vector = () => props.src.startsWith("data:image/svg+xml");
+  const fitScale = () => {
+    const n = natural();
+    const r = room();
+    if (!n || !n.w || !n.h || r.w <= 0 || r.h <= 0) return 1;
+    const s = Math.min(r.w / n.w, r.h / n.h);
+    return vector() ? s : Math.min(s, 1);
+  };
+  const scale = () => {
+    const z = zoom();
+    return z === "fit" ? fitScale() : z / 100;
+  };
+  const percent = () => Math.round(scale() * 100);
+  // Keeps the spot in the middle of the view where it was, rather than letting the picture grow from its top-left corner.
+  function zoomTo(z: number | "fit") {
+    const at = (offset: number, view: number, whole: number) => (offset + view / 2) / whole;
+    const x = at(box.scrollLeft, box.clientWidth, box.scrollWidth);
+    const y = at(box.scrollTop, box.clientHeight, box.scrollHeight);
+    setZoom(z);
+    box.scrollLeft = x * box.scrollWidth - box.clientWidth / 2;
+    box.scrollTop = y * box.scrollHeight - box.clientHeight / 2;
+  }
+  function step(dir: 1 | -1) {
+    const now = percent();
+    const next = dir > 0 ? ZOOM_STEPS.find((s) => s > now) : [...ZOOM_STEPS].reverse().find((s) => s < now);
+    if (next) zoomTo(next);
+  }
+  // Another picture starts fitted again.
+  createEffect(
+    on(
+      () => props.src,
+      () => batch(() => (setZoom("fit"), setNatural(undefined))),
+      { defer: true },
+    ),
+  );
+  onMount(() => {
+    const measure = () => {
+      const style = getComputedStyle(box);
+      const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      setRoom({ w: box.clientWidth - padX, h: box.clientHeight - padY });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    onCleanup(() => observer.disconnect());
+  });
+  function onWheel(e: WheelEvent) {
+    if (!(e.ctrlKey || e.metaKey) || e.deltaY === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    step(e.deltaY < 0 ? 1 : -1);
+  }
+  const size = () => {
+    const n = natural();
+    if (!n) return undefined;
+    const px = (v: number) => `${Math.max(1, Math.round(v * scale()))}px`;
+    return { width: px(n.w), height: px(n.h) };
+  };
+
+  return (
+    <div class="image-view">
+      <div class="image-box" ref={box} onWheel={onWheel}>
+        <img
+          src={props.src}
+          alt={props.alt}
+          style={size()}
+          onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+        />
+      </div>
+      <div class="image-zoom" role="group" aria-label={t("file.zoom")}>
+        <button
+          type="button"
+          class="secondary small-button"
+          title={t("file.zoomOut")}
+          disabled={percent() <= ZOOM_STEPS[0]}
+          onClick={() => step(-1)}
+        >
+          −
+        </button>
+        <select
+          title={t("file.zoom")}
+          value={zoom() === "fit" ? "fit" : String(zoom())}
+          onChange={(e) => zoomTo(e.currentTarget.value === "fit" ? "fit" : Number(e.currentTarget.value))}
+        >
+          <option value="fit">{zoom() === "fit" ? t("file.zoomFitAt", { percent: percent() }) : t("file.zoomFit")}</option>
+          <For each={ZOOM_STEPS}>{(s) => <option value={String(s)}>{s}%</option>}</For>
+        </select>
+        <button
+          type="button"
+          class="secondary small-button"
+          title={t("file.zoomIn")}
+          disabled={percent() >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+          onClick={() => step(1)}
+        >
+          +
+        </button>
+      </div>
     </div>
   );
 }

@@ -1083,25 +1083,48 @@ code {
   background: var(--found);
 }
 
+.image-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Flex with `margin: auto` on the picture centers it while it fits, yet lets every edge scroll into view once it doesn't. */
 .image-box {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  display: grid;
-  place-content: center;
+  display: flex;
   padding: 16px;
   /* A checkerboard so transparent images don't blend into the background. */
   background: repeating-conic-gradient(var(--row-alt) 0% 25%, var(--bg) 0% 50%) 50% / 16px 16px;
 }
 
 .image-box img {
-  max-width: 100%;
+  flex: none;
+  margin: auto;
 }
 
-/* An SVG often has no size of its own, only a viewBox, and would shrink to nothing in the centered grid. */
-.image-box img.vector {
-  width: 512px;
-  height: auto;
+/* The picture's own zoom, centered under it. */
+.image-zoom {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--chrome);
+  border-top: 1px solid var(--border);
+}
+
+.image-zoom button {
+  min-width: 28px;
+}
+
+/* A fixed width keeps the buttons where they are while the label changes from "Fit to window (NN%)" to a bare percentage. */
+.image-zoom select {
+  width: 13em;
 }
 
 .tok-1 {
