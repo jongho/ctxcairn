@@ -1617,6 +1617,64 @@ button.danger-text {
   height: 32px;
 }
 
+.repos-current-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--chrome);
+  font-size: 12px;
+}
+
+.repos-current-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.repos-current-repo,
+.repos-current-wt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.repos-current-repo .icon {
+  color: var(--dim);
+}
+
+.repos-current-wt .icon {
+  color: color-mix(in srgb, var(--ref-worktree) 75%, var(--fg));
+}
+
+.repos-current-sep {
+  flex-shrink: 0;
+}
+
+.repos-current-info .repo-branch {
+  font: 11px var(--mono);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.repos-current-info .repo-path {
+  min-width: 0;
+  flex: 1;
+}
+
+.repos-new-wt {
+  flex-shrink: 0;
+}
+
 .repos-list {
   max-height: 56vh;
   overflow-y: auto;
@@ -1637,23 +1695,79 @@ button.danger-text {
   text-align: center;
 }
 
+.repo-entry.has-children:not(:last-child) {
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  padding-bottom: 3px;
+  margin-bottom: 2px;
+}
+
 .repo-row {
   display: grid;
-  grid-template-columns: 22px minmax(90px, 200px) minmax(0, 1fr) auto auto 22px;
   gap: 8px;
   align-items: center;
-  padding: 5px 8px;
   font-size: 12px;
   cursor: pointer;
 }
 
-.repo-row:hover,
-.repo-row.at {
+.repo-row.is-repo {
+  grid-template-columns: 16px minmax(110px, 260px) minmax(0, 1fr) auto auto 22px;
+  padding: 6px 8px 6px 10px;
+}
+
+.repo-children {
+  position: relative;
+}
+
+.repo-row.is-worktree {
+  position: relative;
+  grid-template-columns: 16px minmax(110px, 234px) minmax(0, 1fr) auto;
+  padding: 4px 8px 4px 36px;
+}
+
+/* Tree branch connectors under the parent repository icon. */
+.repo-row.is-worktree::before {
+  content: "";
+  position: absolute;
+  left: 17px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border);
+}
+
+.repo-row.is-worktree:last-child::before {
+  bottom: 50%;
+}
+
+.repo-row.is-worktree::after {
+  content: "";
+  position: absolute;
+  left: 17px;
+  top: 50%;
+  width: 14px;
+  height: 1px;
+  background: var(--border);
+}
+
+.repo-row:hover {
   background: var(--row-alt);
 }
 
+.repo-row.current {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+
+.repo-row.current:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
 .repo-row.at {
+  background: var(--row-alt);
   box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.repo-row.current.at {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .repo-row.current .repo-name {
@@ -1665,11 +1779,86 @@ button.danger-text {
   text-decoration: line-through;
 }
 
+.repo-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dim);
+}
+
+.repo-row.current .repo-icon,
+.repo-row.has-active-child .repo-icon {
+  color: var(--accent);
+}
+
+.repo-icon.wt-icon {
+  color: color-mix(in srgb, var(--ref-worktree) 75%, var(--fg));
+}
+
+.repo-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .repo-name {
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.repo-row.is-worktree .repo-name {
+  font-weight: 500;
+}
+
+.repo-current-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--accent);
+  color: var(--badge-fg);
+}
+
+.repo-main-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--dim);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+
+.repo-wt-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--badge-fg);
+  background: var(--ref-worktree);
+}
+
+.repo-lock {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 .repo-path {
@@ -1699,7 +1888,6 @@ button.danger-text {
   color: var(--danger-fg);
 }
 
-.repo-star,
 .repo-remove,
 .repo-group {
   height: auto;
@@ -1709,10 +1897,6 @@ button.danger-text {
   color: var(--dim);
   cursor: pointer;
   font-size: 12px;
-}
-
-.repo-star.on {
-  color: var(--ref-tag);
 }
 
 .repo-group {
@@ -4015,23 +4199,6 @@ kbd {
   align-items: center;
   justify-content: space-between;
   padding-right: 8px;
-}
-
-.repos-list h3.group-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.repos-list h3.group-head button {
-  font: 11px var(--font);
-}
-
-/* The open repository's heading over its worktrees: its star, name, and group, as its entry row would show them. */
-.repos-home {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .repo-button-worktree {
