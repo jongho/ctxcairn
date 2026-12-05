@@ -44,7 +44,7 @@ Windows · macOS · Linux 에서 같은 모습으로 도는 가벼운 데스크�
 
 **편집 모드**
 
-- 작업 폴더 파일 트리, Markdown 보기, JSON · XML 정리해 보기
+- 작업 폴더 파일 트리, Markdown · HTML 보기(HTML은 읽기 좋게 정리해 표시), JSON · XML 정리해 보기
 - 편집기(CodeMirror 6)로 고치기, 찾기 · 바꾸기
 - 저장하지 않은 편집 보존 — 앱을 종료해도 남고, 파일은 저장할 때만 바뀜
 - 파일별 기록
