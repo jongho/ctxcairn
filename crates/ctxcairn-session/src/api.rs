@@ -158,6 +158,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "cancel_job" => crate::remote::cancel_job(s),
         "auth_reset_remote" => crate::remote::auth_reset_remote(s, args(input)?),
         "dir_list" => crate::edit::dir_list(s, args(input)?),
+        "link_info" => crate::edit::link_info(s, args(input)?),
         "md_render" => crate::edit::md_render(s, args(input)?),
         "md_preview" => crate::edit::md_preview(args(input)?),
         "text_view" => crate::edit::text_view(s, args(input)?),

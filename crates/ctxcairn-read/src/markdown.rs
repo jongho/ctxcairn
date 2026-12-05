@@ -5,7 +5,9 @@
 //! Link and image addresses are not put in a tag's `href` or `src` either — they are written to `data-` attributes and
 //! the screen decides what to do on click. So merely opening a document never connects anywhere.
 
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
+use std::collections::HashMap;
+
+use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd, html};
 
 use crate::highlight::Highlighter;
 use crate::text::LineIndex;
@@ -155,28 +157,290 @@ fn plain(events: &[Event]) -> String {
     out.trim().to_owned()
 }
 
+#[derive(Default)]
+struct HtmlAllow {
+    kbd: usize,
+    sub: usize,
+    sup: usize,
+    details: usize,
+    summary: usize,
+}
+
+impl HtmlAllow {
+    fn close_remaining(&mut self, out: &mut Vec<Event<'_>>) {
+        let raw = |s: &'static str| Event::Html(CowStr::Borrowed(s));
+        for _ in 0..self.summary {
+            out.push(raw("</summary>"));
+        }
+        for _ in 0..self.details {
+            out.push(raw("</details>"));
+        }
+        for _ in 0..self.kbd {
+            out.push(raw("</kbd>"));
+        }
+        for _ in 0..self.sub {
+            out.push(raw("</sub>"));
+        }
+        for _ in 0..self.sup {
+            out.push(raw("</sup>"));
+        }
+        *self = Self::default();
+    }
+}
+
+/// Allows only known-safe, attribute-free formatting tags (`<br>`, `<kbd>`, `<sub>`, `<sup>`, `<details>`, `<summary>`).
+/// Everything else — including any tag carrying attributes like `onclick` or `ontoggle` — is kept as escaped text.
+fn emit_html_chunk<'a>(chunk: &str, out: &mut Vec<Event<'a>>, allow: &mut HtmlAllow) {
+    let mut rest = chunk;
+    while let Some(lt) = rest.find('<') {
+        if lt > 0 {
+            out.push(Event::Text(CowStr::from(rest[..lt].to_owned())));
+        }
+        let after = &rest[lt + 1..];
+        let Some(gt) = after.find('>') else {
+            out.push(Event::Text(CowStr::from(rest[lt..].to_owned())));
+            return;
+        };
+        let inner = &after[..gt];
+        if inner.contains('<') {
+            out.push(Event::Text(CowStr::Borrowed("<")));
+            rest = after;
+            continue;
+        }
+        let tag = inner.trim().to_ascii_lowercase();
+        let allowed = match tag.as_str() {
+            "br" | "br/" => Some("<br>"),
+            "kbd" => {
+                allow.kbd += 1;
+                Some("<kbd>")
+            }
+            "/kbd" if allow.kbd > 0 => {
+                allow.kbd -= 1;
+                Some("</kbd>")
+            }
+            "sub" => {
+                allow.sub += 1;
+                Some("<sub>")
+            }
+            "/sub" if allow.sub > 0 => {
+                allow.sub -= 1;
+                Some("</sub>")
+            }
+            "sup" => {
+                allow.sup += 1;
+                Some("<sup>")
+            }
+            "/sup" if allow.sup > 0 => {
+                allow.sup -= 1;
+                Some("</sup>")
+            }
+            "details" => {
+                allow.details += 1;
+                Some("<details>")
+            }
+            "details open" | "details open=\"\"" | "details open=\"open\"" => {
+                allow.details += 1;
+                Some("<details open>")
+            }
+            "/details" if allow.details > 0 => {
+                allow.details -= 1;
+                Some("</details>")
+            }
+            "summary" => {
+                allow.summary += 1;
+                Some("<summary>")
+            }
+            "/summary" if allow.summary > 0 => {
+                allow.summary -= 1;
+                Some("</summary>")
+            }
+            _ => None,
+        };
+        match allowed {
+            Some(safe) => out.push(Event::Html(CowStr::Borrowed(safe))),
+            None => out.push(Event::Text(CowStr::from(rest[lt..lt + 1 + gt + 1].to_owned()))),
+        }
+        rest = &after[gt + 1..];
+    }
+    if !rest.is_empty() {
+        out.push(Event::Text(CowStr::from(rest.to_owned())));
+    }
+}
+
+fn trim_autolink_tail(s: &str) -> &str {
+    let mut end = s.len();
+    loop {
+        let cur = &s[..end];
+        let Some(last) = cur.chars().next_back() else { break };
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"') {
+            end -= last.len_utf8();
+        } else if last == ')' {
+            let opens = cur.bytes().filter(|&b| b == b'(').count();
+            let closes = cur.bytes().filter(|&b| b == b')').count();
+            if closes > opens {
+                end -= 1;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    &s[..end]
+}
+
+fn valid_domain(host: &str) -> bool {
+    let mut labels = host.split('.');
+    let Some(first) = labels.next() else { return false };
+    let mut count = 1;
+    let valid_label = |l: &str| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !valid_label(first) {
+        return false;
+    }
+    let mut last = first;
+    for label in labels {
+        if !valid_label(label) {
+            return false;
+        }
+        last = label;
+        count += 1;
+    }
+    count >= 2 && last.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+fn match_autolink(s: &str) -> Option<(usize, String, usize)> {
+    let scan_end = |slice: &str| slice.find(|c: char| c.is_whitespace() || c == '<').unwrap_or(slice.len());
+    if s.starts_with("https://") || s.starts_with("http://") {
+        let raw = trim_autolink_tail(&s[..scan_end(s)]);
+        let scheme_len = if raw.starts_with("https://") { 8 } else { 7 };
+        let after = &raw[scheme_len..];
+        let host = after.split(['/', '?', '#']).next().unwrap_or_default();
+        if valid_domain(host) {
+            return Some((raw.len(), raw.to_owned(), raw.len()));
+        }
+        return None;
+    }
+    if s.starts_with("www.") {
+        let raw = trim_autolink_tail(&s[..scan_end(s)]);
+        let host = raw.split(['/', '?', '#']).next().unwrap_or_default();
+        if valid_domain(host) {
+            return Some((raw.len(), format!("https://{raw}"), raw.len()));
+        }
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut local_end = 0;
+    while local_end < bytes.len() && (bytes[local_end].is_ascii_alphanumeric() || matches!(bytes[local_end], b'.' | b'+' | b'-' | b'_')) {
+        local_end += 1;
+    }
+    if local_end == 0 {
+        return None;
+    }
+    if bytes.get(local_end) != Some(&b'@') {
+        return Some((0, String::new(), local_end));
+    }
+    let rest = &s[local_end + 1..];
+    let domain_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')).unwrap_or(rest.len());
+    let domain = rest[..domain_end].trim_end_matches('.');
+    if valid_domain(domain) {
+        let total = local_end + 1 + domain.len();
+        let email = &s[..total];
+        return Some((total, format!("mailto:{email}"), total));
+    }
+    Some((0, String::new(), local_end + 1))
+}
+
+fn emit_text_with_autolinks<'a>(text: CowStr<'a>, out: &mut Vec<Event<'a>>, in_link: bool) {
+    if in_link || (!text.contains("http://") && !text.contains("https://") && !text.contains("www.") && !text.contains('@')) {
+        out.push(Event::Text(text));
+        return;
+    }
+    let s = text.as_ref();
+    let mut cursor = 0;
+    let mut i = 0;
+    while i < s.len() {
+        let at_boundary = i == 0
+            || s[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '*' | '_' | '~'));
+        if at_boundary && let Some((len, href, advance)) = match_autolink(&s[i..]) {
+            if len > 0 {
+                if i > cursor {
+                    out.push(Event::Text(CowStr::from(s[cursor..i].to_owned())));
+                }
+                let shown = &s[i..i + len];
+                out.push(Event::Html(CowStr::from(format!(
+                    "<a class=\"md-link out\" data-href=\"{}\">{}</a>",
+                    escape(&href),
+                    escape(shown)
+                ))));
+                i += len;
+                cursor = i;
+                continue;
+            }
+            i += advance;
+            continue;
+        }
+        i += s[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    if cursor == 0 {
+        out.push(Event::Text(text));
+    } else if cursor < s.len() {
+        out.push(Event::Text(CowStr::from(s[cursor..].to_owned())));
+    }
+}
+
+fn alert_meta(kind: BlockQuoteKind) -> (&'static str, &'static str) {
+    match kind {
+        BlockQuoteKind::Note => ("note", "Note"),
+        BlockQuoteKind::Tip => ("tip", "Tip"),
+        BlockQuoteKind::Important => ("important", "Important"),
+        BlockQuoteKind::Warning => ("warning", "Warning"),
+        BlockQuoteKind::Caution => ("caution", "Caution"),
+    }
+}
+
 fn emit_inline_event<'a>(
     event: Event<'a>,
     iter: &mut dyn Iterator<Item = Event<'a>>,
     out: &mut Vec<Event<'a>>,
     links: &mut Vec<String>,
+    footnotes: &mut HashMap<String, usize>,
+    allow: &mut HtmlAllow,
     in_link: bool,
 ) {
     match event {
-        Event::Html(text) | Event::InlineHtml(text) => out.push(Event::Text(text)),
+        Event::Html(text) | Event::InlineHtml(text) => emit_html_chunk(&text, out, allow),
         Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
-        Event::Start(Tag::Link { dest_url, title, .. }) => emit_link(iter, &dest_url, &title, out, links, in_link),
+        Event::Text(text) => emit_text_with_autolinks(text, out, in_link),
+        Event::FootnoteReference(name) => {
+            let next = footnotes.len() + 1;
+            let num = *footnotes.entry(name.to_string()).or_insert(next);
+            let id = escape(&name);
+            if in_link {
+                out.push(Event::Html(CowStr::from(format!("<sup class=\"footnote-reference\">[{num}]</sup>"))));
+            } else {
+                out.push(Event::Html(CowStr::from(format!(
+                    "<sup class=\"footnote-reference\"><a class=\"md-link in\" data-path=\"#fn-{id}\">{num}</a></sup>"
+                ))));
+            }
+        }
+        Event::Start(Tag::Link { dest_url, title, .. }) => emit_link(iter, &dest_url, &title, out, links, footnotes, allow, in_link),
         Event::Start(Tag::Image { dest_url, title, .. }) => emit_image(iter, &dest_url, &title, out, in_link),
         other => out.push(other),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_link<'a>(
     iter: &mut dyn Iterator<Item = Event<'a>>,
     dest_url: &str,
     title: &str,
     out: &mut Vec<Event<'a>>,
     links: &mut Vec<String>,
+    footnotes: &mut HashMap<String, usize>,
+    allow: &mut HtmlAllow,
     in_link: bool,
 ) {
     let raw = |text: String| Event::Html(CowStr::from(text));
@@ -199,7 +463,7 @@ fn emit_link<'a>(
         if matches!(e, Event::End(TagEnd::Link)) {
             break;
         }
-        emit_inline_event(e, iter, out, links, true);
+        emit_inline_event(e, iter, out, links, footnotes, allow, true);
     }
     if !in_link {
         out.push(raw(if kind == Target::Refused { "</span>" } else { "</a>" }.to_owned()));
@@ -246,6 +510,154 @@ fn emit_image<'a>(
     }
 }
 
+enum FmValue {
+    Text(String),
+    List(Vec<String>),
+}
+
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    if s.len() >= 2 && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\''))) {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn parse_inline_list(s: &str) -> Option<Vec<String>> {
+    let inner = s.strip_prefix('[')?.strip_suffix(']')?;
+    let items: Vec<String> = inner.split(',').map(|p| unquote(p).to_owned()).filter(|p| !p.is_empty()).collect();
+    Some(items)
+}
+
+fn dedent_lines(lines: &[&str]) -> Vec<String> {
+    let indent = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start_matches([' ', '\t']).len())
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|l| if l.trim().is_empty() { String::new() } else { l.get(indent..).unwrap_or(l).to_owned() })
+        .collect()
+}
+
+/// Parses flat `key: value` / `key = value` frontmatter entries (including inline and block lists and block scalars).
+/// Returns `None` if the block contains syntax outside this subset so the caller can fall back to a code block.
+fn parse_frontmatter(kind: MetadataBlockKind, text: &str) -> Option<Vec<(String, FmValue)>> {
+    let sep = match kind {
+        MetadataBlockKind::YamlStyle => ':',
+        MetadataBlockKind::PlusesStyle => '=',
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut rows: Vec<(String, FmValue)> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            i += 1;
+            continue;
+        }
+        if line.starts_with([' ', '\t']) {
+            return None;
+        }
+        let (key, rest) = line.split_once(sep)?;
+        let key = key.trim();
+        if key.is_empty() {
+            return None;
+        }
+        if kind == MetadataBlockKind::YamlStyle && !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+            return None;
+        }
+        let val = rest.trim();
+        i += 1;
+        let mut extra: Vec<&str> = Vec::new();
+        while i < lines.len() {
+            let next = lines[i];
+            if next.trim().is_empty() {
+                if lines.get(i + 1).is_some_and(|after| {
+                    after.starts_with([' ', '\t']) || (kind == MetadataBlockKind::YamlStyle && val.is_empty() && after.starts_with("- "))
+                }) {
+                    extra.push("");
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            if next.starts_with([' ', '\t']) || (kind == MetadataBlockKind::YamlStyle && val.is_empty() && next.starts_with("- ")) {
+                extra.push(next);
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let value = if val.is_empty() && !extra.is_empty() {
+            let non_empty: Vec<&str> = extra.iter().copied().filter(|l| !l.trim().is_empty()).collect();
+            if !non_empty.is_empty() && non_empty.iter().all(|l| l.trim_start().starts_with("- ")) {
+                let items = non_empty.into_iter().map(|l| unquote(l.trim_start().trim_start_matches("- ")).to_owned()).collect();
+                FmValue::List(items)
+            } else {
+                FmValue::Text(dedent_lines(&extra).join("\n"))
+            }
+        } else if matches!(val, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
+            let dedented = dedent_lines(&extra);
+            let joined = if val.starts_with('>') {
+                dedented.into_iter().map(|l| if l.is_empty() { "\n".to_owned() } else { l }).collect::<Vec<_>>().join(" ")
+            } else {
+                dedented.join("\n")
+            };
+            FmValue::Text(joined.trim().to_owned())
+        } else if let Some(items) = parse_inline_list(val) {
+            FmValue::List(items)
+        } else if extra.is_empty() {
+            FmValue::Text(unquote(val).to_owned())
+        } else {
+            let mut parts = vec![unquote(val).to_owned()];
+            parts.extend(extra.into_iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()));
+            FmValue::Text(parts.join(" "))
+        };
+        rows.push((key.to_owned(), value));
+    }
+    (!rows.is_empty()).then_some(rows)
+}
+
+fn frontmatter(kind: MetadataBlockKind, text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    if let Some(rows) = parse_frontmatter(kind, text) {
+        let mut out = String::from("<div class=\"md-frontmatter\"><dl class=\"md-fm-list\">\n");
+        for (key, value) in rows {
+            out.push_str("<div class=\"md-fm-row\"><dt class=\"md-fm-key\">");
+            out.push_str(&escape(&key));
+            match value {
+                FmValue::Text(s) => {
+                    out.push_str("</dt><dd class=\"md-fm-val\">");
+                    out.push_str(&escape(&s));
+                }
+                FmValue::List(items) => {
+                    out.push_str("</dt><dd class=\"md-fm-val md-fm-tags\">");
+                    for item in items {
+                        out.push_str("<span class=\"md-fm-tag\">");
+                        out.push_str(&escape(&item));
+                        out.push_str("</span>");
+                    }
+                }
+            }
+            out.push_str("</dd></div>\n");
+        }
+        out.push_str("</dl></div>\n");
+        return Some(out);
+    }
+    let lang = match kind {
+        MetadataBlockKind::YamlStyle => "yaml",
+        MetadataBlockKind::PlusesStyle => "toml",
+    };
+    Some(code_block(lang, text))
+}
+
 pub fn render(source: &str) -> Rendered {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -253,9 +665,15 @@ pub fn render(source: &str) -> Rendered {
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_WIKILINKS);
+    options.insert(Options::ENABLE_GFM);
+    options.insert(Options::ENABLE_DEFINITION_LIST);
+    options.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
+    options.insert(Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS);
 
     let mut out: Vec<Event> = Vec::new();
     let mut rendered = Rendered::default();
+    let mut footnotes: HashMap<String, usize> = HashMap::new();
+    let mut html_allow = HtmlAllow::default();
     // Take offsets too — to tag each block with its line number in the source.
     let mut parser = Parser::new_ext(source, options).into_offset_iter().map(|(e, range)| (e, range.start));
     let raw = |text: String| Event::Html(CowStr::from(text));
@@ -277,7 +695,14 @@ pub fn render(source: &str) -> Rendered {
     while let Some((event, offset)) = parser.next() {
         // List items get it inside `<li>`. Only `<li>` belongs directly under `<ul>`.
         match &event {
-            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::CodeBlock(_) | Tag::Table(_) | Tag::BlockQuote(_))
+            Event::Start(
+                Tag::Paragraph
+                | Tag::Heading { .. }
+                | Tag::CodeBlock(_)
+                | Tag::Table(_)
+                | Tag::BlockQuote(_)
+                | Tag::DefinitionList,
+            )
             | Event::Rule => out.push(mark(line_at(offset))),
             Event::Start(Tag::Item) => {
                 let line = line_at(offset);
@@ -288,9 +713,37 @@ pub fn render(source: &str) -> Rendered {
             _ => {}
         }
         match event {
-            // HTML in the document is shown as text.
-            Event::Html(text) | Event::InlineHtml(text) => out.push(Event::Text(text)),
+            // HTML in the document is escaped unless it is a known-safe, attribute-free tag.
+            Event::Html(text) | Event::InlineHtml(text) => emit_html_chunk(&text, &mut out, &mut html_allow),
             Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
+            Event::Start(Tag::BlockQuote(Some(kind))) => {
+                let (cls, title) = alert_meta(kind);
+                out.push(raw(format!("<blockquote class=\"md-alert md-alert-{cls}\"><p class=\"md-alert-title\">{title}</p>\n")));
+            }
+            Event::End(TagEnd::BlockQuote(Some(_))) => out.push(raw("</blockquote>\n".to_owned())),
+            Event::Start(Tag::FootnoteDefinition(name)) => {
+                let next = footnotes.len() + 1;
+                let num = *footnotes.entry(name.to_string()).or_insert(next);
+                out.push(raw(format!(
+                    "<div class=\"footnote-definition\" id=\"fn-{}\"><sup class=\"footnote-definition-label\">{num}</sup>",
+                    escape(&name)
+                )));
+            }
+            Event::End(TagEnd::FootnoteDefinition) => out.push(raw("</div>\n".to_owned())),
+            Event::Start(Tag::MetadataBlock(kind)) => {
+                let mut text = String::new();
+                for (inner, _) in parser.by_ref() {
+                    match inner {
+                        Event::End(TagEnd::MetadataBlock(_)) => break,
+                        Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => text.push_str(&t),
+                        _ => {}
+                    }
+                }
+                if let Some(html) = frontmatter(kind, &text) {
+                    out.push(mark(line_at(offset)));
+                    out.push(raw(html));
+                }
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 let lang = match &kind {
                     CodeBlockKind::Fenced(lang) => lang.to_string(),
@@ -320,13 +773,13 @@ pub fn render(source: &str) -> Rendered {
                 out.push(raw(format!("<h{n} id=\"{id}\">")));
                 let mut iter = raw_inner.into_iter();
                 while let Some(e) = iter.next() {
-                    emit_inline_event(e, &mut iter, &mut out, &mut rendered.links, false);
+                    emit_inline_event(e, &mut iter, &mut out, &mut rendered.links, &mut footnotes, &mut html_allow, false);
                 }
                 out.push(raw(format!("</h{n}>\n")));
             }
             Event::Start(Tag::Link { dest_url, title, .. }) => {
                 let mut iter = (&mut parser).map(|(e, _)| e);
-                emit_link(&mut iter, &dest_url, &title, &mut out, &mut rendered.links, false);
+                emit_link(&mut iter, &dest_url, &title, &mut out, &mut rendered.links, &mut footnotes, &mut html_allow, false);
             }
             Event::Start(Tag::Image { dest_url, title, .. }) => {
                 let mut iter = (&mut parser).map(|(e, _)| e);
@@ -334,10 +787,11 @@ pub fn render(source: &str) -> Rendered {
             }
             other => {
                 let mut iter = (&mut parser).map(|(e, _)| e);
-                emit_inline_event(other, &mut iter, &mut out, &mut rendered.links, false);
+                emit_inline_event(other, &mut iter, &mut out, &mut rendered.links, &mut footnotes, &mut html_allow, false);
             }
         }
     }
+    html_allow.close_remaining(&mut out);
     html::push_html(&mut rendered.html, out.into_iter());
     rendered
 }
@@ -404,6 +858,81 @@ mod tests {
         assert_eq!(html.matches("<a ").count(), 2, "only the heading remote-image link and outer badge link:\n{html}");
         assert_eq!(html.matches("</a>").count(), 2, "matching closing tags:\n{html}");
         assert!(html.contains("<span class=\"md-remote-image\">"), "{html}");
+    }
+
+    #[test]
+    fn yaml_and_toml_frontmatter_render_as_property_cards_without_polluting_headings() {
+        let doc = "---\nname: font-analysis\ndescription: Analyze <script>alert(1)</script> fonts\ntags:\n  - font\n  - obsidian\n---\n\n# 폰트 분석\n\n본문입니다.\n";
+        let r = render(doc);
+        assert_eq!(r.headings.len(), 1);
+        assert_eq!(r.headings[0].text, "폰트 분석");
+        assert!(r.html.contains("class=\"md-frontmatter\""), "{}", r.html);
+        assert!(r.html.contains("<dt class=\"md-fm-key\">name</dt><dd class=\"md-fm-val\">font-analysis</dd>"), "{}", r.html);
+        assert!(r.html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{}", r.html);
+        assert!(!r.html.contains("<script>"), "{}", r.html);
+        assert!(r.html.contains("<span class=\"md-fm-tag\">font</span><span class=\"md-fm-tag\">obsidian</span>"), "{}", r.html);
+        assert!(!r.html.contains("<h2"), "frontmatter must not turn into a setext heading:\n{}", r.html);
+
+        let toml = "+++\ntitle = \"Demo\"\ntags = [\"a\", \"b\"]\n+++\n\n# 제목\n";
+        let r = render(toml);
+        assert_eq!(r.headings.len(), 1);
+        assert!(r.html.contains("<dt class=\"md-fm-key\">title</dt><dd class=\"md-fm-val\">Demo</dd>"), "{}", r.html);
+        assert!(r.html.contains("<span class=\"md-fm-tag\">a</span><span class=\"md-fm-tag\">b</span>"), "{}", r.html);
+    }
+
+    #[test]
+    fn gfm_alerts_autolinks_safe_html_and_definitions() {
+        let doc = r#"> [!NOTE]
+> 참고 내용
+
+> [!TIP]
+> 팁 내용
+
+> [!IMPORTANT]
+> 중요 내용
+
+> [!WARNING]
+> 경고 내용
+
+> [!CAUTION]
+> 주의 내용
+
+주소 (https://example.test/a). 와 www.example.test/docs 그리고 hana@example.test 및 `https://code.example.test` 끝.
+
+<kbd>Ctrl</kbd> + H<sub>2</sub>O + x<sup>2</sup><br>
+
+<details><summary>더 보기</summary>
+
+숨은 문단
+
+</details>
+
+<kbd onclick="alert(1)">차단</kbd>
+
+용어
+  : 뜻
+
+각주[^n1]
+
+[^n1]: 설명
+"#;
+        let r = render(doc);
+        for cls in ["note", "tip", "important", "warning", "caution"] {
+            assert!(r.html.contains(&format!("md-alert-{cls}")), "missing {cls}:\n{}", r.html);
+        }
+        assert!(r.html.contains("<a class=\"md-link out\" data-href=\"https://example.test/a\">https://example.test/a</a>)."), "{}", r.html);
+        assert!(r.html.contains("<a class=\"md-link out\" data-href=\"https://www.example.test/docs\">www.example.test/docs</a>"), "{}", r.html);
+        assert!(r.html.contains("<a class=\"md-link out\" data-href=\"mailto:hana@example.test\">hana@example.test</a>"), "{}", r.html);
+        assert!(r.html.contains("<code>https://code.example.test</code>"), "code span must not be autolinked:\n{}", r.html);
+        assert!(r.html.contains("<kbd>Ctrl</kbd>") && r.html.contains("<sub>2</sub>") && r.html.contains("<sup>2</sup>") && r.html.contains("<br>"), "{}", r.html);
+        assert!(r.html.contains("<details><summary>더 보기</summary>"), "{}", r.html);
+        assert!(r.html.contains("</details>"), "{}", r.html);
+        assert!(r.html.contains("&lt;kbd onclick=\"alert(1)\"&gt;"), "{}", r.html);
+        assert!(r.html.contains("<dl>") && r.html.contains("<dt>용어</dt>") && r.html.contains("<dd>뜻</dd>"), "{}", r.html);
+        assert!(r.html.contains("data-path=\"#fn-n1\"") && r.html.contains("id=\"fn-n1\""), "{}", r.html);
+        for tag in tags(&r.html) {
+            assert!(!tag.contains(" href=") && !tag.contains(" on"), "<{tag}> in:\n{}", r.html);
+        }
     }
 
     /// Tags in the HTML (inside angle brackets). A `&lt;` turned into text is not a tag.
