@@ -2709,11 +2709,12 @@ button.tree-refresh.turning .icon {
 
 /* ── Symbolic link info view ─────────────────────────────── */
 
+/* The binary file info view below shares this layout, so both cards start at the same spot. */
 .symlink-view {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 28px;
+  padding: 24px 28px;
   user-select: text;
   -webkit-user-select: text;
 }
@@ -2750,7 +2751,7 @@ button.tree-refresh.turning .icon {
 
 .symlink-row {
   display: grid;
-  grid-template-columns: minmax(90px, max-content) 1fr;
+  grid-template-columns: minmax(100px, max-content) 1fr;
   gap: 8px 16px;
   padding: 8px 16px;
   align-items: center;
@@ -2848,11 +2849,10 @@ button.tree-refresh.turning .icon {
   font-size: 15px;
 }
 
-.binary-summary {
+.binary-note {
   margin: 0;
   color: var(--dim);
-  font-family: var(--mono);
-  font-size: 12px;
+  font-size: 12.5px;
   overflow-wrap: break-word;
 }
 
