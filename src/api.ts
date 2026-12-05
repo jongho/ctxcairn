@@ -190,7 +190,7 @@ export const api = {
   dirList: (session: number, path: string) => rpc<{ entries: DirEntryDto[]; truncated: boolean }>("dir_list", { session, path }),
   linkInfo: (session: number, path: string) => rpc<LinkInfo | null>("link_info", { session, path }),
   mdRender: (session: number, path: string) => rpc<MdRendered>("md_render", { session, path }),
-  mdPreview: (session: number, text: string) => rpc<MdRendered>("md_preview", { session, text }),
+  mdPreview: (session: number, text: string, html = false) => rpc<MdRendered>("md_preview", { session, text, html }),
   textView: (session: number, path: string, pretty: boolean) => rpc<TextView>("text_view", { session, path, pretty }),
   textRead: (session: number, path: string) => rpc<TextFile>("text_read", { session, path }),
   textWrite: (session: number, input: { path: string; text: string; encoding: string; eol: string; bom: boolean; token: string; force?: boolean }) =>

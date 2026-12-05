@@ -46,7 +46,7 @@ It stays responsive on large repositories and needs no sign-in.
 
 **Edit mode**
 
-- Working-folder file tree, Markdown preview, pretty view for JSON and XML
+- Working-folder file tree, Markdown and HTML preview (HTML shown as a clean reading view), pretty view for JSON and XML
 - Editing with an editor (CodeMirror 6), find and replace
 - Unsaved edits kept across restarts — files change only when you save
 - Per-file change history
