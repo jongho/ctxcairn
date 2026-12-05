@@ -160,6 +160,7 @@ export default function App() {
     changed: "error.changed",
     "no-worktree": "error.noWorktree",
     "not-found": "error.notFound",
+    "unreadable-link": "error.unreadableLink",
     io: "error.io",
     encoding: "error.encoding",
     "too-large": "error.tooLarge",

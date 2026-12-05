@@ -87,6 +87,66 @@ pub(crate) fn inside(session: &Session, rel: &str) -> Api<PathBuf> {
     Ok(full)
 }
 
+/// Where reading `rel` (already checked by `inside`, at `path`) should look when it is, or goes through, a symbolic link
+/// Windows can't follow (see `ctxcairn_write::links`): the path the links lead to, so they open as they do on Linux —
+/// a linked file shows its target, a linked folder lists the folder it points to. Each link's target is the one git
+/// recorded, used only while the link's size still matches it. Any other path comes back as it is.
+pub(crate) fn follow(session: &Session, rel: &str, path: PathBuf) -> Api<(String, PathBuf)> {
+    let rel = rel.trim_matches('/');
+    // Only such links make a path in the working folder impossible to open; anything that opens is left alone.
+    if !cfg!(windows) || std::fs::metadata(&path).is_ok() {
+        return Ok((rel.to_owned(), path));
+    }
+    let root = workdir(session)?;
+    let mut rest: std::collections::VecDeque<String> = rel.split('/').filter(|p| !p.is_empty()).map(str::to_owned).collect();
+    let mut done: Vec<String> = Vec::new();
+    let mut hops = 0;
+    while let Some(part) = rest.pop_front() {
+        done.push(part);
+        let here = done.join("/");
+        let Some(size) = ctxcairn_write::links::unfollowable(&root.join(&here)) else { continue };
+        // A link may lead to another link. Stop well before a loop would matter.
+        hops += 1;
+        if hops > 8 {
+            return Err(bad(format!("too many symbolic links: {rel}")));
+        }
+        let target = session
+            .git
+            .as_ref()
+            .and_then(|git| ctxcairn_write::links::recorded_target(git, &here))
+            .filter(|t| t.len() as u64 == size)
+            .ok_or_else(|| ApiError::new("unreadable-link", format!("{here}: a symbolic link Windows can't follow")))?;
+        let dest = link_destination(&here, &target).ok_or_else(|| bad(format!("the path points outside the working tree: {here} → {target}")))?;
+        rest = dest.split('/').map(str::to_owned).chain(rest).collect();
+        done.clear();
+    }
+    if hops == 0 {
+        return Ok((rel.to_owned(), path));
+    }
+    let followed = done.join("/");
+    let path = inside(session, &followed)?;
+    Ok((followed, path))
+}
+
+/// The working-folder path a link at `link` with `target` points to, or `None` if it leaves the working folder.
+fn link_destination(link: &str, target: &str) -> Option<String> {
+    if target.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = link.split('/').collect();
+    parts.pop();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 /// The path with symbolic links resolved. Paths compared with each other use this one spelling: git writes real paths
 /// for worktrees, while the repository may be opened through a link (a linked home or workspace folder, `/tmp` on
 /// macOS), and `inside` hands out paths under the real working folder.
@@ -142,7 +202,7 @@ fn ignored(session: &Session, paths: &[String]) -> HashSet<String> {
 
 /// Reads one level of a folder. Folders first, then by name.
 pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
-    let dir = inside(session, &input.path)?;
+    let (_, dir) = follow(session, &input.path, inside(session, &input.path)?)?;
     let prefix = input.path.trim_matches('/');
     let nested = nested_worktrees(session);
     let mut entries = Vec::new();
@@ -158,10 +218,11 @@ pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
             break;
         }
         let kind = entry.file_type().ok();
-        let symlink = kind.is_some_and(|k| k.is_symlink());
-        // For a link, check whether its target is a folder. Expanding it is checked again by `inside`.
-        let is_dir = if symlink { entry.path().is_dir() } else { kind.is_some_and(|k| k.is_dir()) };
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let symlink = kind.is_some_and(|k| k.is_symlink());
+        // For a link, check whether its target is a folder — through `follow` for a WSL link Windows can't follow.
+        // Expanding it is checked again by `inside`.
+        let is_dir = if symlink { follow(session, &path, entry.path()).is_ok_and(|(_, p)| p.is_dir()) } else { kind.is_some_and(|k| k.is_dir()) };
         let worktree = if is_dir { nested.iter().find(|w| w.as_path() == entry.path()).map(|w| w.display().to_string()) } else { None };
         entries.push(DirEntryDto { name, path, dir: is_dir, symlink, ignored: false, worktree });
     }
@@ -202,7 +263,7 @@ fn token_of(path: &Path) -> String {
 
 /// Converts Markdown into HTML for preview.
 pub fn md_render(session: &Session, input: PathIn) -> Api<Value> {
-    let path = inside(session, &input.path)?;
+    let (_, path) = follow(session, &input.path, inside(session, &input.path)?)?;
     let size = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?.len();
     if size > MAX_MD_BYTES {
         return Err(ApiError::new("too-large", format!("too large to preview ({size} bytes)")));
@@ -232,7 +293,7 @@ pub struct ViewIn {
 /// The normal view (file viewer) fetches only visible lines and so opens even 100 MB files. This command returns
 /// the whole text at once, so size is limited. Past the limit only the reason is returned and the screen stays in the normal view.
 pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
-    let path = inside(session, &input.path)?;
+    let (_, path) = follow(session, &input.path, inside(session, &input.path)?)?;
     let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
     if meta.is_dir() {
         return Err(bad("is a folder"));
@@ -293,10 +354,10 @@ const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 /// Reads a text file for editing. If it can't be edited, the reason comes along (viewing still works).
 pub fn text_read(session: &Session, input: PathIn) -> Api<Value> {
-    let path = inside(session, &input.path)?;
-    let mut file = read_text(&path, &input.path)?;
+    let (rel, path) = follow(session, &input.path, inside(session, &input.path)?)?;
+    let mut file = read_text(&path, &rel)?;
     if file.reason.is_empty() {
-        fill_eol(session, &path, &input.path, &mut file);
+        fill_eol(session, &path, &rel, &mut file);
     }
     json(file)
 }
@@ -599,10 +660,12 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Saves text, keeping the encoding, line endings, and BOM it was opened with.
 pub fn text_write(session: &Session, input: WriteIn) -> Api<Value> {
     let path = inside(session, &input.path)?;
-    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) || ctxcairn_write::links::unfollowable(&path).is_some() {
         // Overwriting a link turns it into a regular file. Editing the file it points to would be surprising too.
         return Err(bad("symbolic links are not edited"));
     }
+    // A file inside a linked folder Windows can't follow is saved where the folder link leads.
+    let (_, path) = follow(session, &input.path, path)?;
     if path.is_dir() {
         return Err(bad("is a folder"));
     }
@@ -1153,4 +1216,18 @@ pub fn open_external(input: UrlIn) -> Api<Value> {
     let mut command = std::process::Command::new("xdg-open");
     command.arg(url).spawn().map_err(|e| ApiError::new("io", format!("could not open the browser: {e}")))?;
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_destination;
+
+    #[test]
+    fn link_targets_resolve_inside_the_working_folder() {
+        assert_eq!(link_destination("GEMINI.md", "AGENTS.md").as_deref(), Some("AGENTS.md"));
+        assert_eq!(link_destination("docs/a/link.md", "../b/./x.md").as_deref(), Some("docs/b/x.md"));
+        assert_eq!(link_destination("sub/link.md", "../AGENTS.md").as_deref(), Some("AGENTS.md"));
+        assert_eq!(link_destination("link.md", "../outside.md"), None);
+        assert_eq!(link_destination("link.md", "/etc/passwd"), None);
+    }
 }
