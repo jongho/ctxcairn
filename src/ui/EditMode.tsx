@@ -665,6 +665,8 @@ export default function EditMode(props: Props) {
     (viewText()?.path === x.path &&
       (viewText()!.data.reason === "binary" || (viewText()!.data.reason === "too-large" && !viewText()!.data.format))) ||
     (fileKind()?.path === x.path && (fileKind()!.kind === "binary" || fileKind()!.kind === "image"));
+  /// The view is showing a binary file's info card (not an image preview). Gets a "Binary file" badge next to the path.
+  const isBinaryFile = (x: Tab) => fileKind()?.path === x.path && fileKind()!.kind === "binary";
   /// Whether the current tab must be read whole for display. Not applicable to Markdown, which has a rendered view.
   const wantsWhole = () => {
     const x = tab();
@@ -2214,7 +2216,10 @@ export default function EditMode(props: Props) {
                 {x().path}
               </span>
               <Show when={x().link}>
-                <span class="edit-readonly">{t("edit.symlinkReadonly")}</span>
+                <span class="edit-readonly">{t("edit.symlinkBadge")}</span>
+              </Show>
+              <Show when={!x().link && isBinaryFile(x())}>
+                <span class="edit-readonly">{t("file.binaryTitle")}</span>
               </Show>
               <Show when={!x().link && !isBinary(x())}>
                 <div class="segmented" role="group">
@@ -2243,7 +2248,8 @@ export default function EditMode(props: Props) {
                   </For>
                 </div>
               </Show>
-              <Show when={x().file?.reason}>{(reason) => <span class="edit-readonly">{t(REASONS[reason()] ?? "edit.reason.binary")}</span>}</Show>
+              {/* A binary file already carries its own badge. */}
+              <Show when={!isBinaryFile(x()) && x().file?.reason}>{(reason) => <span class="edit-readonly">{t(REASONS[reason()] ?? "edit.reason.binary")}</span>}</Show>
               {/* Wrap and pretty view are meaningless for images and binaries. The buttons aren't offered. */}
               <Show when={x().mode === "view" && !x().md && !x().link && !isBinary(x())}>
                 <button type="button" class="secondary small-button" classList={{ on: settings.viewWrap }} title={t("edit.wrapHint")} onClick={() => setSettings("viewWrap", (v) => !v)}>
