@@ -3638,20 +3638,59 @@ button.tree-refresh.turning .icon {
   align-items: center;
 }
 
-/* Keep scrolling settings rows from shrinking vertically and unify combo-box height and minimum width. */
+/* Keep scrolling settings rows from shrinking vertically and unify controls and typography inside Settings. */
 .dialog.settings > * {
   flex-shrink: 0;
 }
 
-.dialog.settings select {
-  flex: none;
+.dialog.settings select,
+.dialog.settings input:not([type="checkbox"]) {
   height: 28px;
   min-height: 28px;
   max-height: 28px;
-  min-width: 112px;
   padding: 0 8px;
   font-size: 12px;
   line-height: 26px;
+}
+
+.dialog.settings select {
+  flex: none;
+  min-width: 112px;
+}
+
+.dialog.settings button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  min-height: 28px;
+  max-height: 28px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.dialog.settings button.small-button,
+.dialog.settings button.secondary {
+  padding: 0 10px;
+}
+
+.dialog.settings button.quiet {
+  padding: 0 8px;
+}
+
+.dialog.settings small {
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.dialog.settings small code {
+  font-size: inherit;
+}
+
+.dialog.settings .notice,
+.dialog.settings .git-install {
+  font-size: 12px;
 }
 
 /* Git program path in settings: label and hint on top, input row below, then what is in use. */
