@@ -216,10 +216,19 @@ fn ignored(session: &Session, paths: &[String]) -> HashSet<String> {
 
 /// Reads one level of a folder. Folders first, then by name.
 pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
-    let (_, dir) = follow(session, &input.path, inside(session, &input.path)?)?;
+    let (dir_rel, dir) = follow(session, &input.path, inside(session, &input.path)?)?;
     let prefix = input.path.trim_matches('/');
     let nested = nested_worktrees(session);
-    let mut entries = Vec::new();
+    struct RawEntry {
+        name: String,
+        path: String,
+        entry_path: PathBuf,
+        kind: Option<std::fs::FileType>,
+        symlink: bool,
+        unfollowable_size: Option<u64>,
+        git_rel: Option<String>,
+    }
+    let mut raw = Vec::new();
     let mut truncated = false;
     for entry in std::fs::read_dir(&dir).map_err(|e| io(&input.path, e))? {
         let Ok(entry) = entry else { continue };
@@ -227,18 +236,53 @@ pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
         if name.eq_ignore_ascii_case(".git") {
             continue;
         }
-        if entries.len() >= MAX_DIR_ENTRIES {
+        if raw.len() >= MAX_DIR_ENTRIES {
             truncated = true;
             break;
         }
         let kind = entry.file_type().ok();
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         let symlink = kind.is_some_and(|k| k.is_symlink());
-        // For a link, check whether its target is a folder — through `follow` for a WSL link Windows can't follow.
-        // Expanding it is checked again by `inside`.
-        let is_dir = if symlink { follow(session, &path, entry.path()).is_ok_and(|(_, p)| p.is_dir()) } else { kind.is_some_and(|k| k.is_dir()) };
-        let worktree = if is_dir { nested.iter().find(|w| w.as_path() == entry.path()).map(|w| w.display().to_string()) } else { None };
-        entries.push(DirEntryDto { name, path, dir: is_dir, symlink, ignored: false, worktree });
+        let entry_path = entry.path();
+        let unfollowable_size = if symlink && std::fs::metadata(&entry_path).is_err() {
+            ctxcairn_write::links::unfollowable(&entry_path)
+        } else {
+            None
+        };
+        let git_rel = unfollowable_size.map(|_| if dir_rel.is_empty() { name.clone() } else { format!("{dir_rel}/{name}") });
+        raw.push(RawEntry { name, path, entry_path, kind, symlink, unfollowable_size, git_rel });
+    }
+    let link_rels: Vec<&str> = raw.iter().filter_map(|e| e.git_rel.as_deref()).collect();
+    let targets = if link_rels.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        session.git.as_ref().map(|git| ctxcairn_write::links::recorded_targets(git, &link_rels)).unwrap_or_default()
+    };
+    let mut entries = Vec::with_capacity(raw.len());
+    for item in raw {
+        let is_dir = if !item.symlink {
+            item.kind.is_some_and(|k| k.is_dir())
+        } else if std::fs::metadata(&item.entry_path).is_ok() {
+            item.entry_path.is_dir()
+        } else if let (Some(size), Some(git_rel)) = (item.unfollowable_size, item.git_rel.as_deref()) {
+            // For a link Windows can't follow, check whether its target is a folder from the batched index lookup.
+            targets
+                .get(git_rel)
+                .filter(|t| t.len() as u64 == size)
+                .and_then(|target| link_destination(git_rel, target))
+                .and_then(|dest| inside(session, &dest).ok().map(|p| (dest, p)))
+                .is_some_and(|(dest, dest_path)| {
+                    if std::fs::metadata(&dest_path).is_ok() {
+                        dest_path.is_dir()
+                    } else {
+                        follow(session, &dest, dest_path).is_ok_and(|(_, p)| p.is_dir())
+                    }
+                })
+        } else {
+            false
+        };
+        let worktree = if is_dir { nested.iter().find(|w| w.as_path() == item.entry_path).map(|w| w.display().to_string()) } else { None };
+        entries.push(DirEntryDto { name: item.name, path: item.path, dir: is_dir, symlink: item.symlink, ignored: false, worktree });
     }
     // Asked without a trailing `/`: git still finds out a folder is one and applies folder-only rules, while a blank
     // line in a CRLF `.gitignore` (the usual checkout on Windows) becomes an empty rule that matches every path asked
