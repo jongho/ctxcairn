@@ -412,7 +412,12 @@ pub fn link_info(session: &Session, input: PathIn) -> Api<Value> {
     }
     let root = dunce::canonicalize(workdir(session)?).map_err(|e| io("", e))?;
     let (leaf_rel, leaf_path) = resolve_leaf(session, &root, rel)?;
-    let meta = std::fs::symlink_metadata(&leaf_path).map_err(|e| io(&input.path, e))?;
+    // A file that is gone is not a link: the caller's own read reports the missing file the way it always has.
+    let meta = match std::fs::symlink_metadata(&leaf_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return json(None::<LinkInfo>),
+        Err(e) => return Err(io(&input.path, e)),
+    };
     let is_link = meta.file_type().is_symlink() || ctxcairn_write::links::unfollowable(&leaf_path).is_some();
     if !is_link {
         return json(None::<LinkInfo>);
@@ -1552,6 +1557,8 @@ mod tests {
         let session = mgr.open(repo_dir.to_str().unwrap()).unwrap();
 
         assert!(link_info(&session, PathIn { path: "real.txt".into() }).unwrap().is_null());
+        assert!(link_info(&session, PathIn { path: "gone.txt".into() }).unwrap().is_null());
+        assert!(link_info(&session, PathIn { path: "gone/deeper.md".into() }).unwrap().is_null());
 
         let direct = link_info(&session, PathIn { path: "link.txt".into() }).unwrap();
         assert_eq!((direct["resolved"].as_str(), direct["exists"].as_bool(), direct["dir"].as_bool(), direct["size"].as_u64(), direct["reason"].as_str()), (Some("real.txt"), Some(true), Some(false), Some(5), Some("")));

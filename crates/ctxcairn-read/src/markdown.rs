@@ -157,40 +157,51 @@ fn plain(events: &[Event]) -> String {
     out.trim().to_owned()
 }
 
+/// Allowed tags still open, innermost last, each with whether it was opened by inline HTML (inside a paragraph-like block).
+///
+/// Tags opened by inline HTML are closed when that block ends, so an unmatched `<details>` written in prose cannot swallow
+/// the rest of the document. Tags opened by an HTML block stay open across blocks, so the usual
+/// `<details>` … Markdown … `</details>` layout keeps working. Anything still open is closed at the end of the document.
 #[derive(Default)]
 struct HtmlAllow {
-    kbd: usize,
-    sub: usize,
-    sup: usize,
-    details: usize,
-    summary: usize,
+    open: Vec<(&'static str, bool)>,
 }
 
 impl HtmlAllow {
+    /// Whether a closing tag matches something open. Removes the innermost match.
+    fn close(&mut self, name: &str) -> bool {
+        match self.open.iter().rposition(|(n, _)| *n == name) {
+            Some(i) => {
+                self.open.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn push_closers(out: &mut Vec<Event<'_>>, names: impl Iterator<Item = &'static str>) {
+        for name in names {
+            out.push(Event::Html(CowStr::from(format!("</{name}>"))));
+        }
+    }
+
+    /// Closes, innermost first, the tags inline HTML opened in the block that is ending.
+    fn close_inline(&mut self, out: &mut Vec<Event<'_>>) {
+        if self.open.iter().any(|(_, inline)| *inline) {
+            Self::push_closers(out, self.open.iter().rev().filter(|(_, inline)| *inline).map(|(n, _)| *n));
+            self.open.retain(|(_, inline)| !inline);
+        }
+    }
+
     fn close_remaining(&mut self, out: &mut Vec<Event<'_>>) {
-        let raw = |s: &'static str| Event::Html(CowStr::Borrowed(s));
-        for _ in 0..self.summary {
-            out.push(raw("</summary>"));
-        }
-        for _ in 0..self.details {
-            out.push(raw("</details>"));
-        }
-        for _ in 0..self.kbd {
-            out.push(raw("</kbd>"));
-        }
-        for _ in 0..self.sub {
-            out.push(raw("</sub>"));
-        }
-        for _ in 0..self.sup {
-            out.push(raw("</sup>"));
-        }
-        *self = Self::default();
+        Self::push_closers(out, self.open.drain(..).rev().map(|(n, _)| n));
     }
 }
 
 /// Allows only known-safe, attribute-free formatting tags (`<br>`, `<kbd>`, `<sub>`, `<sup>`, `<details>`, `<summary>`).
 /// Everything else — including any tag carrying attributes like `onclick` or `ontoggle` — is kept as escaped text.
-fn emit_html_chunk<'a>(chunk: &str, out: &mut Vec<Event<'a>>, allow: &mut HtmlAllow) {
+/// `inline` says the chunk is inline HTML inside a paragraph-like block rather than an HTML block.
+fn emit_html_chunk<'a>(chunk: &str, out: &mut Vec<Event<'a>>, allow: &mut HtmlAllow, inline: bool) {
     let mut rest = chunk;
     while let Some(lt) = rest.find('<') {
         if lt > 0 {
@@ -208,53 +219,28 @@ fn emit_html_chunk<'a>(chunk: &str, out: &mut Vec<Event<'a>>, allow: &mut HtmlAl
             continue;
         }
         let tag = inner.trim().to_ascii_lowercase();
-        let allowed = match tag.as_str() {
-            "br" | "br/" => Some("<br>"),
-            "kbd" => {
-                allow.kbd += 1;
-                Some("<kbd>")
-            }
-            "/kbd" if allow.kbd > 0 => {
-                allow.kbd -= 1;
-                Some("</kbd>")
-            }
-            "sub" => {
-                allow.sub += 1;
-                Some("<sub>")
-            }
-            "/sub" if allow.sub > 0 => {
-                allow.sub -= 1;
-                Some("</sub>")
-            }
-            "sup" => {
-                allow.sup += 1;
-                Some("<sup>")
-            }
-            "/sup" if allow.sup > 0 => {
-                allow.sup -= 1;
-                Some("</sup>")
-            }
-            "details" => {
-                allow.details += 1;
-                Some("<details>")
-            }
-            "details open" | "details open=\"\"" | "details open=\"open\"" => {
-                allow.details += 1;
-                Some("<details open>")
-            }
-            "/details" if allow.details > 0 => {
-                allow.details -= 1;
-                Some("</details>")
-            }
-            "summary" => {
-                allow.summary += 1;
-                Some("<summary>")
-            }
-            "/summary" if allow.summary > 0 => {
-                allow.summary -= 1;
-                Some("</summary>")
-            }
+        let opening = match tag.as_str() {
+            "kbd" => Some(("kbd", "<kbd>")),
+            "sub" => Some(("sub", "<sub>")),
+            "sup" => Some(("sup", "<sup>")),
+            "details" => Some(("details", "<details>")),
+            "details open" | "details open=\"\"" | "details open=\"open\"" => Some(("details", "<details open>")),
+            "summary" => Some(("summary", "<summary>")),
             _ => None,
+        };
+        let allowed = if let Some((name, html)) = opening {
+            allow.open.push((name, inline));
+            Some(html)
+        } else {
+            match tag.as_str() {
+                "br" | "br/" => Some("<br>"),
+                "/kbd" if allow.close("kbd") => Some("</kbd>"),
+                "/sub" if allow.close("sub") => Some("</sub>"),
+                "/sup" if allow.close("sup") => Some("</sup>"),
+                "/details" if allow.close("details") => Some("</details>"),
+                "/summary" if allow.close("summary") => Some("</summary>"),
+                _ => None,
+            }
         };
         match allowed {
             Some(safe) => out.push(Event::Html(CowStr::Borrowed(safe))),
@@ -411,7 +397,8 @@ fn emit_inline_event<'a>(
     in_link: bool,
 ) {
     match event {
-        Event::Html(text) | Event::InlineHtml(text) => emit_html_chunk(&text, out, allow),
+        Event::Html(text) => emit_html_chunk(&text, out, allow, false),
+        Event::InlineHtml(text) => emit_html_chunk(&text, out, allow, true),
         Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
         Event::Text(text) => emit_text_with_autolinks(text, out, in_link),
         Event::FootnoteReference(name) => {
@@ -712,9 +699,26 @@ pub fn render(source: &str) -> Rendered {
             }
             _ => {}
         }
+        // A block ending closes what its inline HTML left open.
+        if let Event::End(end) = &event
+            && !matches!(
+                end,
+                TagEnd::Emphasis
+                    | TagEnd::Strong
+                    | TagEnd::Strikethrough
+                    | TagEnd::Superscript
+                    | TagEnd::Subscript
+                    | TagEnd::Link
+                    | TagEnd::Image
+                    | TagEnd::HtmlBlock
+            )
+        {
+            html_allow.close_inline(&mut out);
+        }
         match event {
             // HTML in the document is escaped unless it is a known-safe, attribute-free tag.
-            Event::Html(text) | Event::InlineHtml(text) => emit_html_chunk(&text, &mut out, &mut html_allow),
+            Event::Html(text) => emit_html_chunk(&text, &mut out, &mut html_allow, false),
+            Event::InlineHtml(text) => emit_html_chunk(&text, &mut out, &mut html_allow, true),
             Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
             Event::Start(Tag::BlockQuote(Some(kind))) => {
                 let (cls, title) = alert_meta(kind);
@@ -775,6 +779,7 @@ pub fn render(source: &str) -> Rendered {
                 while let Some(e) = iter.next() {
                     emit_inline_event(e, &mut iter, &mut out, &mut rendered.links, &mut footnotes, &mut html_allow, false);
                 }
+                html_allow.close_inline(&mut out);
                 out.push(raw(format!("</h{n}>\n")));
             }
             Event::Start(Tag::Link { dest_url, title, .. }) => {
@@ -878,6 +883,21 @@ mod tests {
         assert_eq!(r.headings.len(), 1);
         assert!(r.html.contains("<dt class=\"md-fm-key\">title</dt><dd class=\"md-fm-val\">Demo</dd>"), "{}", r.html);
         assert!(r.html.contains("<span class=\"md-fm-tag\">a</span><span class=\"md-fm-tag\">b</span>"), "{}", r.html);
+    }
+
+    #[test]
+    fn unclosed_inline_html_tags_close_with_their_block() {
+        let r = render("Use <details> to fold, <sup>a <sub>b here.\n\n# Next\n\nAfter\n");
+        let closed = r.html.find("<sub>b here.</sub></sup></details></p>").unwrap_or_else(|| panic!("{}", r.html));
+        assert!(closed < r.html.find("<h1").unwrap(), "{}", r.html);
+        assert_eq!(r.html.matches("</details>").count(), 1, "{}", r.html);
+
+        // An HTML-block `<details>` still spans the Markdown inside it.
+        let r = render("<details>\n<summary>More</summary>\n\nHidden **text**\n\n</details>\n\nShown\n");
+        let hidden = r.html.find("<strong>text</strong>").unwrap();
+        let end = r.html.find("</details>").unwrap();
+        assert!(hidden < end && end < r.html.find("Shown").unwrap(), "{}", r.html);
+        assert_eq!(r.html.matches("</details>").count(), 1, "{}", r.html);
     }
 
     #[test]
