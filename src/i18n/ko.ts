@@ -442,6 +442,8 @@ export const ko = {
   "edit.wrapHint": "긴 줄을 창 너비에 맞춰 줄 바꿈합니다. 파일은 바뀌지 않습니다.",
   "edit.pretty": "정리해 보기",
   "edit.prettyHint": "JSON · XML 은 들여쓰기를 맞추고, YAML 은 그대로 둔 채 색과 접기를 적용해 보여 줍니다. 파일은 바뀌지 않습니다.",
+  "edit.grid": "격자 배경",
+  "edit.gridHint": "편집 상태의 에디터 배경에 은은한 격자 무늬를 표시합니다.",
   "edit.prettyFailed": "정리하지 못했습니다 — {why}",
   "edit.wholeTooLarge": "파일이 커서 기본 보기로 표시합니다 (5MB 초과)",
   "edit.files": "탐색기",
