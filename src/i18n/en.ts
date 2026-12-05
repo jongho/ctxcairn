@@ -665,6 +665,7 @@ export const en: Record<MessageKey, string> = {
   "menu.show": "Show",
   "menu.onlyBranch": "Show only this branch",
   "menu.onlyTag": "Show only this tag",
+  "menu.copy": "Copy",
   "menu.copyName": "Copy name",
   "menu.copyId": "Copy commit ID",
   "menu.copySubject": "Copy subject",
