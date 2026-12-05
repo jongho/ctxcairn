@@ -673,7 +673,8 @@ export default function EditMode(props: Props) {
       (fileKind()?.path === x.path && (fileKind()!.kind === "binary" || fileKind()!.kind === "image")));
   /// The view is showing a binary file's info card (not an image preview). Gets a "Binary file" badge next to the path.
   const isBinaryFile = (x: Tab) => fileKind()?.path === x.path && fileKind()!.kind === "binary";
-  const isEditingMode = (x: Tab) => !x.link && !isBinary(x) && !x.file?.reason && x.mode !== "view";
+  const canEdit = (x: Tab) => !x.link && !isBinary(x) && !x.file?.reason && !(viewText()?.path === x.path && viewText()!.data.reason);
+  const isEditingMode = (x: Tab) => canEdit(x) && x.mode !== "view";
   /// Whether the current tab must be read whole for display. Not applicable to Markdown, which has a rendered view.
   const wantsWhole = () => {
     const x = tab();
@@ -1624,6 +1625,70 @@ export default function EditMode(props: Props) {
     props.menu(event, items);
   }
 
+  /// Selects all readable text inside a DOM view container.
+  function selectElementContents(container: HTMLElement | undefined) {
+    if (!container) return;
+    container.focus?.({ preventScroll: true });
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    range.selectNodeContents(container);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  /// Context menu for read-only views (Select All, Copy when text is selected, and Edit to switch to editing).
+  function viewMenu(event: MouseEvent, surface: "viewer" | "md" | "preview" | "file" | "symlink") {
+    const target = event.target as HTMLElement | null;
+    // Keep the browser/OS edit menu inside in-view find inputs (.cm-panels, .viewer-bar).
+    if (target?.closest(".cm-panels, .viewer-bar input, .viewer-bar select")) return;
+    const x = tab();
+    if (!x) return;
+
+    let selected = "";
+    let canSelectAll = true;
+    let selectAll = () => {};
+
+    if (surface === "viewer") {
+      if (!viewer) return;
+      selected = viewer.state.selection.ranges
+        .filter((r) => !r.empty)
+        .map((r) => viewer!.state.sliceDoc(r.from, r.to))
+        .join("\n");
+      if (!selected) selected = window.getSelection()?.toString() ?? "";
+      canSelectAll = viewer.state.doc.length > 0;
+      selectAll = () => {
+        if (!viewer) return;
+        viewer.dispatch({ selection: { anchor: 0, head: viewer.state.doc.length } });
+        viewer.focus();
+      };
+    } else if (surface === "md" || surface === "preview") {
+      const box = surface === "md" ? viewBox() : previewBox;
+      selected = window.getSelection()?.toString() ?? "";
+      canSelectAll = !!box && (box.textContent?.trim().length ?? 0) > 0;
+      selectAll = () => selectElementContents(box);
+    } else if (surface === "file") {
+      selected = window.getSelection()?.toString() ?? "";
+      const stage = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(".lines-inner, .binary-view, .notice");
+      canSelectAll = fileKind()?.kind !== "image" && !!stage;
+      selectAll = () => selectElementContents(stage ?? undefined);
+    } else {
+      selected = window.getSelection()?.toString() ?? "";
+      const card = event.currentTarget as HTMLElement | null;
+      canSelectAll = !!card;
+      selectAll = () => selectElementContents(card ?? undefined);
+    }
+
+    const items: (MenuItem | null)[] = [
+      { label: t("menu.selectAll"), disabled: !canSelectAll, run: selectAll },
+      { label: t("menu.copy"), disabled: !selected, run: () => copyText(selected) },
+    ];
+    if (surface !== "preview" && x.mode === "view" && canEdit(x)) {
+      items.push(null, { label: t("menu.edit"), run: () => setMode("edit") });
+    }
+    props.menu(event, items);
+  }
+
   // ── Following changes ─────────────────────────────────────────
   /// The working folder changed. Rereads expanded folders and checks whether open files changed externally.
   async function resync() {
@@ -2407,9 +2472,9 @@ export default function EditMode(props: Props) {
             </Show>
             {/* The editor is created once and reused. Hidden while viewing. */}
             <div class="edit-editor" classList={{ hidden: !tab() || tab()!.mode === "view" }} ref={editorBox} />
-            <div class="edit-editor edit-viewer" classList={{ hidden: !whole() }} ref={viewerBox} />
+            <div class="edit-editor edit-viewer" classList={{ hidden: !whole() }} ref={viewerBox} onContextMenu={(e) => viewMenu(e, "viewer")} />
             <Show when={tab()?.mode === "split"}>
-              <div class="md-body" ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} />
+              <div class="md-body" ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} onContextMenu={(e) => viewMenu(e, "preview")} />
             </Show>
             <Show when={tab()?.mode === "view" && !whole() && !tab()!.loading ? tab() : undefined}>
               {(x) => (
@@ -2426,6 +2491,7 @@ export default function EditMode(props: Props) {
                           marks={x().marks}
                           hidePath
                           onKind={(kind) => setFileKind({ path: x().path, kind })}
+                          onContextMenu={(e) => viewMenu(e, "file")}
                         />
                       }
                     >
@@ -2471,6 +2537,7 @@ export default function EditMode(props: Props) {
                           });
                         }}
                         onClick={onDocClick}
+                        onContextMenu={(e) => viewMenu(e, "md")}
                         onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (openMdFind(), e.preventDefault())}
                         tabIndex={-1}
                       />
@@ -2478,7 +2545,7 @@ export default function EditMode(props: Props) {
                   }
                 >
                   {(info) => (
-                    <div class="symlink-view">
+                    <div class="symlink-view" onContextMenu={(e) => viewMenu(e, "symlink")}>
                       <div class="symlink-card">
                         <div class="symlink-head">
                           <h2>{t("edit.symlinkTitle")}</h2>
