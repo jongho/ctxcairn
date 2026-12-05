@@ -1,15 +1,15 @@
-// Repository list and quick-switch window. With no query, shown by favorites and groups; once typing starts,
-// narrowed to name matches in most-recently-used order. Badges (branch, change count, ahead/behind) are read once
-// without sessions when the window opens.
+// Repository list and quick-switch window. Repositories are listed at level 1 (by group, or narrowed by query),
+// and linked worktrees of the open repository appear directly beneath it as indented level-2 tree rows.
+// Badges (branch, change count, ahead/behind) are read once without sessions when the window opens.
 //
-// A repository and its worktrees are one entry, kept under the main worktree; the open repository's worktrees are
-// listed above the entries. Entries saved before that, for a linked worktree, are folded into their repository's
-// entry when the badges show where they belong.
+// A repository and its worktrees are stored as one entry under the main worktree. Entries saved before that, for a
+// linked worktree, are folded into their repository's entry when the badges show where they belong.
 
 import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 import { api, isTauri, pickFolder, type RepoBadge, type WorktreeInfo } from "../api";
 import { t } from "../i18n";
 import { copyText } from "./ContextMenu";
+import Icon from "./Icon";
 import { type RepoEntry, setSettings, settings } from "../settings";
 
 /// Counts as a match if the characters appear in order in the name. Higher scores for adjacent and earlier characters.
@@ -51,9 +51,9 @@ export function touchRepo(path: string) {
 }
 
 /// Moves entries saved for linked worktrees into their main worktree's entry. The main entry keeps its own group
-/// unless it has none, and is a favorite if either was; if it didn't exist, it takes the linked entry's place, group,
-/// and favorite. The recent list names the main entry instead, so nothing points at the folded ones. Returns the main
-/// entries it had to create, which have no badge yet.
+/// unless it has none; if it didn't exist, it takes the linked entry's place and group. The recent list names the
+/// main entry instead, so nothing points at the folded ones. Returns the main entries it had to create, which have
+/// no badge yet.
 function fold(linked: RepoBadge[]): string[] {
   const created: string[] = [];
   setSettings("repos", (list) => {
@@ -65,10 +65,10 @@ function fold(linked: RepoBadge[]): string[] {
       const main = out.find((r) => r.path === b.main);
       out.splice(at, 1);
       if (!main) {
-        out.splice(at, 0, { path: b.main, name: nameOf(b.main), group: entry.group, favorite: entry.favorite });
+        out.splice(at, 0, { path: b.main, name: nameOf(b.main), group: entry.group, favorite: false });
         created.push(b.main);
       } else {
-        const merged = { ...main, group: main.group || entry.group, favorite: main.favorite || entry.favorite };
+        const merged = { ...main, group: main.group || entry.group };
         out = out.map((r) => (r === main ? merged : r));
       }
     }
@@ -78,6 +78,10 @@ function fold(linked: RepoBadge[]): string[] {
   setSettings("recentRepos", (list) => [...new Set(list.map((p) => mainOf.get(p) ?? p))]);
   return created;
 }
+
+type NavItem =
+  | { key: string; kind: "repo"; repo: RepoEntry }
+  | { key: string; kind: "worktree"; wt: WorktreeInfo };
 
 export default function Repos(props: {
   /** The open worktree. */
@@ -97,7 +101,8 @@ export default function Repos(props: {
   const [badges, setBadges] = createSignal<Record<string, RepoBadge>>({});
   // The entry whose `safe.directory` command was just copied.
   const [copied, setCopied] = createSignal("");
-  const [at, setAt] = createSignal(0);
+  // -1 means no keyboard focus highlight until the user navigates with arrow keys or types a search query.
+  const [at, setAt] = createSignal(-1);
   const [adding, setAdding] = createSignal("");
   const [cloneUrl, setCloneUrl] = createSignal("");
   const [busy, setBusy] = createSignal("");
@@ -129,55 +134,138 @@ export default function Repos(props: {
     void loadBadges();
   });
 
-  /// The open repository's worktrees, narrowed by the query like the entries.
-  const family = createMemo(() => {
-    if (props.worktrees.length < 2) return [];
-    const q = query().trim().toLowerCase();
-    return props.worktrees.filter((w) => !q || w.name.toLowerCase().includes(q) || (w.branch ?? "").toLowerCase().includes(q));
+  const homePath = () => props.home ?? props.current;
+  const mainWorktree = createMemo(() => props.worktrees.find((w) => w.main));
+  const currentWorktree = createMemo(() => props.worktrees.find((w) => w.current));
+
+  /// Child worktrees displayed as indented tree rows beneath the open repository.
+  /// For a normal repository, the main worktree is the parent row itself, so only linked worktrees appear below it.
+  /// For a bare repository, every non-bare worktree appears below the bare parent row.
+  const childWorktrees = createMemo(() => {
+    if (props.worktrees.length === 0) return [];
+    const bare = mainWorktree()?.bare;
+    return props.worktrees.filter((w) => (bare ? !w.bare : !w.main));
   });
 
-  /// The open repository's entry. While its worktrees are listed above, it is shown there — star and group on their
-  /// heading — instead of again among the entries.
-  const homeEntry = () => settings.repos.find((r) => r.path === (props.home ?? props.current));
-  const merged = () => family().length > 0 && !!homeEntry();
+  const repoMatchScore = (r: RepoEntry, q: string) =>
+    Math.max(
+      fuzzy(r.name, q),
+      r.path.toLowerCase().includes(q.toLowerCase()) ? 50 : 0,
+      r.group.toLowerCase().includes(q.toLowerCase()) ? 60 : 0,
+    );
 
-  /// While searching, matches by score then recency; otherwise favorites → groups.
+  const worktreeMatchScore = (w: WorktreeInfo, q: string) =>
+    Math.max(
+      fuzzy(w.name, q),
+      (w.branch ?? "").toLowerCase().includes(q.toLowerCase()) ? 80 : 0,
+      w.path.toLowerCase().includes(q.toLowerCase()) ? 50 : 0,
+    );
+
+  /// Linked worktrees shown under a given repository row, narrowed by the query when searching.
+  const childrenOf = (repo: RepoEntry): WorktreeInfo[] => {
+    if (repo.path !== homePath()) return [];
+    const list = childWorktrees();
+    if (list.length === 0) return [];
+    const q = query().trim();
+    if (!q) return list;
+    const matched = list.filter((w) => worktreeMatchScore(w, q) > 0);
+    return matched.length > 0 ? matched : list;
+  };
+
+  /// While searching, matches by score then recency (including repositories whose linked worktrees match);
+  /// otherwise grouped alphabetically with ungrouped entries last.
   const sections = createMemo<{ title: string; items: RepoEntry[] }[]>(() => {
     const q = query().trim();
-    const skip = merged() ? homeEntry()?.path : undefined;
-    const repos = settings.repos.filter((r) => r.path !== skip);
+    const repos = settings.repos;
     const recent = (p: string) => {
       const i = settings.recentRepos.indexOf(p);
       return i < 0 ? 999 : i;
     };
     if (q) {
       const scored = repos
-        .map((r) => ({
-          r,
-          // Paths match almost everything if scattered characters count. Only count contiguous matches.
-          score: Math.max(fuzzy(r.name, q), r.path.toLowerCase().includes(q.toLowerCase()) ? 50 : 0, r.group.toLowerCase().includes(q.toLowerCase()) ? 60 : 0) }))
+        .map((r) => {
+          let score = repoMatchScore(r, q);
+          if (r.path === homePath()) {
+            for (const w of childWorktrees()) {
+              score = Math.max(score, worktreeMatchScore(w, q));
+            }
+          }
+          return { r, score };
+        })
         .filter((x) => x.score > 0)
         .sort((a, b) => b.score - a.score || recent(a.r.path) - recent(b.r.path));
       return [{ title: "", items: scored.map((x) => x.r) }];
     }
-    const out: { title: string; items: RepoEntry[] }[] = [];
-    const favorites = repos.filter((r) => r.favorite);
-    if (favorites.length) out.push({ title: t("repos.favorites"), items: favorites });
     const groups = new Map<string, RepoEntry[]>();
-    for (const r of repos.filter((r) => !r.favorite)) {
+    for (const r of repos) {
       const list = groups.get(r.group) ?? [];
       list.push(r);
       groups.set(r.group, list);
     }
-    // Ungrouped ones go last.
+    const out: { title: string; items: RepoEntry[] }[] = [];
+    // Ungrouped entries go last.
     for (const [group, items] of [...groups].sort((a, b) => (a[0] === "" ? 1 : b[0] === "" ? -1 : a[0].localeCompare(b[0])))) {
       out.push({ title: group || (out.length ? t("repos.ungrouped") : ""), items });
     }
     return out;
   });
-  const flat = createMemo(() => sections().flatMap((s) => s.items));
-  /// Where opening an entry goes: the worktree it was last left in.
+
+  /// Flat list of all visible rows (repositories and indented worktree children) in display order for keyboard navigation.
+  const navItems = createMemo<NavItem[]>(() => {
+    const out: NavItem[] = [];
+    for (const section of sections()) {
+      for (const repo of section.items) {
+        out.push({ key: `repo:${repo.path}`, kind: "repo", repo });
+        for (const wt of childrenOf(repo)) {
+          out.push({ key: `wt:${wt.path}`, kind: "worktree", wt });
+        }
+      }
+    }
+    return out;
+  });
+
+  const firstDirectMatch = (q: string): number => {
+    const items = navItems();
+    if (!q || items.length === 0) return -1;
+    const direct = items.findIndex((item) =>
+      item.kind === "repo" ? repoMatchScore(item.repo, q) > 0 : worktreeMatchScore(item.wt, q) > 0,
+    );
+    return direct >= 0 ? direct : 0;
+  };
+
+  /// Where opening a non-active repository entry goes: the worktree it was last left in.
   const target = (repo: RepoEntry) => repo.lastWorktree ?? repo.path;
+
+  function activate(item: NavItem) {
+    if (item.kind === "worktree") {
+      if (item.wt.current) props.onClose();
+      else if (!item.wt.prunable && !item.wt.bare) props.onOpenWorktree(item.wt.path);
+      return;
+    }
+    const repo = item.repo;
+    if (homePath() === repo.path) {
+      const main = mainWorktree();
+      if (main?.bare) return;
+      if (props.current === repo.path || main?.current) props.onClose();
+      else if (!main?.prunable) props.onOpenWorktree(main?.path ?? repo.path);
+      return;
+    }
+    props.onOpen(target(repo));
+  }
+
+  /// Display name of the currently open repository (for the status bar at the top of the dialog).
+  const openRepoName = () => {
+    const p = homePath();
+    if (!p) return "";
+    return settings.repos.find((r) => r.path === p)?.name ?? nameOf(p);
+  };
+
+  const openBranch = () => {
+    const cur = currentWorktree();
+    if (cur) return cur.branch ?? cur.head?.slice(0, 8) ?? "";
+    const b = homePath() ? badges()[homePath()!] : undefined;
+    return b?.ok ? b.branch || b.head : "";
+  };
 
   /// The group button of an entry, or its name box while being changed.
   const groupControl = (repo: RepoEntry) => (
@@ -228,22 +316,22 @@ export default function Repos(props: {
     if (from === to) return;
     setSettings("repos", (list) => {
       const moving = list.find((r) => r.path === from);
-      const target = list.find((r) => r.path === to);
-      if (!moving || !target) return list;
+      const dest = list.find((r) => r.path === to);
+      if (!moving || !dest) return list;
       const rest = list.filter((r) => r.path !== from);
       const index = rest.findIndex((r) => r.path === to);
-      rest.splice(index, 0, { ...moving, group: target.group, favorite: target.favorite });
+      rest.splice(index, 0, { ...moving, group: dest.group });
       return rest;
     });
   }
 
   async function add(path: string) {
-    const target = path.trim();
-    if (!target) return;
+    const dest = path.trim();
+    if (!dest) return;
     setBusy("add");
     try {
       // Open it to confirm it's a repository, and register it by its working-folder path (a subfolder works too).
-      props.onOpen(target);
+      props.onOpen(dest);
       setAdding("");
     } finally {
       setBusy("");
@@ -251,15 +339,15 @@ export default function Repos(props: {
   }
 
   async function scan(dir: string) {
-    const target = dir.trim();
-    if (!target) return;
+    const dest = dir.trim();
+    if (!dest) return;
     setBusy("scan");
     setNote("");
     try {
-      const found = await api.repoScan(target);
+      const found = await api.repoScan(dest);
       const fresh = found.filter((p) => !settings.repos.some((r) => r.path === p));
       // Use the scanned folder's name as the group, so things added together are easy to spot.
-      const group = nameOf(target);
+      const group = nameOf(dest);
       setSettings("repos", (list) => [...list, ...fresh.map((p) => ({ path: p, name: nameOf(p), group, favorite: false }))]);
       setNote(t("repos.scanned", { found: found.length, added: fresh.length }));
       void loadBadges();
@@ -290,12 +378,14 @@ export default function Repos(props: {
   }
 
   function onKey(e: KeyboardEvent) {
-    const list = flat();
-    if (e.key === "ArrowDown") setAt((i) => Math.min(list.length - 1, i + 1));
-    else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
-    else if (e.key === "Enter" && !e.isComposing) {
-      const pick = list[at()];
-      if (pick) props.onOpen(target(pick));
+    const list = navItems();
+    if (e.key === "ArrowDown") {
+      if (list.length > 0) setAt((i) => Math.min(list.length - 1, i + 1));
+    } else if (e.key === "ArrowUp") {
+      if (list.length > 0) setAt((i) => (i <= 0 ? 0 : i - 1));
+    } else if (e.key === "Enter" && !e.isComposing) {
+      const pick = at() >= 0 ? list[at()] : query().trim() ? list[firstDirectMatch(query().trim())] : undefined;
+      if (pick) activate(pick);
     } else if (e.key === "Escape") props.onClose();
     else return;
     e.preventDefault();
@@ -311,64 +401,67 @@ export default function Repos(props: {
           placeholder={t("repos.search")}
           value={query()}
           onInput={(e) => {
-            setQuery(e.currentTarget.value);
-            setAt(0);
+            const v = e.currentTarget.value;
+            setQuery(v);
+            setAt(v.trim() ? firstDirectMatch(v.trim()) : -1);
           }}
           onKeyDown={onKey}
           spellcheck={false}
         />
-        <div class="repos-list">
-          <Show when={family().length > 0 || (props.onNewWorktree && !query().trim())}>
-            <h3 class="group-head">
-              <Show when={merged() ? homeEntry() : undefined} fallback={<span>{t("worktree.listTitle")}</span>}>
-                {(repo) => (
-                  <span class="repos-home">
-                    <button
-                      type="button"
-                      class="repo-star"
-                      classList={{ on: repo().favorite }}
-                      title={t("repos.favorite")}
-                      onClick={() => update(repo().path, { favorite: !repo().favorite })}
-                    >
-                      {repo().favorite ? "★" : "☆"}
-                    </button>
-                    <span>{t("worktree.listOf", { name: repo().name })}</span>
-                    {groupControl(repo())}
+        <Show when={props.current}>
+          {(curPath) => {
+            const curWt = () => currentWorktree();
+            const isLinked = () => !!curWt() && !curWt()!.main;
+            return (
+              <div class="repos-current-bar">
+                <div class="repos-current-info">
+                  <span class="repo-current-pill">{t("repos.current")}</span>
+                  <span class="repos-current-repo">
+                    <Icon name="repo" size={13} />
+                    <span>{openRepoName()}</span>
                   </span>
-                )}
-              </Show>
-              <Show when={props.onNewWorktree}>
-                {(create) => (
-                  <button type="button" class="quiet" onClick={() => create()()}>
-                    {t("worktree.new")}
-                  </button>
-                )}
-              </Show>
-            </h3>
-            <For each={family()}>
-              {(wt) => (
-                <div
-                  class="repo-row"
-                  classList={{ current: wt.current, missing: wt.prunable }}
-                  title={wt.path}
-                  onClick={() => !wt.current && !wt.prunable && !wt.bare && props.onOpenWorktree(wt.path)}
-                >
-                  <span class="repo-star" />
-                  <span class="repo-name">{wt.name}</span>
-                  <span class="repo-path dim">{tail(wt.path)}</span>
-                  <span class="repo-badge">
-                    <span class="repo-branch">{wt.branch ?? wt.head?.slice(0, 8) ?? ""}</span>
-                    <Show when={(wt.changes ?? 0) > 0}>
-                      <span class="repo-changes" title={t("repos.changes", { count: wt.changes ?? 0 })}>
-                        ●{wt.changes}
-                      </span>
-                    </Show>
+                  <Show
+                    when={isLinked()}
+                    fallback={
+                      <>
+                        <Show when={childWorktrees().length > 0 && !curWt()?.bare}>
+                          <span class="repo-main-tag">{t("worktree.main")}</span>
+                        </Show>
+                        <Show when={curWt()?.bare}>
+                          <span class="dim">{t("worktree.bare")}</span>
+                        </Show>
+                      </>
+                    }
+                  >
+                    <span class="repos-current-sep dim" aria-hidden="true">
+                      ›
+                    </span>
+                    <span class="repos-current-wt">
+                      <Icon name="branch" size={13} />
+                      <span>{curWt()!.name}</span>
+                    </span>
+                    <span class="repo-wt-tag">{t("repos.worktreeTag")}</span>
+                  </Show>
+                  <Show when={openBranch()}>
+                    {(br) => <span class="repo-branch">{br()}</span>}
+                  </Show>
+                  <span class="repo-path dim" title={curPath()}>
+                    {tail(curPath())}
                   </span>
                 </div>
-              )}
-            </For>
-          </Show>
-          <Show when={flat().length > 0 || merged()} fallback={<p class="dim repos-empty">{settings.repos.length ? t("repos.noMatch") : t("repos.empty")}</p>}>
+                <Show when={props.onNewWorktree}>
+                  {(create) => (
+                    <button type="button" class="small-button repos-new-wt" onClick={() => create()()}>
+                      {t("worktree.new")}
+                    </button>
+                  )}
+                </Show>
+              </div>
+            );
+          }}
+        </Show>
+        <div class="repos-list">
+          <Show when={navItems().length > 0} fallback={<p class="dim repos-empty">{settings.repos.length ? t("repos.noMatch") : t("repos.empty")}</p>}>
             <For each={sections()}>
               {(section) => (
                 <>
@@ -378,118 +471,183 @@ export default function Repos(props: {
                   <For each={section.items}>
                     {(repo) => {
                       const badge = () => badges()[repo.path];
+                      const isOpenRepo = () => homePath() === repo.path;
+                      const kids = () => childrenOf(repo);
+                      const isMainCurrent = () =>
+                        isOpenRepo() && (mainWorktree() ? mainWorktree()!.current : props.current === repo.path);
+                      const hasActiveChild = () => isOpenRepo() && !isMainCurrent() && !!currentWorktree();
+                      const isBare = () => (isOpenRepo() && mainWorktree()?.bare) || badge()?.bare;
+                      const rowKey = `repo:${repo.path}`;
                       return (
-                        <div
-                          class="repo-row"
-                          classList={{
-                            at: flat()[at()]?.path === repo.path,
-                            current: (props.home ?? props.current) === repo.path,
-                            missing: badge()?.problem === "missing",
-                            over: dragging() !== "" && dragging() !== repo.path,
-                          }}
-                          draggable={!query()}
-                          onDragStart={(e) => {
-                            setDragging(repo.path);
-                            e.dataTransfer?.setData("text/plain", repo.path);
-                          }}
-                          onDragEnd={() => setDragging("")}
-                          onDragOver={(e) => dragging() && e.preventDefault()}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            move(dragging(), repo.path);
-                            setDragging("");
-                          }}
-                          onClick={() => props.onOpen(target(repo))}
-                        >
-                          <button
-                            type="button"
-                            class="repo-star"
-                            classList={{ on: repo.favorite }}
-                            title={t("repos.favorite")}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              update(repo.path, { favorite: !repo.favorite });
+                        <div class="repo-entry" classList={{ "has-children": kids().length > 0 }}>
+                          <div
+                            class="repo-row is-repo"
+                            classList={{
+                              at: at() >= 0 && navItems()[at()]?.key === rowKey,
+                              current: isMainCurrent(),
+                              "has-active-child": hasActiveChild(),
+                              missing: badge()?.problem === "missing",
+                              over: dragging() !== "" && dragging() !== repo.path,
                             }}
+                            draggable={!query()}
+                            onDragStart={(e) => {
+                              setDragging(repo.path);
+                              e.dataTransfer?.setData("text/plain", repo.path);
+                            }}
+                            onDragEnd={() => setDragging("")}
+                            onDragOver={(e) => dragging() && e.preventDefault()}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              move(dragging(), repo.path);
+                              setDragging("");
+                            }}
+                            onClick={() => activate({ key: rowKey, kind: "repo", repo })}
                           >
-                            {repo.favorite ? "★" : "☆"}
-                          </button>
-                          <span class="repo-name">{repo.name}</span>
-                          <span class="repo-path dim" title={repo.path}>
-                            {tail(repo.path)}
-                          </span>
-                          <span class="repo-badge">
-                            <Show when={badge()} fallback={<span class="dim">…</span>}>
-                              {(b) => (
-                                <Show
-                                  when={b().ok}
-                                  fallback={
-                                    <Switch
-                                      fallback={
-                                        <span class="repo-gone" title={b().detail ?? ""}>
-                                          {t("repos.unreadable")}
-                                        </span>
-                                      }
+                            <span class="repo-icon" aria-hidden="true">
+                              <Icon name="repo" size={14} />
+                            </span>
+                            <span class="repo-name-cell">
+                              <span class="repo-name">{repo.name}</span>
+                              <Show when={isOpenRepo() && childWorktrees().length > 0 && !isBare()}>
+                                <span class="repo-main-tag">{t("worktree.main")}</span>
+                              </Show>
+                              <Show when={isMainCurrent()}>
+                                <span class="repo-current-pill">{t("repos.current")}</span>
+                              </Show>
+                            </span>
+                            <span class="repo-path dim" title={repo.path}>
+                              {tail(repo.path)}
+                            </span>
+                            <span class="repo-badge">
+                              <Show when={badge()} fallback={<span class="dim">…</span>}>
+                                {(b) => (
+                                  <Show
+                                    when={b().ok}
+                                    fallback={
+                                      <Switch
+                                        fallback={
+                                          <span class="repo-gone" title={b().detail ?? ""}>
+                                            {t("repos.unreadable")}
+                                          </span>
+                                        }
+                                      >
+                                        <Match when={b().problem === "missing"}>
+                                          <span class="repo-gone">{t("repos.missing")}</span>
+                                        </Match>
+                                        {/* git won't trust a folder someone else owns. Trusting it is the user's call, so
+                                            the command git suggests is only offered for copying. */}
+                                        <Match when={b().problem === "unsafe-repository"}>
+                                          <span class="repo-gone" title={t("repos.unsafeHint", { command: b().fix ?? "" })}>
+                                            {t("repos.unsafe")}
+                                          </span>
+                                          <Show when={b().fix}>
+                                            {(fix) => (
+                                              <button
+                                                type="button"
+                                                class="repo-group"
+                                                title={fix()}
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  copyText(fix());
+                                                  setCopied(repo.path);
+                                                }}
+                                              >
+                                                {copied() === repo.path ? t("repos.copied") : t("repos.copyFix")}
+                                              </button>
+                                            )}
+                                          </Show>
+                                        </Match>
+                                      </Switch>
+                                    }
+                                  >
+                                    <span class="repo-branch">{b().branch || b().head}</span>
+                                    <Show when={b().bare}>
+                                      <span class="dim">{t("worktree.bare")}</span>
+                                    </Show>
+                                    <Show when={b().changes > 0}>
+                                      <span class="repo-changes" title={t("repos.changes", { count: b().changes })}>
+                                        ●{b().changes}
+                                      </span>
+                                    </Show>
+                                    <Show when={b().ahead > 0}>
+                                      <span>↑{b().ahead}</span>
+                                    </Show>
+                                    <Show when={b().behind > 0}>
+                                      <span>↓{b().behind}</span>
+                                    </Show>
+                                  </Show>
+                                )}
+                              </Show>
+                            </span>
+                            {groupControl(repo)}
+                            <button
+                              type="button"
+                              class="repo-remove"
+                              title={t("repos.remove")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                remove(repo.path);
+                              }}
+                            >
+                              ×
+                            </button>
+                          </div>
+                          <Show when={kids().length > 0}>
+                            <div class="repo-children">
+                              <For each={kids()}>
+                                {(wt) => {
+                                  const wtKey = `wt:${wt.path}`;
+                                  return (
+                                    <div
+                                      class="repo-row is-worktree"
+                                      classList={{
+                                        at: at() >= 0 && navItems()[at()]?.key === wtKey,
+                                        current: wt.current,
+                                        missing: wt.prunable,
+                                      }}
+                                      title={wt.path}
+                                      onClick={() => activate({ key: wtKey, kind: "worktree", wt })}
                                     >
-                                      <Match when={b().problem === "missing"}>
-                                        <span class="repo-gone">{t("repos.missing")}</span>
-                                      </Match>
-                                      {/* git won't trust a folder someone else owns. Trusting it is the user's call, so
-                                          the command git suggests is only offered for copying. */}
-                                      <Match when={b().problem === "unsafe-repository"}>
-                                        <span class="repo-gone" title={t("repos.unsafeHint", { command: b().fix ?? "" })}>
-                                          {t("repos.unsafe")}
-                                        </span>
-                                        <Show when={b().fix}>
-                                          {(fix) => (
-                                            <button
-                                              type="button"
-                                              class="repo-group"
-                                              title={fix()}
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                copyText(fix());
-                                                setCopied(repo.path);
-                                              }}
-                                            >
-                                              {copied() === repo.path ? t("repos.copied") : t("repos.copyFix")}
-                                            </button>
-                                          )}
+                                      <span class="repo-icon wt-icon" aria-hidden="true">
+                                        <Icon name="branch" size={13} />
+                                      </span>
+                                      <span class="repo-name-cell">
+                                        <span class="repo-name">{wt.name}</span>
+                                        <span class="repo-wt-tag">{t("repos.worktreeTag")}</span>
+                                        <Show when={wt.current}>
+                                          <span class="repo-current-pill">{t("repos.current")}</span>
                                         </Show>
-                                      </Match>
-                                    </Switch>
-                                  }
-                                >
-                                  <span class="repo-branch">{b().branch || b().head}</span>
-                                  <Show when={b().bare}>
-                                    <span class="dim">{t("worktree.bare")}</span>
-                                  </Show>
-                                  <Show when={b().changes > 0}>
-                                    <span class="repo-changes" title={t("repos.changes", { count: b().changes })}>
-                                      ●{b().changes}
-                                    </span>
-                                  </Show>
-                                  <Show when={b().ahead > 0}>
-                                    <span>↑{b().ahead}</span>
-                                  </Show>
-                                  <Show when={b().behind > 0}>
-                                    <span>↓{b().behind}</span>
-                                  </Show>
-                                </Show>
-                              )}
-                            </Show>
-                          </span>
-                          {groupControl(repo)}
-                          <button
-                            type="button"
-                            class="repo-remove"
-                            title={t("repos.remove")}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              remove(repo.path);
-                            }}
-                          >
-                            ×
-                          </button>
+                                        <Show when={wt.locked != null}>
+                                          <span
+                                            class="dim repo-lock"
+                                            title={wt.locked ? t("worktree.lockedWhy", { reason: wt.locked }) : t("worktree.locked")}
+                                          >
+                                            <Icon name="auth" size={11} />
+                                          </span>
+                                        </Show>
+                                      </span>
+                                      <span class="repo-path dim" title={wt.path}>
+                                        {tail(wt.path)}
+                                      </span>
+                                      <span class="repo-badge">
+                                        <Show
+                                          when={!wt.prunable}
+                                          fallback={<span class="repo-gone">{t("repos.missing")}</span>}
+                                        >
+                                          <span class="repo-branch">{wt.branch ?? wt.head?.slice(0, 8) ?? ""}</span>
+                                          <Show when={(wt.changes ?? 0) > 0}>
+                                            <span class="repo-changes" title={t("repos.changes", { count: wt.changes ?? 0 })}>
+                                              ●{wt.changes}
+                                            </span>
+                                          </Show>
+                                        </Show>
+                                      </span>
+                                    </div>
+                                  );
+                                }}
+                              </For>
+                            </div>
+                          </Show>
                         </div>
                       );
                     }}
