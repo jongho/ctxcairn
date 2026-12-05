@@ -57,6 +57,14 @@ impl OpenFile {
             Kind::Binary => {
                 file.binary = Some(inspect::inspect(&blob.data));
             }
+            // An Apple icon is shown through the largest PNG it holds. Without one it gets the binary info card.
+            Kind::Image { mime: blob::MIME_ICNS } => match blob::icns_png(&blob.data) {
+                Some(png) if png.len() <= blob::MAX_IMAGE_BYTES => {
+                    file.raw = png.to_vec();
+                    file.kind = Kind::Image { mime: "image/png" };
+                }
+                _ => file.binary = Some(inspect::inspect(&blob.data)),
+            },
             Kind::Image { .. } => {
                 if blob.data.len() <= blob::MAX_IMAGE_BYTES {
                     file.raw = blob.data;

@@ -660,17 +660,21 @@ export default function EditMode(props: Props) {
   const [viewText, setViewText] = createSignal<{ path: string; data: TextView }>();
   const [viewRev, setViewRev] = createSignal(0);
   const [fileKind, setFileKind] = createSignal<{ path: string; kind: string }>();
+  /// SVG is text: its view shows the picture, and editing works on the source like any other text file.
+  const isSvg = (path: string) => /\.svg$/i.test(path);
   const isBinary = (x: Tab) =>
-    x.file?.reason === "binary" ||
+    !isSvg(x.path) &&
+    (x.file?.reason === "binary" ||
     (viewText()?.path === x.path &&
       (viewText()!.data.reason === "binary" || (viewText()!.data.reason === "too-large" && !viewText()!.data.format))) ||
-    (fileKind()?.path === x.path && (fileKind()!.kind === "binary" || fileKind()!.kind === "image"));
+      (fileKind()?.path === x.path && (fileKind()!.kind === "binary" || fileKind()!.kind === "image")));
   /// The view is showing a binary file's info card (not an image preview). Gets a "Binary file" badge next to the path.
   const isBinaryFile = (x: Tab) => fileKind()?.path === x.path && fileKind()!.kind === "binary";
   /// Whether the current tab must be read whole for display. Not applicable to Markdown, which has a rendered view.
   const wantsWhole = () => {
     const x = tab();
-    if (!x || x.md || x.loading || x.link || x.mode !== "view") return undefined;
+    // SVG views as a picture, which the file viewer draws.
+    if (!x || x.md || x.loading || x.link || x.mode !== "view" || isSvg(x.path)) return undefined;
     const pretty = settings.viewPretty && !!prettyKind(x.path);
     // Text files in view state are shown with the same editor as when editing (view-only) — find box, folding, and colors match editing.
     // For images, binaries, and files over 5 MB the core returns a reason, and the file viewer shows instead.
@@ -2275,7 +2279,7 @@ export default function EditMode(props: Props) {
               {/* A binary file already carries its own badge. */}
               <Show when={!isBinaryFile(x()) && x().file?.reason}>{(reason) => <span class="edit-readonly">{t(REASONS[reason()] ?? "edit.reason.binary")}</span>}</Show>
               {/* Wrap and pretty view are meaningless for images and binaries. The buttons aren't offered. */}
-              <Show when={x().mode === "view" && !x().md && !x().link && !isBinary(x())}>
+              <Show when={x().mode === "view" && !x().md && !x().link && !isBinary(x()) && !isSvg(x().path)}>
                 <button type="button" class="secondary small-button" classList={{ on: settings.viewWrap }} title={t("edit.wrapHint")} onClick={() => setSettings("viewWrap", (v) => !v)}>
                   {t("edit.wrap")}
                 </button>
@@ -2327,7 +2331,7 @@ export default function EditMode(props: Props) {
         <div class="edit-body">
           <div class={`edit-stage md-w-${settings.mdWidth}`} classList={{ split: tab()?.mode === "split" }}>
             {/* Strip for uncommitted lines. Hidden on screens where lines don't map, like rendered Markdown and pretty view. */}
-            <Show when={tab() && (tab()!.marks?.length ?? 0) > 0 && !(tab()!.mode === "view" && (tab()!.md || whole()?.formatted)) ? tab() : undefined}>
+            <Show when={tab() && (tab()!.marks?.length ?? 0) > 0 && !(tab()!.mode === "view" && (tab()!.md || whole()?.formatted || isSvg(tab()!.path))) ? tab() : undefined}>
               {(x) => (
                 <div class="change-ruler" aria-hidden="true">
                   <For each={rulerBands(x().marks ?? [], x().markLines ?? 1)}>
