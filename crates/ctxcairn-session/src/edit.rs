@@ -1532,6 +1532,9 @@ mod tests {
             std::os::unix::fs::symlink("sub", repo_dir.join("link-dir")).unwrap();
             std::os::unix::fs::symlink("../link.txt", repo_dir.join("sub/chain.md")).unwrap();
             std::os::unix::fs::symlink("missing.txt", repo_dir.join("broken.txt")).unwrap();
+            std::os::unix::fs::symlink("nodir/x.md", repo_dir.join("broken-deep.md")).unwrap();
+            std::os::unix::fs::symlink("gone-dir", repo_dir.join("broken-dir")).unwrap();
+            std::os::unix::fs::symlink("broken.txt", repo_dir.join("chain-broken.txt")).unwrap();
             std::os::unix::fs::symlink(&outside.join("secret.txt"), repo_dir.join("out.txt")).unwrap();
             std::os::unix::fs::symlink("loop-b", repo_dir.join("loop-a")).unwrap();
             std::os::unix::fs::symlink("loop-a", repo_dir.join("loop-b")).unwrap();
@@ -1548,6 +1551,9 @@ mod tests {
             symlink_dir("sub", repo_dir.join("link-dir")).unwrap();
             symlink_file(r"..\link.txt", repo_dir.join("sub/chain.md")).unwrap();
             symlink_file("missing.txt", repo_dir.join("broken.txt")).unwrap();
+            symlink_file(r"nodir\x.md", repo_dir.join("broken-deep.md")).unwrap();
+            symlink_dir("gone-dir", repo_dir.join("broken-dir")).unwrap();
+            symlink_file("broken.txt", repo_dir.join("chain-broken.txt")).unwrap();
             symlink_file(outside.join("secret.txt"), repo_dir.join("out.txt")).unwrap();
             symlink_file("loop-b", repo_dir.join("loop-a")).unwrap();
             symlink_file("loop-a", repo_dir.join("loop-b")).unwrap();
@@ -1571,6 +1577,18 @@ mod tests {
 
         let broken = link_info(&session, PathIn { path: "broken.txt".into() }).unwrap();
         assert_eq!((broken["resolved"].as_str(), broken["exists"].as_bool(), broken["reason"].as_str()), (Some("missing.txt"), Some(false), Some("missing")));
+
+        // Every way a link can lead nowhere is reported as "missing", never as an error.
+        for (path, resolved) in [("broken-deep.md", "nodir/x.md"), ("broken-dir", "gone-dir"), ("chain-broken.txt", "missing.txt")] {
+            let info = link_info(&session, PathIn { path: path.into() }).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+            assert_eq!((info["resolved"].as_str(), info["exists"].as_bool(), info["reason"].as_str()), (Some(resolved), Some(false), Some("missing")), "{path}");
+        }
+        // The folder listing keeps broken links as link entries instead of failing.
+        let listed = super::dir_list(&session, PathIn { path: String::new() }).unwrap();
+        for name in ["broken.txt", "broken-deep.md", "broken-dir", "chain-broken.txt"] {
+            let entry = listed["entries"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name} not listed"));
+            assert_eq!((entry["symlink"].as_bool(), entry["dir"].as_bool()), (Some(true), Some(false)), "{name}");
+        }
 
         let out = link_info(&session, PathIn { path: "out.txt".into() }).unwrap();
         assert_eq!((out["resolved"].as_str(), out["exists"].as_bool(), out["reason"].as_str()), (None, Some(false), Some("outside")));
