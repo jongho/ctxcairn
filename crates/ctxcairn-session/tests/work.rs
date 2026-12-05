@@ -294,13 +294,17 @@ fn commit_and_amend_move_head_and_refresh_the_graph() {
 
 #[test]
 fn hooks_run_and_their_refusal_is_shown() {
-    use std::os::unix::fs::PermissionsExt;
     let r = open("w-hooks");
     let hook = |name: &str, body: &str| {
         let path = r.fixture.dir.join(".git/hooks").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Git for Windows runs a hook that exists; elsewhere it must be executable.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     };
     let head = r.fixture.git_text(&["rev-parse", "HEAD"]);
     r.write("digits.txt", DIGITS_EDIT);

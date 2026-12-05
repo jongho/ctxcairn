@@ -1,7 +1,7 @@
 //! git runner.
 //!
 //! The user's git config is left alone. The only things pinned are what makes output "machine-readable" —
-//! output language (English) and no terminal prompts.
+//! output language (English) and no terminal prompts — and, on Windows, `core.fileMode` (see [`pinned_config`]).
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,19 @@ pub fn no_console(command: &mut Command) -> &mut Command {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    command
+}
+
+/// Config given to every git command ahead of its own arguments.
+///
+/// Windows has no executable bit, so a working tree seen from Windows reports every file as non-executable. Git for
+/// Windows writes `core.fileMode=false` when it creates a repository, but a repository created by git on Linux or macOS
+/// — one inside WSL, a shared drive, or a copied folder — says `true`, and then every executable file shows up as
+/// changed (mode `100755` → `100644`). Turning the check off on Windows makes git keep the modes recorded in the index,
+/// as it does in repositories Git for Windows created.
+fn pinned_config(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    command.args(["-c", "core.fileMode=false"]);
     command
 }
 
@@ -103,7 +116,8 @@ impl Git {
     /// Returns the exit code as is. For commands where nonzero isn't "failure".
     pub fn run_raw(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<(Option<i32>, Output), GitError> {
         let mut command = Command::new(&self.program);
-        no_console(&mut command)
+        no_console(&mut command);
+        pinned_config(&mut command)
             .current_dir(&self.workdir)
             .args(args)
             // Output in English — even when shown to people, git's original text is shown as is.
@@ -176,7 +190,8 @@ impl Git {
         on_progress: &mut dyn FnMut(&str),
     ) -> Result<Output, GitError> {
         let mut command = Command::new(&self.program);
-        no_console(&mut command)
+        no_console(&mut command);
+        pinned_config(&mut command)
             .current_dir(&self.workdir)
             .args(args)
             .env("LC_ALL", "C")
@@ -297,6 +312,30 @@ mod tests {
         // URLs without user info, and `@` that isn't part of a URL, are left as is.
         assert_eq!(redact("https://host/path@v1 mail a@b.c"), "https://host/path@v1 mail a@b.c");
         assert_eq!(redact("no urls here"), "no urls here");
+    }
+
+    /// A repository made by git on Linux or macOS says `core.fileMode=true`. Opened on Windows, its executable files must
+    /// not show up as changed.
+    #[cfg(windows)]
+    #[test]
+    fn executable_files_stay_unchanged_on_windows_when_the_repository_checks_file_modes() {
+        let dir = std::env::temp_dir().join(format!("ctxcairn-filemode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = Git::new(&dir);
+        let run = |args: &[&str]| git.run(args, None).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Hana Kim"]);
+        run(&["config", "user.email", "hana@example.test"]);
+        std::fs::write(dir.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+        run(&["add", "run.sh"]);
+        run(&["update-index", "--chmod=+x", "run.sh"]);
+        run(&["commit", "-q", "-m", "add run.sh"]);
+        run(&["config", "core.fileMode", "true"]);
+
+        let status = run(&["status", "--porcelain=v2"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(String::from_utf8_lossy(&status.stdout), "");
     }
 
     #[test]
