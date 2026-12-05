@@ -1623,6 +1623,10 @@ export default function EditMode(props: Props) {
     await Promise.all(["", ...Object.keys(dirs).filter((d) => d && expanded[d])].map((d) => loadDir(d)));
     for (const x of [...tabs]) {
       if (session !== props.session) return;
+      // Not read yet (a restored tab never opened, or one still loading): it is read in full when opened.
+      // Rendering it here would leave it marked as loading with content set, so opening it would never read it,
+      // and a symbolic link would never be recognized as one.
+      if (x.loading) continue;
       try {
         if (x.link) {
           const link = await api.linkInfo(session, x.path);
@@ -1689,6 +1693,7 @@ export default function EditMode(props: Props) {
     restoring = true;
     stateRoot = "";
     const saved = settings.editState[root];
+    let started = "";
     try {
       await loadDir("");
       if (saved) {
@@ -1704,13 +1709,19 @@ export default function EditMode(props: Props) {
           setPicked(saved.active);
           // Read only the selected tab first. The rest are read when opened.
           const first = tabs[active >= 0 ? active : 0];
-          if (first) void loadTab(first.path);
+          if (first) {
+            started = first.path;
+            void loadTab(first.path);
+          }
         }
       }
       await restoreDrafts();
     } finally {
       stateRoot = root;
       restoring = false;
+      // A tab picked while restoring was skipped by the reading effect below (`restoring` isn't tracked). Read it now.
+      const x = tab();
+      if (x?.loading && !x.rendered && !x.file && !x.link && x.path !== started) void loadTab(x.path);
     }
   }
   /// Reopens every file of this repository that has a draft, its tab included even if the tab wasn't kept.
