@@ -2105,6 +2105,14 @@ export default function App() {
               </span>
               <input type="checkbox" checked={settings.viewPretty} onChange={(e) => setSettings("viewPretty", e.currentTarget.checked)} />
             </label>
+            <label>
+              <span>
+                {t("edit.grid")}
+                <br />
+                <small class="dim">{t("edit.gridHint")}</small>
+              </span>
+              <input type="checkbox" checked={settings.editGrid} onChange={(e) => setSettings("editGrid", e.currentTarget.checked)} />
+            </label>
             <h3 class="settings-section">
               <Icon name="auth" /> {t("settings.secAuth")}
             </h3>

@@ -58,6 +58,8 @@ export interface Settings {
   viewWrap: boolean;
   /** Edit mode view — show JSON, YAML, and XML prettified (indented and foldable). */
   viewPretty: boolean;
+  /** Edit mode — show a subtle grid pattern behind the editor while editing. */
+  editGrid: boolean;
   /** Edit mode — text width of rendered Markdown. Narrow (readable line length), wide, or window width. */
   mdWidth: "narrow" | "wide" | "full";
   /** Edit mode — initial mode when opening a regular file. */
@@ -131,6 +133,7 @@ function load(): Settings {
     showEditSide: true,
     viewWrap: false,
     viewPretty: false,
+    editGrid: true,
     mdWidth: "narrow",
     defaultFileView: "edit",
     defaultMdView: "edit",

@@ -2519,7 +2519,14 @@ export default function EditMode(props: Props) {
               )}
             </Show>
             {/* The editor is created once and reused. Hidden while viewing. */}
-            <div class="edit-editor" classList={{ hidden: !tab() || tab()!.mode === "view" }} ref={editorBox} />
+            <div
+              class="edit-editor"
+              classList={{
+                hidden: !tab() || tab()!.mode === "view",
+                "edit-grid": settings.editGrid && !!tab() && isEditingMode(tab()!),
+              }}
+              ref={editorBox}
+            />
             <div class="edit-editor edit-viewer" classList={{ hidden: !whole() }} ref={viewerBox} onContextMenu={(e) => viewMenu(e, "viewer")} />
             <Show when={tab()?.mode === "split"}>
               <div class="md-body" ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} onContextMenu={(e) => viewMenu(e, "preview")} />
