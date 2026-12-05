@@ -665,6 +665,7 @@ export const ko = {
   "menu.show": "표시",
   "menu.onlyBranch": "이 브랜치만 표시",
   "menu.onlyTag": "이 태그만 표시",
+  "menu.copy": "복사",
   "menu.copyName": "이름 복사",
   "menu.copyId": "커밋 ID 복사",
   "menu.copySubject": "제목 복사",

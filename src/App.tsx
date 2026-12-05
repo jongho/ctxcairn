@@ -32,6 +32,21 @@ import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
 
+const TEXT_INPUT_TYPES = new Set(["", "text", "search", "url", "email", "password", "tel"]);
+
+/// Text inputs keep OS Cut/Copy/Paste menus and word-navigation shortcuts; all other targets suppress browser chrome.
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  if (!el) return false;
+  if (el instanceof HTMLElement && el.isContentEditable) return true;
+  if (el instanceof HTMLTextAreaElement) return !el.readOnly && !el.disabled;
+  if (el instanceof HTMLInputElement) {
+    const type = (el.getAttribute("type") ?? "").toLowerCase();
+    return TEXT_INPUT_TYPES.has(type) && !el.readOnly && !el.disabled;
+  }
+  return false;
+}
+
 /// List of screen modes. Adding a mode means adding one line here. Buttons, shortcuts (Ctrl/⌘ number), and the palette follow it.
 /** What happens to unsaved edits in edit mode — `autoSave` and `keepDrafts` in settings, offered as one choice. */
 type SaveMode = "keep" | "auto" | "off";
@@ -999,7 +1014,10 @@ export default function App() {
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
         // In edit mode it's find in the current file (the same box whether editing or viewing).
         if (settings.mode === "edit") {
-          if (!summary()) return;
+          if (!summary()) {
+            if (isTauri) e.preventDefault();
+            return;
+          }
           edit?.findInFile();
           e.preventDefault();
           return;
@@ -1007,7 +1025,11 @@ export default function App() {
         // "To the nearest search" — inside a diff or file viewer, its own find takes it (the viewer handles it directly).
         // While typing (commit message) it isn't intercepted. Elsewhere it goes to commit search.
         const target = e.target as HTMLElement | null;
-        if (target?.closest(".viewer") || target?.tagName === "TEXTAREA" || !summary()) return;
+        if (target?.closest(".viewer") || target?.tagName === "TEXTAREA") return;
+        if (!summary()) {
+          if (isTauri) e.preventDefault();
+          return;
+        }
         searchBox?.focus();
         searchBox?.select();
         e.preventDefault();
@@ -1019,14 +1041,19 @@ export default function App() {
       } else if (mod && !e.shiftKey && settings.mode === "edit" && key === "p" && summary()) {
         edit?.quickOpen();
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && settings.mode === "edit" && e.key.toLowerCase() === "s") {
-        // Save even when focus is outside the editor. Also keeps the browser's "Save Page" from appearing.
-        edit?.save();
-        e.preventDefault();
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "s") {
+        // Save even when focus is outside the editor. Also keeps the browser's "Save Page" from appearing anywhere in the app.
+        if (settings.mode === "edit") edit?.save();
+        if (settings.mode === "edit" || isTauri) e.preventDefault();
       } else if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "o" || (e.key.toLowerCase() === "p" && settings.mode === "git"))) {
         // Quick repository switch. In edit mode Ctrl/⌘ P is quick file open, so P is taken only in Git mode (O works anywhere).
         setShowRepos((v) => !v);
         e.preventDefault();
+      } else if (mod && !e.shiftKey && (key === "p" || key === "g") && isTauri) {
+        // Prevent browser Print and Find-Next dialogs when unhandled (e.g. outside the editor or on welcome screen).
+        if (!e.defaultPrevented) e.preventDefault();
+      } else if (e.key === "F3" && isTauri) {
+        if (!e.defaultPrevented) e.preventDefault();
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "b") {
         // For measurement. Also in the command palette.
         void benchScroll();
@@ -1050,6 +1077,30 @@ export default function App() {
     // When coming back after editing files in an editor — the working folder isn't watched, so reread here.
     const onFocus = () => void refreshWork();
     const onVisibility = () => setVisible(!document.hidden);
+    const onContextMenu = (e: MouseEvent) => {
+      if (!isTauri || e.defaultPrevented || isEditableTarget(e.target)) return;
+      e.preventDefault();
+      const selected = window.getSelection()?.toString() ?? "";
+      if (selected) openMenu(e, [{ label: t("menu.copy"), run: () => copyText(selected) }]);
+      else setMenu(undefined);
+    };
+    // Suppress browser-only accelerators (reload, back/forward, view source, downloads, find-next, caret browsing)
+    // in capture phase so child inputs calling `stopPropagation()` cannot pass them through to the WebView.
+    const blockBrowserKeys = (e: KeyboardEvent) => {
+      if (!isTauri) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (
+        (mod && (key === "r" || key === "u" || key === "j")) ||
+        e.key === "F5" ||
+        e.key === "F7" ||
+        (e.altKey && !mod && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !isEditableTarget(e.target))
+      ) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    window.addEventListener("keydown", blockBrowserKeys, true);
     window.addEventListener("keydown", onKey);
     // In the Mac app, the app menu's "Settings…" receives ⌘, first. When it comes from the menu, open (don't toggle closed).
     const stopMenu = onOpenSettings(() => {
@@ -1067,6 +1118,8 @@ export default function App() {
       stop();
       stopMenu();
       stopClose();
+      window.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("keydown", blockBrowserKeys, true);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
