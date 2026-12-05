@@ -29,7 +29,7 @@ pub struct Rendered {
     pub links: Vec<String>,
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for ch in text.chars() {
         match ch {
@@ -46,7 +46,7 @@ fn escape(text: &str) -> String {
 
 /// Kind of address. External ones open in the browser after confirmation on click; internal ones open in the app.
 #[derive(PartialEq)]
-enum Target {
+pub(crate) enum Target {
     /// `http` · `https` · `mailto`
     Outside,
     /// A path in the repository or a spot in the document (`#heading`).
@@ -55,7 +55,7 @@ enum Target {
     Refused,
 }
 
-fn target(dest: &str) -> Target {
+pub(crate) fn target(dest: &str) -> Target {
     let lower = dest.trim().to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
         return Target::Outside;

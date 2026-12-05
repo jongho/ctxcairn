@@ -120,7 +120,7 @@ interface Tab {
   path: string;
   /** A pinned tab. Otherwise a preview tab — single-clicking another file replaces it in place (name in italics). */
   pinned: boolean;
-  /** Markdown has a rendered view. */
+  /** Markdown and HTML have a rendered view. */
   md: boolean;
   mode: ViewMode;
   loading: boolean;
@@ -293,6 +293,9 @@ function openReplace(view: EditorView): boolean {
 }
 
 const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
+const isHtml = (path: string) => /\.(html?|xhtml)$/i.test(path);
+/// Markdown, and web pages cleaned up the same way, open in a rendered view first.
+const hasRenderedView = (path: string) => isMarkdown(path) || isHtml(path);
 const dirOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 const baseOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
@@ -734,7 +737,7 @@ export default function EditMode(props: Props) {
       const fresh: Tab = {
         path,
         pinned: pin,
-        md: isMarkdown(path),
+        md: hasRenderedView(path),
         mode: "view",
         loading: true,
         file: undefined,
@@ -851,7 +854,7 @@ export default function EditMode(props: Props) {
         searchPhrases(),
         marksField,
         // Markdown also colors inside code blocks in their language (syntaxes load when a block appears).
-        ...(x.md ? [markdown({ codeLanguages: languages })] : languageOf(path)),
+        ...(isMarkdown(path) ? [markdown({ codeLanguages: languages })] : languageOf(path)),
         keymap.of([
           {
             key: "Mod-s",
@@ -977,7 +980,7 @@ export default function EditMode(props: Props) {
     const text = path === shownPath && editor ? editor.state.doc.toString() : textOf(path);
     if (text == null) return;
     try {
-      const rendered = await api.mdPreview(props.session, text);
+      const rendered = await api.mdPreview(props.session, text, isHtml(path));
       if (tab()?.path === path) setPreview(rendered);
     } catch (e) {
       console.error("md_preview", e);
@@ -1707,7 +1710,7 @@ export default function EditMode(props: Props) {
           await loadDir(dir);
         }
         if (saved.tabs.length) {
-          setTabs(saved.tabs.map((x) => ({ path: x.path, pinned: x.pinned, md: isMarkdown(x.path), mode: "view" as ViewMode, loading: true, saved: "", dirty: false, saving: false, external: false })));
+          setTabs(saved.tabs.map((x) => ({ path: x.path, pinned: x.pinned, md: hasRenderedView(x.path), mode: "view" as ViewMode, loading: true, saved: "", dirty: false, saving: false, external: false })));
           const active = saved.tabs.findIndex((x) => x.path === saved.active);
           setAt(active >= 0 ? active : 0);
           setPicked(saved.active);
@@ -1750,7 +1753,7 @@ export default function EditMode(props: Props) {
       const draft = await api.draftRead(session, path).catch(() => null);
       if (!draft || session !== props.session) continue;
       if (!tabs.some((x) => x.path === path)) {
-        setTabs(tabs.length, { path, pinned: true, md: isMarkdown(path), mode: "view", loading: true, saved: "", dirty: false, saving: false, external: false });
+        setTabs(tabs.length, { path, pinned: true, md: hasRenderedView(path), mode: "view", loading: true, saved: "", dirty: false, saving: false, external: false });
         if (at() < 0) setAt(0);
       }
       try {
