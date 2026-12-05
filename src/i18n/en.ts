@@ -467,6 +467,7 @@ export const en: Record<MessageKey, string> = {
   "edit.defaultFileViewHint": "Initial mode when opening a file. Non-editable files always open in View.",
   "edit.defaultMdView": "Default mode for Markdown & HTML",
   "edit.defaultMdViewHint": "Initial mode when opening Markdown and HTML documents.",
+  "edit.cantViewUnsaved": "Cannot switch to View mode with unsaved changes while 'Don't Keep' is selected. Save or revert your changes first.",
   "edit.mdWidth": "Text width",
   "edit.mdNarrow": "Narrow",
   "edit.mdWide": "Wide",

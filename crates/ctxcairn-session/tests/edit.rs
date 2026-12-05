@@ -415,6 +415,11 @@ fn json_and_xml_are_shown_indented_without_changing_the_file() {
     assert_eq!(r.call("text_view", json!({ "path": "data/win.json" })).unwrap()["text"], "{\n\"a\":1\n}\n");
     assert_eq!(r.call("text_view", json!({ "path": "blob.bin" })).unwrap()["reason"], "binary");
     assert_eq!(r.call("text_view", json!({ "path": "../x.json" })).unwrap_err().code, "bad-request");
+
+    // In-memory text override lets View show unsaved edits (even if the file is missing on disk).
+    let live = r.call("text_view", json!({ "path": "data/draft-only.json", "pretty": true, "text": "{\"live\":true}" })).unwrap();
+    assert_eq!((live["kind"].as_str(), live["formatted"].as_bool()), (Some("json"), Some(true)));
+    assert_eq!(live["text"], "{\n  \"live\": true\n}\n");
 }
 
 #[test]
