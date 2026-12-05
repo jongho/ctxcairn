@@ -51,15 +51,34 @@ pub fn read(git: &Git) -> Result<Status, GitError> {
 /// unseen — nothing Windows reports tells the two apart.
 fn unread_links(git: &Git, raw: &[u8]) -> HashSet<String> {
     let mut found = Vec::new();
-    for record in raw.split(|&b| b == 0) {
+    let mut records = raw.split(|&b| b == 0);
+    while let Some(record) = records.next() {
         let record = String::from_utf8_lossy(record);
-        // "1 XY sub mH mI mW hH hI path": a link in the index (mI) changed in the working folder (Y).
-        let fields: Vec<&str> = record.splitn(9, ' ').collect();
-        if fields.len() != 9 || fields[0] != "1" || fields[4] != "120000" || !matches!(fields[1].as_bytes().get(1), Some(b'M' | b'T')) {
-            continue;
-        }
-        if let Some(size) = crate::links::unfollowable(&git.workdir().join(fields[8])) {
-            found.push((fields[8].to_owned(), fields[7].to_owned(), size));
+        match record.as_bytes().first() {
+            // "1 XY sub mH mI mW hH hI path": a link in the index (mI) changed in the working folder (Y).
+            Some(b'1') => {
+                let fields: Vec<&str> = record.splitn(9, ' ').collect();
+                if fields.len() == 9
+                    && fields[4] == "120000"
+                    && matches!(fields[1].as_bytes().get(1), Some(b'M' | b'T'))
+                    && let Some(size) = crate::links::unfollowable(&git.workdir().join(fields[8]))
+                {
+                    found.push((fields[8].to_owned(), fields[7].to_owned(), size));
+                }
+            }
+            // "2 XY sub mH mI mW hH hI score path" is followed by the old path separately.
+            Some(b'2') => {
+                let fields: Vec<&str> = record.splitn(10, ' ').collect();
+                let _old = records.next();
+                if fields.len() == 10
+                    && fields[4] == "120000"
+                    && matches!(fields[1].as_bytes().get(1), Some(b'M' | b'T'))
+                    && let Some(size) = crate::links::unfollowable(&git.workdir().join(fields[9]))
+                {
+                    found.push((fields[9].to_owned(), fields[7].to_owned(), size));
+                }
+            }
+            _ => {}
         }
     }
     if found.is_empty() {
