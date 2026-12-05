@@ -673,6 +673,7 @@ export default function EditMode(props: Props) {
       (fileKind()?.path === x.path && (fileKind()!.kind === "binary" || fileKind()!.kind === "image")));
   /// The view is showing a binary file's info card (not an image preview). Gets a "Binary file" badge next to the path.
   const isBinaryFile = (x: Tab) => fileKind()?.path === x.path && fileKind()!.kind === "binary";
+  const isEditingMode = (x: Tab) => !x.link && !isBinary(x) && !x.file?.reason && x.mode !== "view";
   /// Whether the current tab must be read whole for display. Not applicable to Markdown, which has a rendered view.
   const wantsWhole = () => {
     const x = tab();
@@ -2254,7 +2255,7 @@ export default function EditMode(props: Props) {
           }
         >
           {(x) => (
-            <div class="edit-bar">
+            <div class="edit-bar" classList={{ "is-editing": isEditingMode(x()), "is-viewing": !isEditingMode(x()) }}>
               <span class="edit-path" title={x().path}>
                 {x().path}
               </span>
@@ -2267,17 +2268,30 @@ export default function EditMode(props: Props) {
               <Show when={!x().link && !isBinary(x())}>
                 <div class="segmented" role="group">
                   <button type="button" classList={{ on: x().mode === "view" }} onClick={() => setMode("view")}>
-                    {t("edit.view")}
+                    <Icon name="eye" size={12} />
+                    <span>{t("edit.view")}</span>
                   </button>
                   <button type="button" classList={{ on: x().mode === "edit" }} onClick={() => setMode("edit")}>
-                    {t("edit.edit")}
+                    <Icon name="editor" size={12} />
+                    <span>{t("edit.edit")}</span>
                   </button>
                   <Show when={x().md}>
                     <button type="button" classList={{ on: x().mode === "split" }} onClick={() => setMode("split")}>
-                      {t("edit.split")}
+                      <Icon name="columns" size={12} />
+                      <span>{t("edit.split")}</span>
                     </button>
                   </Show>
                 </div>
+                <Show when={!x().file?.reason}>
+                  <span
+                    class="edit-mode-pill"
+                    classList={{ editing: isEditingMode(x()), viewing: !isEditingMode(x()) }}
+                    title={isEditingMode(x()) ? t("edit.modeEditingHint") : t("edit.modeReadOnlyHint")}
+                  >
+                    <Icon name={isEditingMode(x()) ? "editor" : "eye"} size={11} />
+                    <span>{isEditingMode(x()) ? t("edit.modeEditing") : t("edit.modeReadOnly")}</span>
+                  </span>
+                </Show>
               </Show>
               {/* Text width for rendered Markdown. Only on the document reading screen. */}
               <Show when={x().md && !x().link && x().mode !== "edit"}>
@@ -2344,7 +2358,14 @@ export default function EditMode(props: Props) {
           )}
         </Show>
         <div class="edit-body">
-          <div class={`edit-stage md-w-${settings.mdWidth}`} classList={{ split: tab()?.mode === "split" }}>
+          <div
+            class={`edit-stage md-w-${settings.mdWidth}`}
+            classList={{
+              split: tab()?.mode === "split",
+              "is-editing": !!tab() && isEditingMode(tab()!),
+              "is-viewing": !!tab() && !isEditingMode(tab()!),
+            }}
+          >
             {/* Strip for uncommitted lines. Hidden on screens where lines don't map, like rendered Markdown and pretty view. */}
             <Show when={tab() && (tab()!.marks?.length ?? 0) > 0 && !(tab()!.mode === "view" && (tab()!.md || whole()?.formatted || isSvg(tab()!.path))) ? tab() : undefined}>
               {(x) => (
