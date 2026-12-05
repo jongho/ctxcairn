@@ -14,7 +14,7 @@ impl Fixture {
         let dir = std::env::temp_dir().join(format!("ctxcairn-fixture-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/make.sh");
-        let status = Command::new("bash").arg(script).arg(&dir).status().expect("bash can be run");
+        let status = Command::new(bash()).arg(script).arg(&dir).status().expect("bash can be run");
         assert!(status.success(), "failed to build the fixture repository");
         Self { dir }
     }
@@ -40,6 +40,25 @@ impl Fixture {
     pub fn git_text(&self, args: &[&str]) -> String {
         String::from_utf8(self.git(args)).expect("UTF-8 output")
     }
+}
+
+/// The bash that runs `make.sh`. `CTXCAIRN_TEST_BASH` names one explicitly; otherwise it is `bash` from `PATH`.
+///
+/// On Windows, a bare `bash` is looked up in the system folder before `PATH` and can find the WSL launcher, which
+/// runs the script inside a Linux distribution with a different git. The bash bundled with Git for Windows is used
+/// instead, found from git's own install folder: `git --exec-path` is `<root>/<prefix>/libexec/git-core`, and bash
+/// sits in `<root>/bin` or `<root>/usr/bin`.
+fn bash() -> PathBuf {
+    if let Some(path) = std::env::var_os("CTXCAIRN_TEST_BASH") {
+        return path.into();
+    }
+    if cfg!(windows) {
+        let out = Command::new("git").arg("--exec-path").output().expect("git can be run");
+        let exec = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        let found = exec.ancestors().nth(3).into_iter().flat_map(|root| [root.join("bin/bash.exe"), root.join("usr/bin/bash.exe")]).find(|p| p.is_file());
+        return found.unwrap_or_else(|| panic!("no bash.exe next to git ({}); set CTXCAIRN_TEST_BASH to a bash that can run fixtures/make.sh", exec.display()));
+    }
+    PathBuf::from("bash")
 }
 
 impl Drop for Fixture {
