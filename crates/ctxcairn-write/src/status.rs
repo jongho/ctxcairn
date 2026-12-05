@@ -4,6 +4,8 @@
 //! status alone is left to git: ignore rules, submodules, line-ending conversion, and fsmonitor are intertwined, and
 //! if it differs from git by even one character the whole staging screen becomes untrustworthy.
 
+use std::collections::HashSet;
+
 use crate::git::{Git, GitError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +38,38 @@ pub fn read(git: &Git) -> Result<Status, GitError> {
         &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
         None,
     )?;
-    Ok(parse(&out.stdout))
+    let mut status = parse(&out.stdout);
+    let unread = unread_links(git, &out.stdout);
+    if !unread.is_empty() {
+        status.unstaged.retain(|e| !unread.contains(&e.path));
+    }
+    Ok(status)
+}
+
+/// Links git lists as changed only because Windows can't read them (see [`crate::links`]): tracked links whose size on
+/// disk is still the length of the target git recorded. A link changed to another target of the same length goes
+/// unseen — nothing Windows reports tells the two apart.
+fn unread_links(git: &Git, raw: &[u8]) -> HashSet<String> {
+    let mut found = Vec::new();
+    for record in raw.split(|&b| b == 0) {
+        let record = String::from_utf8_lossy(record);
+        // "1 XY sub mH mI mW hH hI path": a link in the index (mI) changed in the working folder (Y).
+        let fields: Vec<&str> = record.splitn(9, ' ').collect();
+        if fields.len() != 9 || fields[0] != "1" || fields[4] != "120000" || !matches!(fields[1].as_bytes().get(1), Some(b'M' | b'T')) {
+            continue;
+        }
+        if let Some(size) = crate::links::unfollowable(&git.workdir().join(fields[8])) {
+            found.push((fields[8].to_owned(), fields[7].to_owned(), size));
+        }
+    }
+    if found.is_empty() {
+        return HashSet::new();
+    }
+    let ids: String = found.iter().map(|(_, id, _)| format!("{id}\n")).collect();
+    let Ok(out) = git.run(&["cat-file", "--batch-check"], Some(ids.as_bytes())) else { return HashSet::new() };
+    // One "<id> blob <size>" line per id, in order.
+    let sizes = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.rsplit(' ').next().and_then(|s| s.parse::<u64>().ok())).collect::<Vec<_>>();
+    found.into_iter().zip(sizes).filter(|((_, _, size), recorded)| *recorded == Some(*size)).map(|((path, _, _), _)| path).collect()
 }
 
 pub fn parse(raw: &[u8]) -> Status {

@@ -365,6 +365,7 @@ export const ko = {
   "keys.replaceInEditor": "편집기에서 바꾸기",
   "error.noWorktree": "작업 폴더가 없는 저장소(bare)라서 이 작업을 할 수 없습니다.",
   "error.notFound": "대상을 찾을 수 없습니다. 이름이나 경로를 확인하세요.",
+  "error.unreadableLink": "WSL(Linux)에서 만든 심볼릭 링크라 Windows가 따라갈 수 없습니다. 링크 대상도 알아내지 못했습니다. 마지막 커밋 이후 대상이 바뀌었거나 폴더 밖을 가리킬 수 있습니다. WSL에서 열어 주세요.",
   "error.io": "파일을 읽거나 쓰지 못했습니다. 권한과 디스크 상태를 확인하세요.",
   "error.encoding": "이 파일의 인코딩으로 표현할 수 없는 글자가 있어 저장하지 않았습니다.",
   "error.tooLarge": "파일이 너무 커서 이 작업을 할 수 없습니다.",

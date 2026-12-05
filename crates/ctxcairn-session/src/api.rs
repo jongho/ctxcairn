@@ -751,7 +751,14 @@ fn diff_tokens(session: &Session, input: DiffTokensIn) -> Api<Value> {
 fn with_file<T>(session: &Session, key: &FileKey, f: impl FnOnce(&mut OpenFile) -> Api<T>) -> Api<T> {
     let mut guard = session.open_file.lock().unwrap_or_else(|e| e.into_inner());
     if guard.as_ref().is_none_or(|open| open.key != *key) {
-        *guard = Some(OpenFile::load(&session.repo.to_thread_local(), key).map_err(git)?);
+        // A link Windows can't follow is read from the file it points to; the file keeps the key it was asked by.
+        let target = match (&key.commit, crate::edit::workdir(session)) {
+            (None, Ok(root)) => FileKey { path: crate::edit::follow(session, &key.path, root.join(&key.path))?.0, ..key.clone() },
+            _ => key.clone(),
+        };
+        let mut open = OpenFile::load(&session.repo.to_thread_local(), &target).map_err(git)?;
+        open.key = key.clone();
+        *guard = Some(open);
     }
     f(guard.as_mut().expect("filled just above"))
 }

@@ -365,6 +365,7 @@ export const en: Record<MessageKey, string> = {
   "keys.replaceInEditor": "Replace in the editor",
   "error.noWorktree": "This repository has no working folder (bare), so this cannot be done.",
   "error.notFound": "The target was not found. Check the name or path.",
+  "error.unreadableLink": "This symbolic link was made in WSL (Linux), and Windows can't follow it. Its target could not be worked out either: it may have changed since the last commit or point outside the folder. Open it from WSL.",
   "error.io": "A file could not be read or written. Check permissions and disk state.",
   "error.encoding": "Some characters cannot be written in this file's encoding, so nothing was saved.",
   "error.tooLarge": "The file is too large for this operation.",

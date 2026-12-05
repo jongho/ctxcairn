@@ -6,6 +6,7 @@
 
 pub mod askpass;
 pub mod git;
+pub mod links;
 pub mod locate;
 pub mod oplog;
 pub mod status;
