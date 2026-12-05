@@ -322,6 +322,7 @@ button.link:active:not(:disabled),
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   height: 22px;
   padding: 0 8px;
   font-size: 12px;
@@ -2441,6 +2442,36 @@ button.tree-refresh.turning .icon {
   white-space: nowrap;
 }
 
+.edit-bar.is-editing {
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg));
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+.edit-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.edit-mode-pill.viewing {
+  color: var(--dim);
+  background: var(--chrome);
+  border: 1px solid var(--border);
+}
+
+.edit-mode-pill.editing {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
 .edit-path {
   font-family: var(--mono);
   overflow: hidden;
@@ -2525,19 +2556,39 @@ button.tree-refresh.turning .icon {
   -webkit-user-select: text;
 }
 
-/* The current line gets no background. The selection is drawn behind the text (a lower layer), so a line background
-   hides a selection within that line (Shift + End, etc.).
-   The current line is indicated by the background on the line-number side instead. */
-.edit-editor .cm-activeLine {
+/* Use a translucent active-line tint in the editable view so opaque selections still show cleanly underneath,
+   and hide the typing cursor in the read-only viewer so View vs Edit is obvious at a glance. */
+.edit-stage.is-viewing .edit-viewer .cm-editor,
+.edit-stage.is-viewing .viewer .file {
+  background: color-mix(in srgb, var(--chrome) 45%, var(--bg));
+}
+
+.edit-editor:not(.edit-viewer) .cm-activeLine {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.edit-editor:not(.edit-viewer) .cm-activeLineGutter {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: inset -2px 0 0 var(--accent);
+}
+
+.edit-editor.edit-viewer .cm-activeLine {
   background: transparent;
 }
 
-.edit-editor .cm-activeLineGutter {
-  background: var(--row-alt);
+.edit-editor.edit-viewer .cm-activeLineGutter {
+  background: transparent;
 }
 
 .edit-editor .cm-cursor {
   border-left-color: var(--fg);
+}
+
+.edit-editor.edit-viewer .cm-cursor,
+.edit-editor.edit-viewer .cm-dropCursor {
+  display: none !important;
 }
 
 .edit-editor .cm-selectionBackground,
