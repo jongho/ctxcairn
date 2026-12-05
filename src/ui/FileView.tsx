@@ -232,7 +232,7 @@ export default function FileView(props: Props) {
               </Match>
               <Match when={file().kind === "image"}>
                 <div class="image-box">
-                  <img src={file().image ?? ""} alt={props.path} />
+                  <img src={file().image ?? ""} alt={props.path} classList={{ vector: !!file().image?.startsWith("data:image/svg+xml") }} />
                 </div>
               </Match>
               <Match when={file().kind === "lfs"}>

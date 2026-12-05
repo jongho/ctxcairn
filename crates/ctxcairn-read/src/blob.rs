@@ -95,6 +95,11 @@ pub fn classify(path: &str, data: &[u8]) -> Kind {
         "webp" => Some("image/webp"),
         "bmp" => Some("image/bmp"),
         "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        // Shown through `<img>`, where an SVG's scripts don't run and nothing outside it is loaded.
+        "svg" => Some(MIME_SVG),
+        // The webview can't draw this one: [`icns_png`] takes out a PNG it holds.
+        "icns" => Some(MIME_ICNS),
         _ => None,
     };
     match mime {
@@ -102,6 +107,40 @@ pub fn classify(path: &str, data: &[u8]) -> Kind {
         None if crate::diff::is_binary(data) => Kind::Binary,
         None => Kind::Text,
     }
+}
+
+pub const MIME_SVG: &str = "image/svg+xml";
+pub const MIME_ICNS: &str = "image/x-icns";
+
+/// The largest PNG image inside an Apple icon (`.icns`) file, if any.
+///
+/// The file is `icns`, its total length, then entries of a 4-byte type, a big-endian length that includes this 8-byte
+/// header, and the data. Entries from 128 px up are usually PNG; older ones (and some newer ones) hold raw pixels or
+/// JPEG 2000, which the webview can't draw, so only PNG entries are considered.
+pub fn icns_png(data: &[u8]) -> Option<&[u8]> {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if data.get(..4)? != b"icns" {
+        return None;
+    }
+    let end = (u32::from_be_bytes(data.get(4..8)?.try_into().ok()?) as usize).min(data.len());
+    let mut at = 8;
+    let mut best: Option<(u32, &[u8])> = None;
+    while at + 8 <= end {
+        let len = u32::from_be_bytes(data[at + 4..at + 8].try_into().ok()?) as usize;
+        if len < 8 || at + len > end {
+            break;
+        }
+        let body = &data[at + 8..at + len];
+        // The width is the first field of IHDR, the chunk that always comes right after the signature.
+        if body.starts_with(PNG)
+            && let Some(width) = body.get(16..20).map(|w| u32::from_be_bytes(w.try_into().unwrap_or_default()))
+            && best.is_none_or(|(w, _)| width > w)
+        {
+            best = Some((width, body));
+        }
+        at += len;
+    }
+    best.map(|(_, png)| png)
 }
 
 /// An LFS pointer is short text in a fixed format. The real size is read from the `size` line.
@@ -121,8 +160,43 @@ mod tests {
         assert_eq!(classify("a.rs", b"fn main() {}\n"), Kind::Text);
         assert_eq!(classify("a.bin", b"\x00\x01\x02"), Kind::Binary);
         assert_eq!(classify("logo.PNG", b"\x89PNG\r\n"), Kind::Image { mime: "image/png" });
+        assert_eq!(classify("a.svg", b"<svg/>"), Kind::Image { mime: MIME_SVG });
+        assert_eq!(classify("a.avif", b"\x00\x00\x00\x1cftypavif"), Kind::Image { mime: "image/avif" });
+        assert_eq!(classify("app.icns", b"icns\x00\x00\x00\x08"), Kind::Image { mime: MIME_ICNS });
         let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12345\n";
         assert_eq!(classify("big.psd", pointer), Kind::LfsPointer { size: 12345 });
+    }
+
+    #[test]
+    fn icns_yields_its_largest_png() {
+        let png = |width: u32| {
+            let mut p = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+            p.extend_from_slice(&width.to_be_bytes());
+            p.extend_from_slice(&width.to_be_bytes());
+            p
+        };
+        let entry = |kind: &[u8], body: &[u8]| {
+            let mut e = kind.to_vec();
+            e.extend_from_slice(&(body.len() as u32 + 8).to_be_bytes());
+            e.extend_from_slice(body);
+            e
+        };
+        let mut body = entry(b"is32", &[0; 20]);
+        body.extend(entry(b"ic09", &png(512)));
+        body.extend(entry(b"ic07", &png(128)));
+        let mut icns = b"icns".to_vec();
+        icns.extend_from_slice(&(body.len() as u32 + 8).to_be_bytes());
+        icns.extend(body);
+        assert_eq!(icns_png(&icns), Some(&png(512)[..]));
+        // No PNG entry, a cut-off entry, or not an icns file at all.
+        assert_eq!(icns_png(&[b"icns\x00\x00\x00\x24".as_slice(), &entry(b"is32", &[0; 20])].concat()), None);
+        // A last entry cut short is skipped; the complete ones before it still count.
+        assert_eq!(icns_png(&icns[..icns.len() - 4]), Some(&png(512)[..]));
+        assert_eq!(icns_png(b"\x89PNG"), None);
+        // The app's own icon.
+        let real = include_bytes!("../../../src-tauri/icons/icon.icns");
+        let found = icns_png(real).expect("the app icon holds PNG entries");
+        assert!(found.starts_with(b"\x89PNG") && u32::from_be_bytes(found[16..20].try_into().unwrap()) >= 256);
     }
 
     #[test]

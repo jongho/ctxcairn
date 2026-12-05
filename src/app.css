@@ -1098,6 +1098,12 @@ code {
   max-width: 100%;
 }
 
+/* An SVG often has no size of its own, only a viewBox, and would shrink to nothing in the centered grid. */
+.image-box img.vector {
+  width: 512px;
+  height: auto;
+}
+
 .tok-1 {
   color: var(--tok-comment);
   font-style: italic;
