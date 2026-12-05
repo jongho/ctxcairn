@@ -103,8 +103,13 @@ fn scanning_a_folder_finds_repositories_but_does_not_look_inside_them() {
     }
     let manager = Manager::new(|_| {});
     let found = dispatch(&manager, "repo_scan", json!({ "dir": root })).unwrap();
-    let found: Vec<String> =
-        found.as_array().unwrap().iter().map(|p| p.as_str().unwrap().strip_prefix(root.to_str().unwrap()).unwrap().to_owned()).collect();
+    // Compared with `/` separators, since paths are reported in the platform's own form.
+    let found: Vec<String> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().strip_prefix(root.to_str().unwrap()).unwrap().replace(std::path::MAIN_SEPARATOR, "/"))
+        .collect();
     assert_eq!(found, ["/group/two", "/one"]);
     assert_eq!(dispatch(&manager, "repo_scan", json!({ "dir": root.join("nope") })).unwrap_err().code, "not-found");
     let _ = std::fs::remove_dir_all(&root);

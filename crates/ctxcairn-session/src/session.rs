@@ -419,7 +419,12 @@ impl Session {
             if is_read(&event.kind) {
                 return;
             }
+            let touched = is_touch(&event.kind);
             for p in &event.paths {
+                // A folder touched by what happened inside it: whatever is watched in there is reported by itself.
+                if touched && p.is_dir() {
+                    continue;
+                }
                 let s = p.to_string_lossy();
                 // Lock files and the object store are unrelated to the graph and noisy.
                 if s.ends_with(".lock") || s.contains("/objects/") || s.contains("\\objects\\") {
@@ -615,6 +620,11 @@ impl Session {
             if !outside_git {
                 return;
             }
+            // A folder touched by what happened inside it: whatever is watched in there is reported by itself, and a
+            // nested worktree left out of the watch must stay out.
+            if is_touch(&event.kind) && event.paths.iter().all(|p| p.is_dir()) {
+                return;
+            }
             // A folder appearing, going away, or being renamed where only the folder itself is watched (not what's
             // inside it) needs the plan redone: it may be a new folder to watch, or a worktree coming or going. A rename
             // or move arrives as `Modify(Name)`, with the old name, the new name, or both.
@@ -764,6 +774,14 @@ fn work_fingerprint(git: &Git) -> u64 {
 fn is_read(kind: &notify::EventKind) -> bool {
     use notify::event::{AccessKind, AccessMode};
     matches!(kind, notify::EventKind::Access(access) if !matches!(access, AccessKind::Close(AccessMode::Write)))
+}
+
+/// An event for a file or folder being written or having its details changed, but not coming, going, or renamed.
+///
+/// On a folder this only means something inside it changed: Windows reports a folder as modified when what's inside it
+/// changes, even under a watch that leaves out what's inside.
+fn is_touch(kind: &notify::EventKind) -> bool {
+    matches!(kind, notify::EventKind::Modify(m) if !matches!(m, notify::event::ModifyKind::Name(_)))
 }
 
 /// Whether a finished load read enough commits from objects that keeping its commit data pays off. A small
@@ -974,7 +992,10 @@ mod tests {
 
         let nested = [root.join(".worktrees/a"), root.join(".worktrees/b"), root.join("tools/wt")];
         let plan = work_watch_plan(&root, &nested);
-        let rel = |p: &PathBuf| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+        // Joined with `/` whatever the platform's separator, so the expected list reads the same everywhere.
+        let rel = |p: &PathBuf| {
+            p.strip_prefix(&root).unwrap().components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+        };
         let got: Vec<(String, bool)> = plan.iter().map(|(p, r)| (rel(p), *r)).collect();
         let want: Vec<(String, bool)> = [("", false), (".worktrees", false), ("src", true), ("tools", false), ("tools/other", true)]
             .iter()
