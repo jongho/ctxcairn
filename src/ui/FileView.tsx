@@ -68,7 +68,8 @@ export default function FileView(props: Props) {
 
   createEffect(() => {
     const file = info();
-    if (file) props.onKind?.(file.kind);
+    // A binary shown as an info card reports "binary" even when it is also too large to read whole.
+    if (file) props.onKind?.(file.binary && file.kind !== "image" ? "binary" : file.kind);
   });
 
   const showBar = () => Boolean(props.onBack || props.commit || !props.hidePath || info()?.kind === "text");
@@ -301,7 +302,7 @@ function BinaryCard(props: { info: BinaryInfo; size: number }) {
     <div class="binary-card">
       <div class="binary-head">
         <h2>{title()}</h2>
-        <p class="binary-summary">{props.info.summary}</p>
+        <p class="binary-note">{t("file.binaryNote", { name: title() })}</p>
       </div>
       <dl class="binary-meta">
         <div class="binary-row">
