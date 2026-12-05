@@ -675,6 +675,8 @@ export default function EditMode(props: Props) {
   const isBinaryFile = (x: Tab) => fileKind()?.path === x.path && fileKind()!.kind === "binary";
   const canEdit = (x: Tab) => !x.link && !isBinary(x) && !x.file?.reason && !(viewText()?.path === x.path && viewText()!.data.reason);
   const isEditingMode = (x: Tab) => canEdit(x) && x.mode !== "view";
+  /// Switching to View is blocked while unsaved changes exist and draft retention is turned off.
+  const cantViewUnsaved = (x: Tab) => x.mode !== "view" && x.dirty && !settings.keepDrafts;
   const svgDataUrl = (text: string | undefined) => (text != null ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}` : undefined);
   /// Whether the current tab must be read whole for display. Not applicable to Markdown, which has a rendered view.
   const wantsWhole = () => {
@@ -1241,7 +1243,7 @@ export default function EditMode(props: Props) {
     const x = tab();
     if (!x || x.link || mode === x.mode) return;
     if (mode === "view") {
-      if (x.dirty && !settings.keepDrafts) {
+      if (cantViewUnsaved(x)) {
         props.onError(new Error(t("edit.cantViewUnsaved")));
         return;
       }
@@ -2376,7 +2378,13 @@ export default function EditMode(props: Props) {
                     <Icon name="editor" size={12} />
                     <span>{t("edit.edit")}</span>
                   </button>
-                  <button type="button" classList={{ on: x().mode === "view" }} onClick={() => setMode("view")}>
+                  <button
+                    type="button"
+                    classList={{ on: x().mode === "view" }}
+                    disabled={cantViewUnsaved(x())}
+                    title={cantViewUnsaved(x()) ? t("edit.cantViewUnsaved") : undefined}
+                    onClick={() => setMode("view")}
+                  >
                     <Icon name="eye" size={12} />
                     <span>{t("edit.view")}</span>
                   </button>
