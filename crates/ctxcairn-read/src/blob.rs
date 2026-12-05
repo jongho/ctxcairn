@@ -52,11 +52,16 @@ pub fn read(repo: &gix::Repository, source: &Source, path: &str) -> Result<Blob>
         Source::Worktree => {
             let root = repo.workdir().ok_or("the repository has no working tree")?;
             let full = root.join(safe_relative(path)?);
-            let size = std::fs::metadata(&full)?.len();
+            let real_root = root.canonicalize()?;
+            let real = full.canonicalize()?;
+            if !real.starts_with(&real_root) {
+                return Err(format!("{path}: leaves the working tree through a symbolic link").into());
+            }
+            let size = std::fs::metadata(&real)?.len();
             if size > MAX_BYTES {
                 return Ok(Blob { kind: Kind::TooLarge, size, data: Vec::new() });
             }
-            std::fs::read(&full)?
+            std::fs::read(&real)?
         }
     };
     Ok(Blob { kind: classify(path, &data), size: data.len() as u64, data })
@@ -65,7 +70,7 @@ pub fn read(repo: &gix::Repository, source: &Source, path: &str) -> Result<Blob>
 /// Rejects paths that point outside the repository (`..`, absolute paths). Paths come from the UI, so they are not trusted.
 fn safe_relative(path: &str) -> Result<&Path> {
     let p = Path::new(path);
-    if p.components().all(|c| matches!(c, Component::Normal(_))) && !path.is_empty() {
+    if !path.is_empty() && p.components().all(|c| matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(".git"))) {
         Ok(p)
     } else {
         Err(format!("{path}: not a relative path inside the repository").into())
@@ -120,6 +125,24 @@ mod tests {
         assert!(safe_relative("../secret").is_err());
         assert!(safe_relative("/etc/passwd").is_err());
         assert!(safe_relative("a/../../b").is_err());
+        assert!(safe_relative(".git/config").is_err());
+        assert!(safe_relative(".GIT/HEAD").is_err());
         assert!(safe_relative("").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_symlinks_outside_the_repository_are_rejected() {
+        let base = std::env::temp_dir().join(format!("ctxcairn-blob-esc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let work = base.join("repo");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), work.join("escape.txt")).unwrap();
+        let repo = gix::init(&work).unwrap();
+        assert!(read(&repo, &Source::Worktree, "escape.txt").is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
