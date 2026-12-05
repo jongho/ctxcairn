@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-use ctxcairn_read::{diff, markdown, pretty, text};
+use ctxcairn_read::{diff, htmldoc, markdown, pretty, text};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -510,7 +510,7 @@ fn token_of(path: &Path) -> String {
     std::fs::read(path).map(|bytes| token(&bytes)).unwrap_or_default()
 }
 
-/// Converts Markdown into HTML for preview.
+/// Converts Markdown, or an HTML file, into HTML for preview.
 pub fn md_render(session: &Session, input: PathIn) -> Api<Value> {
     let (_, path) = follow(session, &input.path, inside(session, &input.path)?)?;
     let size = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?.len();
@@ -519,7 +519,8 @@ pub fn md_render(session: &Session, input: PathIn) -> Api<Value> {
     }
     let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
     let decoded = text::decode(&bytes, None);
-    let rendered = markdown::render(&decoded.text);
+    // Chosen by the name the screen asked for, as the screen does, even when that name is a link to another file.
+    let rendered = if htmldoc::is_html(&input.path) { htmldoc::render(&decoded.text) } else { markdown::render(&decoded.text) };
     json(MdRendered {
         html: rendered.html,
         headings: rendered.headings.into_iter().map(|h| MdHeading { level: h.level, text: h.text, id: h.id }).collect(),
@@ -582,14 +583,17 @@ pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
 #[derive(Deserialize)]
 pub struct TextIn {
     text: String,
+    /// The text is an HTML file rather than Markdown.
+    #[serde(default)]
+    html: bool,
 }
 
-/// Renders not-yet-saved text (when edit and preview are side by side).
+/// Renders not-yet-saved Markdown or HTML (when edit and preview are side by side).
 pub fn md_preview(input: TextIn) -> Api<Value> {
     if input.text.len() as u64 > MAX_MD_BYTES {
         return Err(ApiError::new("too-large", "too large to preview"));
     }
-    let rendered = markdown::render(&input.text);
+    let rendered = if input.html { htmldoc::render(&input.text) } else { markdown::render(&input.text) };
     json(MdRendered {
         html: rendered.html,
         headings: rendered.headings.into_iter().map(|h| MdHeading { level: h.level, text: h.text, id: h.id }).collect(),

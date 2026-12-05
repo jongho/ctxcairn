@@ -277,6 +277,23 @@ fn markdown_from_a_file_is_rendered_safely() {
 }
 
 #[test]
+fn html_files_are_rendered_as_a_clean_reading_view() {
+    let r = open("e-html");
+    let page = "<html><head><title>T</title><script>alert(1)</script></head>\n<body><h1 onclick=\"alert(2)\">안내</h1>\n<p># not a heading <a href=\"other.html\">다른 쪽</a></p></body></html>\n";
+    r.put("docs/page.HTML", page.as_bytes());
+    let rendered = r.call("md_render", json!({ "path": "docs/page.HTML" })).unwrap();
+    let html = rendered["html"].as_str().unwrap();
+    assert!(!html.contains("alert"), "{html}");
+    assert!(html.contains("<p># not a heading <a class=\"md-link in\" data-path=\"other.html\">"), "read as HTML, not Markdown:\n{html}");
+    assert_eq!(rendered["headings"][0]["text"], "안내");
+    assert_eq!(rendered["links"], json!(["other.html"]));
+    // Unsaved text is told apart the same way.
+    let preview = |html: bool| r.call("md_preview", json!({ "text": "<h2>a</h2>\n\n# b", "html": html })).unwrap()["headings"].clone();
+    assert_eq!(preview(true), json!([{ "level": 2, "text": "a", "id": "h-1" }]));
+    assert_eq!(preview(false).as_array().map(Vec::len), Some(1), "Markdown escapes the tag and finds `# b`");
+}
+
+#[test]
 fn names_and_search_agree_with_git() {
     let r = open("e-find");
     r.put(".gitignore", b"ignored/\n");
