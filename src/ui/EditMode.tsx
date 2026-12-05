@@ -317,12 +317,15 @@ export default function EditMode(props: Props) {
   let treeBox!: HTMLDivElement;
 
   async function loadDir(path: string) {
+    const session = props.session;
     try {
-      const listed = await api.dirList(props.session, path);
+      const listed = await api.dirList(session, path);
+      if (session !== props.session) return;
       // Reread every time the window regains focus. Match by path and update only changed rows, so unchanged rows
       // aren't redrawn and the tree doesn't flicker.
       setDirs(path, reconcile(listed.entries, { key: "path" }));
     } catch (e) {
+      if (session !== props.session) return;
       // The folder was deleted in the meantime. Remove it from the list.
       if (e instanceof ApiError && e.code === "not-found") {
         setDirs(path, undefined!);
@@ -331,9 +334,14 @@ export default function EditMode(props: Props) {
     }
   }
 
+  const pendingDirs = new Set<string>();
   /// Files or folders came, went, or were renamed in these folders. The ones on screen are reread; the others are
   /// forgotten, so they are read fresh when opened.
   async function rereadDirs(changed: string[]) {
+    if (!props.active) {
+      for (const d of changed) pendingDirs.add(d);
+      return;
+    }
     const shown = changed.filter((d) => d === "" || expanded[d]);
     batch(() => {
       for (const d of changed) if (!shown.includes(d) && dirs[d]) setDirs(d, undefined!);
@@ -342,6 +350,8 @@ export default function EditMode(props: Props) {
   }
 
   const [refreshing, setRefreshing] = createSignal(false);
+  let refreshTimer = 0;
+  let refreshSeq = 0;
   /// Rereads a folder and every open folder below it (`""` for the whole explorer), and asks for the git status again.
   /// Closed folders below are forgotten, so they are read fresh when opened.
   async function refreshTree(path = "") {
@@ -351,13 +361,19 @@ export default function EditMode(props: Props) {
       for (const d of below) if (!expanded[d]) setDirs(d, undefined!);
     });
     props.onRefreshStatus();
+    const seq = ++refreshSeq;
+    window.clearTimeout(refreshTimer);
     setRefreshing(true);
     const started = Date.now();
     try {
       await Promise.all([path, ...below.filter((d) => expanded[d])].map((d) => loadDir(d)));
     } finally {
       // Keep the button turning long enough to be seen, even when the reread is instant.
-      window.setTimeout(() => setRefreshing(false), Math.max(0, 450 - (Date.now() - started)));
+      if (seq === refreshSeq) {
+        refreshTimer = window.setTimeout(() => {
+          if (seq === refreshSeq) setRefreshing(false);
+        }, Math.max(0, 450 - (Date.now() - started)));
+      }
     }
   }
 
@@ -1565,6 +1581,7 @@ export default function EditMode(props: Props) {
   }
 
   // A repository change starts from scratch. Saving before leaving is triggered by the parent via `flush`.
+  let stale = false;
   createEffect(
     on(
       () => props.session,
@@ -1575,6 +1592,8 @@ export default function EditMode(props: Props) {
         draftTimers.clear();
         states.clear();
         shownPath = "";
+        stale = false;
+        pendingDirs.clear();
         batch(() => {
           setTabs([]);
           setAt(-1);
@@ -1657,7 +1676,6 @@ export default function EditMode(props: Props) {
     setSettings("editState", stateRoot, snapshot);
   });
   // Deferred while hidden, then synced all at once when shown.
-  let stale = false;
   createEffect(
     on(
       () => [props.rev, props.active] as const,
@@ -1665,7 +1683,12 @@ export default function EditMode(props: Props) {
         if (before && before[0] !== props.rev) stale = true;
         if (active && stale) {
           stale = false;
+          pendingDirs.clear();
           void resync();
+        } else if (active && pendingDirs.size > 0) {
+          const changed = [...pendingDirs];
+          pendingDirs.clear();
+          void rereadDirs(changed);
         }
       },
       { defer: true },
@@ -1800,6 +1823,7 @@ export default function EditMode(props: Props) {
       observer.disconnect();
       editor?.destroy();
       viewer?.destroy();
+      window.clearTimeout(refreshTimer);
       for (const timer of timers.values()) window.clearTimeout(timer);
     });
     props.handle({
