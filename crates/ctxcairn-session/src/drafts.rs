@@ -8,6 +8,8 @@
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,9 @@ use crate::session::{Manager, Session};
 /// All drafts together. A draft is at most the largest editable file (5 MB), so one never fills it alone.
 const LIMIT: u64 = 100 * 1024 * 1024;
 const EXT: &str = "draft";
+
+static DRAFT_LOCK: Mutex<()> = Mutex::new(());
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The first line of a draft file.
 #[derive(Serialize, Deserialize)]
@@ -103,6 +108,7 @@ pub fn save(manager: &Manager, session: &Session, input: SaveIn) -> Api<Value> {
     // The path must be one the editor could open. Drafts are never kept for anything outside the working folder.
     crate::edit::inside(session, &input.path)?;
     let root = root_of(session)?;
+    let _guard = DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::create_dir_all(&dir).map_err(io)?;
     let head = Head {
         root: root.clone(),
@@ -115,16 +121,23 @@ pub fn save(manager: &Manager, session: &Session, input: SaveIn) -> Api<Value> {
         saved_at: now_ms(),
     };
     let target = file_of(&dir, &root, &input.path);
-    let temp = target.with_extension("tmp");
-    {
-        let mut out = std::fs::File::create(&temp).map_err(io)?;
-        let line = serde_json::to_string(&head).map_err(|e| ApiError::new("io", e.to_string()))?;
-        out.write_all(line.as_bytes()).map_err(io)?;
-        out.write_all(b"\n").map_err(io)?;
-        out.write_all(input.text.as_bytes()).map_err(io)?;
-        out.sync_all().map_err(io)?;
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!("{:016x}-{:016x}.{}-{seq}.tmp", fnv(&root), fnv(&input.path), std::process::id()));
+    let result: Api<()> = (|| {
+        {
+            let mut out = std::fs::File::create(&temp).map_err(io)?;
+            let line = serde_json::to_string(&head).map_err(|e| ApiError::new("io", e.to_string()))?;
+            out.write_all(line.as_bytes()).map_err(io)?;
+            out.write_all(b"\n").map_err(io)?;
+            out.write_all(input.text.as_bytes()).map_err(io)?;
+            out.sync_all().map_err(io)?;
+        }
+        std::fs::rename(&temp, &target).map_err(io)
+    })();
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
     }
-    std::fs::rename(&temp, &target).map_err(io)?;
     let keep: HashSet<PathBuf> =
         input.keep.iter().map(|p| file_of(&dir, &root, p)).chain(std::iter::once(target)).collect();
     json(DraftSaved { evicted: trim(&dir, &keep) })
@@ -186,6 +199,7 @@ pub fn read(manager: &Manager, session: &Session, input: PathIn) -> Api<Value> {
 pub fn drop(manager: &Manager, session: &Session, input: PathIn) -> Api<Value> {
     let Some(dir) = manager.draft_dir() else { return Ok(Value::Null) };
     let root = root_of(session)?;
+    let _guard = DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match std::fs::remove_file(file_of(&dir, &root, &input.path)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
         _ => Ok(Value::Null),
@@ -217,6 +231,7 @@ pub fn usage(manager: &Manager) -> Api<Value> {
 /// Forgets every draft of every repository.
 pub fn clear(manager: &Manager) -> Api<Value> {
     if let Some(dir) = manager.draft_dir() {
+        let _guard = DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for (file, _, _) in all(&dir) {
             std::fs::remove_file(file).map_err(io)?;
         }
