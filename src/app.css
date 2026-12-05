@@ -319,9 +319,13 @@ button.link:active:not(:disabled),
 }
 
 .segmented button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 22px;
   padding: 0 8px;
   font-size: 12px;
+  line-height: 1;
   color: var(--dim);
   background: transparent;
   border-radius: 0;
@@ -336,6 +340,7 @@ button.link:active:not(:disabled),
 
 .toolbar,
 .filterbar {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -345,10 +350,21 @@ button.link:active:not(:disabled),
   white-space: nowrap;
 }
 
+.toolbar {
+  min-height: 41px;
+}
+
 .filterbar {
+  min-height: 35px;
   padding: 5px 10px;
   gap: 6px;
   overflow: hidden;
+}
+
+.filterbar button.quiet {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
 }
 
 .brand {
@@ -846,6 +862,16 @@ code {
   overflow: hidden;
 }
 
+.viewer-bar {
+  min-height: 33px;
+}
+
+.viewer-bar button.quiet {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+}
+
 .viewer-foot {
   gap: 14px;
   border-top: 1px solid var(--border);
@@ -1113,6 +1139,7 @@ code {
   justify-content: center;
   align-items: center;
   gap: 6px;
+  min-height: 33px;
   padding: 4px 10px;
   background: var(--chrome);
   border-top: 1px solid var(--border);
@@ -1388,9 +1415,13 @@ code {
 }
 
 button.small-button {
-  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
   padding: 0 8px;
   font-size: 12px;
+  line-height: 1;
 }
 
 .job {
@@ -1713,6 +1744,10 @@ button.danger-text {
   font-size: 17px;
   line-height: 1;
   vertical-align: -2px;
+}
+
+.undo-buttons button {
+  height: 26px;
 }
 
 .undo-buttons button:disabled {
@@ -2167,6 +2202,7 @@ button.tree-refresh.turning .icon {
   display: flex;
   align-items: center;
   gap: 4px;
+  height: 28px;
   padding: 4px 6px 4px 10px;
   max-width: 220px;
   font-size: 12px;
@@ -2210,9 +2246,11 @@ button.tree-refresh.turning .icon {
 }
 
 .edit-bar {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 35px;
   padding: 5px 10px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
@@ -3343,10 +3381,12 @@ button.tree-refresh.turning .icon {
 }
 
 .fh-bar {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  min-height: 35px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -3803,11 +3843,19 @@ kbd {
 }
 
 .edit-diff-bar {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 33px;
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
+}
+
+.edit-diff-bar button.quiet {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
 }
 
 .edit-diff > :last-child {
