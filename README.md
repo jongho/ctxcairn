@@ -14,7 +14,7 @@ It stays responsive on large repositories and needs no sign-in.
   file history, search) use the git CLI, so hooks, config, and credential helpers behave as they do in the
   terminal — password prompts appear in an app dialog instead
 
-> **Status:** under development, pre-release (0.2.7). Builds are not code-signed yet.
+> **Note:** Builds are not code-signed yet.
 
 ## Screenshots
 
