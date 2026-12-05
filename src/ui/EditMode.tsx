@@ -2042,7 +2042,19 @@ export default function EditMode(props: Props) {
 
   return (
     <div class="edit-mode">
-      <aside class="edit-side" classList={{ hidden: !settings.showEditSide }} style={{ width: `${settings.editTreeWidth}px` }}>
+      <aside
+        class="edit-side"
+        classList={{ hidden: !settings.showEditSide }}
+        style={{ width: `${settings.editTreeWidth}px` }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !e.isComposing && side() === "find") {
+            setSide("tree");
+            queueMicrotask(() => treeBox.focus());
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+      >
         <div class="edit-side-head">
           <div class="segmented edit-side-tabs" role="group">
             <button type="button" classList={{ on: side() === "tree" }} onClick={() => setSide("tree")}>
@@ -2101,7 +2113,7 @@ export default function EditMode(props: Props) {
             </For>
           </div>
         </div>
-        <div class="edit-find" classList={{ hidden: side() !== "find" }}>
+        <div class="edit-find" classList={{ hidden: side() !== "find" }} tabIndex={-1}>
           <div class="find-inputs">
             <button
               type="button"
