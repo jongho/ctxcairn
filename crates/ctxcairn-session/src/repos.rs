@@ -151,8 +151,10 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
     if !parent_dir.is_dir() {
         return Err(ApiError::new("not-found", format!("no such folder to clone into: {parent}")));
     }
-    // The folder name is whatever git picks — the last URL segment with `.git` stripped.
-    let name = url.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or_default().trim_end_matches(".git");
+    // The folder name is whatever git picks — the last URL segment with `.git` stripped. Like git, `\` separates too on
+    // Windows, where a local path is usually spelled with it.
+    let is_sep = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let name = url.trim_end_matches(is_sep).rsplit(|c| is_sep(c) || c == ':').next().unwrap_or_default().trim_end_matches(".git");
     if name.is_empty() || name.starts_with('.') {
         return Err(ApiError::new("bad-request", "cannot derive a folder name from the address"));
     }
