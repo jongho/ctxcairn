@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use crate::api::{Api, ApiError, json};
 use crate::dto::{
-    DirEntryDto, FileDiffDto, EolCounts, FileCommit, FileHistory, GrepHit, GrepResult, LineMark, LineMarks, MdHeading, MdRendered, ReplaceCount, ReplaceResult, ReplaceSkip, TextFile,
-    TextFormat, TextView,
+    DirEntryDto, EolCounts, FileCommit, FileDiffDto, FileHistory, GrepHit, GrepResult, LineMark, LineMarks, LinkInfo, MdHeading, MdRendered, ReplaceCount, ReplaceResult, ReplaceSkip,
+    TextFile, TextFormat, TextView,
 };
 use crate::remote::classify;
 use crate::session::Session;
@@ -294,6 +294,192 @@ pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
     }
     entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.name.cmp(&b.name)));
     json(serde_json::json!({ "entries": entries, "truncated": truncated }))
+}
+
+fn validate_rel_components(rel: &str) -> Api<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for part in Path::new(rel).components() {
+        match part {
+            Component::Normal(name) => {
+                if name.eq_ignore_ascii_case(".git") {
+                    return Err(bad("paths inside `.git` are not handled"));
+                }
+                let name = name.to_str().ok_or_else(|| bad(format!("invalid path: {rel}")))?;
+                parts.push(name.to_owned());
+            }
+            Component::CurDir => {}
+            _ => return Err(bad(format!("the path points outside the working tree: {rel}"))),
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// Resolves any symlinked parent folders of `rel` without following the leaf entry itself.
+fn resolve_leaf(session: &Session, root: &Path, rel: &str) -> Api<(String, PathBuf)> {
+    let clean = validate_rel_components(rel)?;
+    let Some((parent, name)) = clean.rsplit_once('/') else {
+        return Ok((clean.clone(), if clean.is_empty() { root.to_path_buf() } else { root.join(&clean) }));
+    };
+    let (parent_rel, parent_path) = follow(session, parent, inside(session, parent)?)?;
+    let full_rel = if parent_rel.is_empty() { name.to_owned() } else { format!("{parent_rel}/{name}") };
+    Ok((full_rel, parent_path.join(name)))
+}
+
+fn read_link_target(session: &Session, leaf_rel: &str, leaf_path: &Path) -> Option<String> {
+    if let Ok(target) = std::fs::read_link(leaf_path) {
+        return Some(target.to_string_lossy().into_owned());
+    }
+    let size = ctxcairn_write::links::unfollowable(leaf_path)?;
+    session
+        .git
+        .as_ref()
+        .and_then(|git| ctxcairn_write::links::recorded_target(git, leaf_rel))
+        .filter(|t| t.len() as u64 == size)
+}
+
+fn same_component(a: Component<'_>, b: Component<'_>) -> bool {
+    if cfg!(windows) {
+        match (a, b) {
+            (Component::Prefix(pa), Component::Prefix(pb)) => pa.as_os_str().to_string_lossy().eq_ignore_ascii_case(&pb.as_os_str().to_string_lossy()),
+            (Component::Normal(na), Component::Normal(nb)) => na.to_string_lossy().eq_ignore_ascii_case(&nb.to_string_lossy()),
+            _ => a == b,
+        }
+    } else {
+        a == b
+    }
+}
+
+/// Resolves a raw symlink target against `link_rel` and verifies lexically that it stays inside `root` (and out of `.git`).
+fn normalize_target_in_root(root: &Path, link_rel: &str, raw_target: &str) -> Option<String> {
+    if raw_target.is_empty() {
+        return None;
+    }
+    let target_path = Path::new(raw_target);
+    if target_path.is_absolute() || raw_target.starts_with('/') {
+        let simplified = dunce::simplified(target_path);
+        let mut normalized: Vec<Component<'_>> = Vec::new();
+        for comp in simplified.components() {
+            match comp {
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_) => normalized.push(comp),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if matches!(normalized.last(), Some(Component::Normal(_))) {
+                        normalized.pop();
+                    }
+                }
+            }
+        }
+        let root_comps: Vec<Component<'_>> = root.components().collect();
+        if normalized.len() < root_comps.len()
+            || !root_comps.iter().zip(normalized.iter()).all(|(a, b)| same_component(*a, *b))
+        {
+            return None;
+        }
+        let mut rel_parts: Vec<&str> = Vec::new();
+        for comp in &normalized[root_comps.len()..] {
+            let Component::Normal(name) = comp else { return None };
+            if name.eq_ignore_ascii_case(".git") {
+                return None;
+            }
+            rel_parts.push(name.to_str()?);
+        }
+        return Some(rel_parts.join("/"));
+    }
+    let rel_target = if cfg!(windows) { raw_target.replace('\\', "/") } else { raw_target.to_owned() };
+    let dest = link_destination(link_rel, &rel_target)?;
+    if dest.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
+        return None;
+    }
+    Some(dest)
+}
+
+fn link_error(target: Option<String>, resolved: Option<String>, reason: &str) -> Api<Value> {
+    json(Some(LinkInfo {
+        target,
+        resolved,
+        exists: false,
+        dir: false,
+        size: None,
+        reason: reason.to_owned(),
+    }))
+}
+
+/// Returns target details if `input.path` is a symbolic link (or unfollowable WSL link), or `null` for ordinary entries.
+pub fn link_info(session: &Session, input: PathIn) -> Api<Value> {
+    let rel = input.path.trim_matches('/');
+    if rel.is_empty() {
+        return json(None::<LinkInfo>);
+    }
+    let root = dunce::canonicalize(workdir(session)?).map_err(|e| io("", e))?;
+    let (leaf_rel, leaf_path) = resolve_leaf(session, &root, rel)?;
+    let meta = std::fs::symlink_metadata(&leaf_path).map_err(|e| io(&input.path, e))?;
+    let is_link = meta.file_type().is_symlink() || ctxcairn_write::links::unfollowable(&leaf_path).is_some();
+    if !is_link {
+        return json(None::<LinkInfo>);
+    }
+    let Some(raw_target) = read_link_target(session, &leaf_rel, &leaf_path) else {
+        return link_error(None, None, "unreadable-link");
+    };
+
+    let mut cur_rel = leaf_rel;
+    let mut cur_target = raw_target.clone();
+    let mut hops = 0usize;
+    loop {
+        let Some(next_rel) = normalize_target_in_root(&root, &cur_rel, &cur_target) else {
+            return link_error(Some(raw_target), None, "outside");
+        };
+        if next_rel.is_empty() {
+            return json(Some(LinkInfo {
+                target: Some(raw_target),
+                resolved: Some(String::new()),
+                exists: true,
+                dir: true,
+                size: None,
+                reason: String::new(),
+            }));
+        }
+        let (next_full_rel, next_path) = match resolve_leaf(session, &root, &next_rel) {
+            Ok(pair) => pair,
+            Err(e) => {
+                let reason = if e.code == "unreadable-link" {
+                    "unreadable-link"
+                } else if e.message.contains("too many symbolic links") {
+                    "loop"
+                } else {
+                    "outside"
+                };
+                return link_error(Some(raw_target), None, reason);
+            }
+        };
+        let Ok(next_meta) = std::fs::symlink_metadata(&next_path) else {
+            return link_error(Some(raw_target), Some(next_full_rel), "missing");
+        };
+        if next_meta.file_type().is_symlink() || ctxcairn_write::links::unfollowable(&next_path).is_some() {
+            hops += 1;
+            if hops >= 8 {
+                return link_error(Some(raw_target), None, "loop");
+            }
+            let Some(hop_target) = read_link_target(session, &next_full_rel, &next_path) else {
+                return link_error(Some(raw_target), Some(next_full_rel), "unreadable-link");
+            };
+            cur_rel = next_full_rel;
+            cur_target = hop_target;
+            continue;
+        }
+        if !dunce::canonicalize(&next_path).is_ok_and(|real| real.starts_with(&root)) {
+            return link_error(Some(raw_target), None, "outside");
+        }
+        let dir = next_meta.is_dir();
+        let size = if dir { None } else { Some(next_meta.len()) };
+        return json(Some(LinkInfo {
+            target: Some(raw_target),
+            resolved: Some(next_full_rel),
+            exists: true,
+            dir,
+            size,
+            reason: String::new(),
+        }));
+    }
 }
 
 /// Other worktrees of the repository whose folder is inside this working folder, as real paths (see `real`).
@@ -765,7 +951,7 @@ pub struct GrepIn {
     dir: String,
 }
 
-fn grep(session: &Session, patterns: &[&str], case_sensitive: bool, dir: &str) -> Api<GrepResult> {
+fn grep(session: &Session, patterns: &[&str], case_sensitive: bool, dir: &str, pathspecs: &[&str]) -> Api<GrepResult> {
     let git = runner(session)?;
     if !dir.is_empty() {
         inside(session, dir)?;
@@ -782,6 +968,7 @@ fn grep(session: &Session, patterns: &[&str], case_sensitive: bool, dir: &str) -
     if !dir.is_empty() {
         args.push(dir);
     }
+    args.extend(pathspecs.iter().copied());
     let (code, out) = git.run_raw(&args, None).map_err(classify)?;
     // Exits with 1 when no line matches.
     if code != Some(0) && code != Some(1) {
@@ -810,7 +997,7 @@ pub fn find(session: &Session, input: GrepIn) -> Api<Value> {
     if input.query.is_empty() {
         return json(GrepResult::default());
     }
-    json(grep(session, &[&input.query], input.case_sensitive, &input.dir)?)
+    json(grep(session, &[&input.query], input.case_sensitive, &input.dir, &[])?)
 }
 
 /// Places (byte ranges) where `query` occurs in the text. Literal match — not a regex.
@@ -1060,7 +1247,7 @@ pub fn backlinks(session: &Session, input: PathIn) -> Api<Value> {
         return json(GrepResult::default());
     }
     let wiki = format!("[[{stem}");
-    let mut found = grep(session, &[&wiki, &file], false, "")?;
+    let mut found = grep(session, &[&wiki, &file], false, "", &[":(icase)*.md", ":(icase)*.markdown", ":(icase)*.mdx", ":(icase)*.mkd"])?;
     // Exclude itself and lines where the name merely appears (not links).
     let link = format!("{file})");
     found.hits.retain(|hit| {
@@ -1279,7 +1466,11 @@ pub fn open_external(input: UrlIn) -> Api<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::link_destination;
+    use std::path::PathBuf;
+
+    use crate::session::Manager;
+
+    use super::{PathIn, link_destination, link_info, normalize_target_in_root};
 
     #[test]
     fn link_targets_resolve_inside_the_working_folder() {
@@ -1290,5 +1481,94 @@ mod tests {
         assert_eq!(link_destination("sub/here", "..").as_deref(), Some(""));
         assert_eq!(link_destination("link.md", "../outside.md"), None);
         assert_eq!(link_destination("link.md", "/etc/passwd"), None);
+    }
+
+    #[test]
+    fn normalize_target_stays_inside_root() {
+        let root = if cfg!(windows) { PathBuf::from(r"C:\work\repo") } else { PathBuf::from("/work/repo") };
+        assert_eq!(normalize_target_in_root(&root, "docs/link.md", "../real.md").as_deref(), Some("real.md"));
+        assert_eq!(normalize_target_in_root(&root, "docs/link.md", "../../outside.md"), None);
+        assert_eq!(normalize_target_in_root(&root, "link.md", ".git/config"), None);
+
+        let inside_abs = root.join("sub").join("note.txt").to_string_lossy().into_owned();
+        assert_eq!(normalize_target_in_root(&root, "link.md", &inside_abs).as_deref(), Some("sub/note.txt"));
+
+        let outside_abs = if cfg!(windows) { r"C:\other\secret.txt" } else { "/other/secret.txt" };
+        assert_eq!(normalize_target_in_root(&root, "link.md", outside_abs), None);
+        if cfg!(windows) {
+            assert_eq!(normalize_target_in_root(&root, "docs/link.md", r"..\sub\note.txt").as_deref(), Some("sub/note.txt"));
+        }
+    }
+
+    #[test]
+    fn link_info_inspects_symlinks_and_ordinary_files() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = std::env::temp_dir().join(format!("ctxcairn-link-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(repo_dir.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let _cleanup = Cleanup(base);
+
+        let git = ctxcairn_write::git::Git::new(&repo_dir);
+        git.run(&["init", "-q"], None).unwrap();
+        std::fs::write(repo_dir.join("real.txt"), "hello").unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("real.txt", repo_dir.join("link.txt")).unwrap();
+            std::os::unix::fs::symlink("sub", repo_dir.join("link-dir")).unwrap();
+            std::os::unix::fs::symlink("../link.txt", repo_dir.join("sub/chain.md")).unwrap();
+            std::os::unix::fs::symlink("missing.txt", repo_dir.join("broken.txt")).unwrap();
+            std::os::unix::fs::symlink(&outside.join("secret.txt"), repo_dir.join("out.txt")).unwrap();
+            std::os::unix::fs::symlink("loop-b", repo_dir.join("loop-a")).unwrap();
+            std::os::unix::fs::symlink("loop-a", repo_dir.join("loop-b")).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{symlink_dir, symlink_file};
+            if let Err(e) = symlink_file("real.txt", repo_dir.join("link.txt")) {
+                if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(1314) {
+                    return;
+                }
+                panic!("symlink_file failed: {e}");
+            }
+            symlink_dir("sub", repo_dir.join("link-dir")).unwrap();
+            symlink_file(r"..\link.txt", repo_dir.join("sub/chain.md")).unwrap();
+            symlink_file("missing.txt", repo_dir.join("broken.txt")).unwrap();
+            symlink_file(outside.join("secret.txt"), repo_dir.join("out.txt")).unwrap();
+            symlink_file("loop-b", repo_dir.join("loop-a")).unwrap();
+            symlink_file("loop-a", repo_dir.join("loop-b")).unwrap();
+        }
+
+        let mgr = Manager::new(|_| {});
+        let session = mgr.open(repo_dir.to_str().unwrap()).unwrap();
+
+        assert!(link_info(&session, PathIn { path: "real.txt".into() }).unwrap().is_null());
+
+        let direct = link_info(&session, PathIn { path: "link.txt".into() }).unwrap();
+        assert_eq!((direct["resolved"].as_str(), direct["exists"].as_bool(), direct["dir"].as_bool(), direct["size"].as_u64(), direct["reason"].as_str()), (Some("real.txt"), Some(true), Some(false), Some(5), Some("")));
+
+        let dir_link = link_info(&session, PathIn { path: "link-dir".into() }).unwrap();
+        assert_eq!((dir_link["resolved"].as_str(), dir_link["exists"].as_bool(), dir_link["dir"].as_bool(), dir_link["size"].is_null(), dir_link["reason"].as_str()), (Some("sub"), Some(true), Some(true), true, Some("")));
+
+        let chained = link_info(&session, PathIn { path: "sub/chain.md".into() }).unwrap();
+        assert_eq!((chained["resolved"].as_str(), chained["exists"].as_bool(), chained["reason"].as_str()), (Some("real.txt"), Some(true), Some("")));
+
+        let broken = link_info(&session, PathIn { path: "broken.txt".into() }).unwrap();
+        assert_eq!((broken["resolved"].as_str(), broken["exists"].as_bool(), broken["reason"].as_str()), (Some("missing.txt"), Some(false), Some("missing")));
+
+        let out = link_info(&session, PathIn { path: "out.txt".into() }).unwrap();
+        assert_eq!((out["resolved"].as_str(), out["exists"].as_bool(), out["reason"].as_str()), (None, Some(false), Some("outside")));
+
+        let looped = link_info(&session, PathIn { path: "loop-a".into() }).unwrap();
+        assert_eq!((looped["exists"].as_bool(), looped["reason"].as_str()), (Some(false), Some("loop")));
     }
 }

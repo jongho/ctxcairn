@@ -14,8 +14,8 @@ import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } f
 import { tags } from "@lezer/highlight";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
-import { type MessageKey, t } from "../i18n";
+import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type LinkInfo, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
+import { formatBytes, type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { modKey } from "../zoom";
 import type { ConfirmRequest } from "./Confirm";
@@ -137,12 +137,15 @@ interface Tab {
   /** Rendered view. */
   rendered?: MdRendered;
   backlinks?: GrepResult;
+  backlinksLoaded?: boolean;
   /** Line to go to right after opening. */
   line?: number;
   /** Uncommitted lines. None means not known yet. */
   marks?: LineMark[];
   /** Line count of the text the marks were computed for (used for scroll-area proportions). */
   markLines?: number;
+  /** Target metadata when the open entry is a symbolic link (always non-editable). */
+  link?: LinkInfo;
 }
 
 /// Encoding and line endings for the bottom bar, with a tooltip saying how the line endings were chosen.
@@ -177,6 +180,13 @@ const REASONS: Record<string, MessageKey> = {
   binary: "edit.reason.binary",
   decode: "edit.reason.decode",
   encoding: "edit.reason.encoding",
+};
+
+const SYMLINK_REASONS: Record<string, MessageKey> = {
+  missing: "edit.symlinkReason.missing",
+  outside: "edit.symlinkReason.outside",
+  loop: "edit.symlinkReason.loop",
+  "unreadable-link": "edit.symlinkReason.unreadable-link",
 };
 
 /// Text colors for the editor and pretty view. Colors use the app's theme variables as is (same colors as the file viewer and diff).
@@ -415,7 +425,7 @@ export default function EditMode(props: Props) {
       for (const entry of dirs[path] ?? []) {
         if (settings.hideIgnored && entry.ignored) continue;
         out.push({ entry, depth });
-        if (entry.dir && expanded[entry.path]) walk(entry.path, depth + 1);
+        if (entry.dir && !entry.symlink && expanded[entry.path]) walk(entry.path, depth + 1);
       }
     };
     walk("", 0);
@@ -429,7 +439,7 @@ export default function EditMode(props: Props) {
   });
 
   function toggle(entry: DirEntryDto) {
-    if (!entry.dir) return openTab(entry.path);
+    if (entry.symlink || !entry.dir) return openTab(entry.path);
     const open = !expanded[entry.path];
     // A folder that is another worktree is usually meant to be opened as that worktree, not browsed from this one.
     if (open && entry.worktree) {
@@ -475,10 +485,10 @@ export default function EditMode(props: Props) {
     else if (e.key === "F5") void refreshTree();
     else if (!now) return;
     else if (e.key === "ArrowRight") {
-      if (now.dir && !expanded[now.path]) toggle(now);
-      else if (now.dir) go(index + 1);
+      if (now.dir && !now.symlink && !expanded[now.path]) toggle(now);
+      else if (now.dir && !now.symlink) go(index + 1);
     } else if (e.key === "ArrowLeft") {
-      if (now.dir && expanded[now.path]) toggle(now);
+      if (now.dir && !now.symlink && expanded[now.path]) toggle(now);
       else {
         // With nothing to collapse, go to the parent folder.
         const parent = list.findIndex((r) => r.entry.path === dirOf(now.path));
@@ -530,7 +540,7 @@ export default function EditMode(props: Props) {
   const tab = () => tabs[at()];
   createEffect(() => {
     const x = props.active ? tab() : undefined;
-    if (!x) return props.onFile(undefined);
+    if (!x || x.link) return props.onFile(undefined);
     // Editing (or a conversion waiting to be saved): the file as read for editing.
     if (x.file && (x.mode !== "view" || x.convert)) return props.onFile({ format: x.file, convert: x.convert, editable: !x.file.reason });
     // Viewing: what the view itself read, so no extra read is needed. Binary files have none.
@@ -597,7 +607,7 @@ export default function EditMode(props: Props) {
   const timers = new Map<string, number>();
   let editorBox!: HTMLDivElement;
   let previewBox: HTMLDivElement | undefined;
-  let viewBox: HTMLDivElement | undefined;
+  const [viewBox, setViewBox] = createSignal<HTMLDivElement>();
   let editor: EditorView | undefined;
   // View-only editor — used for wrapped or pretty viewing. No editing.
   let viewerBox!: HTMLDivElement;
@@ -652,7 +662,7 @@ export default function EditMode(props: Props) {
   /// Whether the current tab must be read whole for display. Not applicable to Markdown, which has a rendered view.
   const wantsWhole = () => {
     const x = tab();
-    if (!x || x.md || x.mode !== "view") return undefined;
+    if (!x || x.md || x.loading || x.link || x.mode !== "view") return undefined;
     const pretty = settings.viewPretty && !!prettyKind(x.path);
     // Text files in view state are shown with the same editor as when editing (view-only) — find box, folding, and colors match editing.
     // For images, binaries, and files over 5 MB the core returns a reason, and the file viewer shows instead.
@@ -707,9 +717,28 @@ export default function EditMode(props: Props) {
       if (pin && !tabs[index].pinned) patch(path, { pinned: true });
       setAt(index);
       // If arriving to find a line, that line must be visible. The rendered view has no lines, so switch to edit.
-      if (line) void beginEdit(path, true).then(() => goLine(path, line));
+      if (line && !tabs[index].link) void beginEdit(path, true).then(() => goLine(path, line));
     } else {
-      const fresh: Tab = { path, pinned: pin, md: isMarkdown(path), mode: "view", loading: true, saved: "", dirty: false, saving: false, external: false, line };
+      const fresh: Tab = {
+        path,
+        pinned: pin,
+        md: isMarkdown(path),
+        mode: "view",
+        loading: true,
+        file: undefined,
+        saved: "",
+        convert: undefined,
+        dirty: false,
+        saving: false,
+        external: false,
+        rendered: undefined,
+        backlinks: undefined,
+        backlinksLoaded: undefined,
+        line,
+        marks: undefined,
+        markLines: undefined,
+        link: undefined,
+      };
       // If there's an unpinned tab, open in its place. A tab with unsaved text is already pinned.
       const preview = tabs.findIndex((x) => !x.pinned && !x.dirty);
       if (preview >= 0) {
@@ -718,7 +747,7 @@ export default function EditMode(props: Props) {
         states.delete(old);
         if (shownPath === old) shownPath = "";
         batch(() => {
-          setTabs(preview, fresh);
+          setTabs(preview, reconcile(fresh));
           setAt(preview);
         });
       } else {
@@ -734,9 +763,29 @@ export default function EditMode(props: Props) {
     const now = tabs.find((x) => x.path === path);
     if (!now) return;
     try {
+      const linkPromise = api.linkInfo(props.session, path);
       if (now.md) {
-        const [rendered, backlinks] = await Promise.all([api.mdRender(props.session, path), api.backlinks(props.session, path).catch(() => undefined)]);
-        patch(path, { rendered, backlinks });
+        // Fetch link info and rendered HTML in parallel so normal Markdown opens in one round-trip.
+        // If the path turns out to be a symlink, the render result or error is discarded.
+        const renderPromise = api.mdRender(props.session, path).then(
+          (rendered) => ({ ok: true as const, rendered }),
+          (err) => ({ ok: false as const, err }),
+        );
+        const link = await linkPromise;
+        if (link) {
+          patch(path, { link, mode: "view", rendered: undefined, backlinks: undefined, backlinksLoaded: undefined, file: undefined, loading: false });
+          return;
+        }
+        const res = await renderPromise;
+        if (!res.ok) throw res.err;
+        patch(path, { link: undefined, rendered: res.rendered, loading: false });
+      } else {
+        const link = await linkPromise;
+        if (link) {
+          patch(path, { link, mode: "view", rendered: undefined, backlinks: undefined, backlinksLoaded: undefined, file: undefined, loading: false });
+          return;
+        }
+        patch(path, { link: undefined, loading: false });
       }
       // If arriving to find a line, show that line right away — in the editor if the text is editable, otherwise in the view.
       if (now.line) await beginEdit(path, true);
@@ -751,7 +800,7 @@ export default function EditMode(props: Props) {
   /// Enters edit. Reads the text the first time. For files that can't be edited, shows the reason and stays in view.
   async function beginEdit(path: string, quiet = false, mode: ViewMode = "edit") {
     const now = tabs.find((x) => x.path === path);
-    if (!now) return;
+    if (!now || now.link) return;
     try {
       let file = now.file;
       if (!file) {
@@ -1138,9 +1187,10 @@ export default function EditMode(props: Props) {
     if (x.mode !== "view") return editor && shownPath === x.path ? fromEditor(editor) : undefined;
     if (x.md) {
       // Rendered Markdown: the source line from the markers the core puts in each block.
-      if (!viewBox?.isConnected) return undefined;
-      const list = readAnchors(viewBox);
-      return { path: x.path, line: yToLine(list, viewBox.scrollTop, list[list.length - 1]?.line ?? 0, viewBox.scrollHeight) };
+      const box = viewBox();
+      if (!box?.isConnected) return undefined;
+      const list = readAnchors(box);
+      return { path: x.path, line: yToLine(list, box.scrollTop, list[list.length - 1]?.line ?? 0, box.scrollHeight) };
     }
     // Pretty (indented) text has lines of its own that don't match the file's.
     const data = whole();
@@ -1159,7 +1209,7 @@ export default function EditMode(props: Props) {
 
   function setMode(mode: ViewMode) {
     const x = tab();
-    if (!x) return;
+    if (!x || x.link) return;
     if (mode !== x.mode) place = capture(x);
     if (mode === "view") return patch(x.path, { mode });
     // A file about to be edited is pinned — clicking another file must not replace the tab being edited.
@@ -1195,8 +1245,9 @@ export default function EditMode(props: Props) {
   let mdFindBox: HTMLInputElement | undefined;
 
   function clearMdMarks() {
-    if (!viewBox) return;
-    for (const mark of [...viewBox.querySelectorAll("mark.md-hit")]) {
+    const box = viewBox();
+    if (!box) return;
+    for (const mark of [...box.querySelectorAll("mark.md-hit")]) {
       const parent = mark.parentNode;
       if (!parent) continue;
       parent.replaceChild(document.createTextNode(mark.textContent ?? ""), mark);
@@ -1207,9 +1258,10 @@ export default function EditMode(props: Props) {
   function runMdFind(reset = true) {
     clearMdMarks();
     const query = mdQuery();
-    if (!viewBox || !query) return void (setMdCount(0), setMdAt(0));
+    const box = viewBox();
+    if (!box || !query) return void (setMdCount(0), setMdAt(0));
     const needle = mdCase() ? query : query.toLowerCase();
-    const walker = document.createTreeWalker(viewBox, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
     const nodes: Text[] = [];
     while (walker.nextNode()) nodes.push(walker.currentNode as Text);
     let count = 0;
@@ -1240,8 +1292,9 @@ export default function EditMode(props: Props) {
   }
 
   function showMdHit(index: number) {
-    if (!viewBox) return;
-    const marks = [...viewBox.querySelectorAll<HTMLElement>("mark.md-hit")];
+    const box = viewBox();
+    if (!box) return;
+    const marks = [...box.querySelectorAll<HTMLElement>("mark.md-hit")];
     marks.forEach((m, i) => m.classList.toggle("current", i === index));
     marks[index]?.scrollIntoView({ block: "center" });
   }
@@ -1271,7 +1324,7 @@ export default function EditMode(props: Props) {
   /// Opens the find box that fits the current screen.
   function findInFile() {
     const x = tab();
-    if (!x) return;
+    if (!x || x.link) return;
     if (x.mode !== "view" && editor && shownPath === x.path) return void openSearchPanel(editor);
     if (x.mode === "view" && x.md) return openMdFind();
     if (x.mode === "view" && whole() && viewer) return void openSearchPanel(viewer);
@@ -1286,7 +1339,7 @@ export default function EditMode(props: Props) {
     box.innerHTML = html ?? "";
     if (box === previewBox) sync.invalidate();
     // Inserting new text removes match marks. If the find box is open, search again.
-    if (box === viewBox && mdFindOpen()) queueMicrotask(() => runMdFind(false));
+    if (box === viewBox() && mdFindOpen()) queueMicrotask(() => runMdFind(false));
     const session = props.session;
     for (const img of box.querySelectorAll<HTMLImageElement>("img.md-image")) {
       const path = resolvePath(from, decodeURI(img.dataset.path ?? "").split("#")[0]);
@@ -1327,11 +1380,11 @@ export default function EditMode(props: Props) {
   /// Goes to a spot in the document. Either a heading number (`h-3`) or a name made from the heading text.
   function jump(fragment: string) {
     const x = tab();
-    const box = x?.mode === "split" ? previewBox : viewBox;
+    const box = x?.mode === "split" ? previewBox : viewBox();
     if (!x || !box || !fragment) return;
     const headings = (x.mode === "split" ? preview() : x.rendered)?.headings ?? [];
     const wanted = slug(decodeURIComponent(fragment));
-    const id = headings.find((h) => h.id === fragment)?.id ?? headings.find((h) => slug(h.text) === wanted)?.id;
+    const id = headings.find((h) => h.id === fragment)?.id ?? headings.find((h) => slug(h.text) === wanted)?.id ?? fragment;
     if (id) box.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView({ block: "start" });
   }
 
@@ -1528,9 +1581,10 @@ export default function EditMode(props: Props) {
 
   function treeMenu(event: MouseEvent, entry?: DirEntryDto) {
     event.preventDefault();
-    const inDir = entry ? (entry.dir ? entry.path : dirOf(entry.path)) : "";
+    const isRealDir = !!entry && entry.dir && !entry.symlink;
+    const inDir = entry ? (isRealDir ? entry.path : dirOf(entry.path)) : "";
     const items: (MenuItem | null)[] = [];
-    if (entry && !entry.dir) {
+    if (entry && !isRealDir) {
       items.push({ label: t("edit.open"), run: () => openTab(entry.path, undefined, true) });
       items.push({ label: t("edit.showChanges"), disabled: !marks().files.has(entry.path), run: () => props.onShowChanges(entry.path) });
       items.push({ label: t("fh.title"), run: () => setHistoryOf(entry.path) });
@@ -1539,7 +1593,7 @@ export default function EditMode(props: Props) {
     items.push({ label: t("edit.newFile"), run: () => create(inDir, false) });
     items.push({ label: t("edit.newFolder"), run: () => create(inDir, true) });
     // A folder rereads itself and what's open inside it; the empty area rereads the whole explorer.
-    if (!entry || entry.dir) items.push({ label: entry ? t("edit.refresh") : t("edit.refreshTree"), run: () => void refreshTree(entry?.path ?? "") });
+    if (!entry || isRealDir) items.push({ label: entry ? t("edit.refresh") : t("edit.refreshTree"), run: () => void refreshTree(entry?.path ?? "") });
     if (entry) {
       items.push(null);
       items.push({ label: t("edit.rename"), run: () => rename(entry) });
@@ -1562,6 +1616,15 @@ export default function EditMode(props: Props) {
     for (const x of [...tabs]) {
       if (session !== props.session) return;
       try {
+        if (x.link) {
+          const link = await api.linkInfo(session, x.path);
+          if (link) patch(x.path, { link });
+          else {
+            patch(x.path, { link: undefined, loading: true });
+            void loadTab(x.path);
+          }
+          continue;
+        }
         if (x.file) {
           const file = await api.textRead(session, x.path);
           if (file.token === x.file.token) continue;
@@ -1570,7 +1633,7 @@ export default function EditMode(props: Props) {
           else await reload(x.path);
         } else if (x.md) {
           const rendered = await api.mdRender(session, x.path);
-          if (rendered.token !== x.rendered?.token) patch(x.path, { rendered });
+          if (rendered.token !== x.rendered?.token) patch(x.path, { rendered, backlinksLoaded: false });
         } else if (x.path === tab()?.path) setViewRev((n) => n + 1);
         if (x.path === tab()?.path) void refreshMarks(x.path);
       } catch (e) {
@@ -1664,7 +1727,7 @@ export default function EditMode(props: Props) {
   // Selecting a tab reads it if not yet read (restored tabs read only the initially selected one).
   createEffect(() => {
     const x = tab();
-    if (x?.loading && !x.rendered && !x.file && !restoring) void loadTab(x.path);
+    if (x?.loading && !x.rendered && !x.file && !x.link && !restoring) void loadTab(x.path);
   });
   createEffect(() => {
     const snapshot = {
@@ -1698,7 +1761,8 @@ export default function EditMode(props: Props) {
   createEffect(on(() => tab()?.path, () => mdFindOpen() && closeMdFind(), { defer: true }));
   createEffect(() => {
     const x = tab();
-    fill(viewBox, x?.mode === "view" ? x.rendered?.html : undefined, x?.path ?? "");
+    const box = viewBox();
+    fill(box, x?.mode === "view" ? x.rendered?.html : undefined, x?.path ?? "");
     // Coming from editing: scroll the rendered document to the editor's top line.
     const now = place;
     if (x?.mode === "view" && x.md && x.rendered && now?.path === x.path) {
@@ -1706,7 +1770,6 @@ export default function EditMode(props: Props) {
       const last = (now.doc?.lines ?? 1) - 1;
       // The rendered document keeps settling for a few frames after it appears (it shrinks as it is laid out), so
       // the spot is set again each frame until its height holds still. A scroll by the user ends it.
-      const box = viewBox;
       let frames = 0;
       let still = 0;
       let height = -1;
@@ -1727,6 +1790,21 @@ export default function EditMode(props: Props) {
   createEffect(() => {
     const x = tab();
     fill(previewBox, x?.mode === "split" ? preview()?.html : undefined, x?.path ?? "");
+  });
+  // Fetch backlinks lazily when the Outline panel is visible so opening a Markdown document never waits for a repo grep.
+  createEffect(() => {
+    const x = tab();
+    if (!settings.showOutline || !x?.md || x.link || x.loading || x.backlinksLoaded) return;
+    const session = props.session;
+    const path = x.path;
+    patch(path, { backlinksLoaded: true });
+    void api
+      .backlinks(session, path)
+      .then((backlinks) => {
+        if (session !== props.session) return;
+        patch(path, { backlinks });
+      })
+      .catch(() => {});
   });
 
   // With wrap or pretty on, fetch the whole text. Refetched whenever the tab, settings, or file changes.
@@ -1835,7 +1913,7 @@ export default function EditMode(props: Props) {
       open: openTab,
       convertEol: async (eol) => {
         let x: Tab | undefined = tab();
-        if (!x) return;
+        if (!x || x.link) return;
         // Chosen while viewing: a conversion is an unsaved change, so start editing first (like the Edit button).
         if (x.mode === "view") {
           if (!x.pinned) patch(x.path, { pinned: true });
@@ -1891,6 +1969,22 @@ export default function EditMode(props: Props) {
     });
   });
 
+  function openLinkTarget(info: LinkInfo) {
+    if (!info.exists || info.resolved == null) return;
+    if (info.dir) {
+      if (info.resolved) {
+        setExpanded(info.resolved, true);
+        void loadDir(info.resolved);
+        void reveal(info.resolved, true);
+      } else {
+        setSettings("showEditSide", true);
+        setSide("tree");
+      }
+      return;
+    }
+    openTab(info.resolved);
+  }
+
   const status = (x: Tab) =>
     x.saving ? t("edit.saving") : x.external ? t("edit.external") : x.dirty ? t("edit.unsaved") : x.file ? t("edit.saved") : "";
   const outline = () => (tab()?.mode === "split" ? preview() : tab()?.rendered)?.headings ?? [];
@@ -1938,17 +2032,17 @@ export default function EditMode(props: Props) {
                     on: picked() === row.entry.path,
                     ignored: row.entry.ignored,
                     open: tab()?.path === row.entry.path,
-                    "unsaved-dir": row.entry.dir && unsavedDirs().has(row.entry.path),
+                    "unsaved-dir": row.entry.dir && !row.entry.symlink && unsavedDirs().has(row.entry.path),
                   }}
                   style={{ top: `${(slice().first + i()) * ROW_H}px`, "padding-left": `${6 + row.depth * 14}px` }}
                   title={row.entry.path}
                   onClick={() => (setPicked(row.entry.path), toggle(row.entry))}
-                  onDblClick={() => !row.entry.dir && openTab(row.entry.path, undefined, true)}
+                  onDblClick={() => (!row.entry.dir || row.entry.symlink) && openTab(row.entry.path, undefined, true)}
                   onContextMenu={(e) => (e.stopPropagation(), treeMenu(e, row.entry))}
                 >
-                  <span class="tree-twist">{row.entry.dir ? (expanded[row.entry.path] ? "▾" : "▸") : ""}</span>
-                  <FileIcon name={row.entry.name} dir={row.entry.dir} open={!!expanded[row.entry.path]} />
-                  <Show when={!row.entry.dir && unsaved().has(row.entry.path)}>
+                  <span class="tree-twist">{row.entry.dir && !row.entry.symlink ? (expanded[row.entry.path] ? "▾" : "▸") : ""}</span>
+                  <FileIcon name={row.entry.name} dir={row.entry.dir} open={!row.entry.symlink && !!expanded[row.entry.path]} />
+                  <Show when={(!row.entry.dir || row.entry.symlink) && unsaved().has(row.entry.path)}>
                     <span class="unsaved-dot" title={t("edit.unsaved")} />
                   </Show>
                   <span class="tree-name" classList={{ dir: row.entry.dir }}>
@@ -1960,7 +2054,7 @@ export default function EditMode(props: Props) {
                       {t("refs.worktrees")}
                     </span>
                   </Show>
-                  <Show when={row.entry.dir ? marks().folders.has(row.entry.path) : marks().files.get(row.entry.path)}>
+                  <Show when={row.entry.dir && !row.entry.symlink ? marks().folders.has(row.entry.path) : marks().files.get(row.entry.path)}>
                     {(mark) => <span class={`tree-mark m-${mark() === true ? "dir" : mark() === "?" ? "new" : mark()}`}>{mark() === true ? "●" : mark()}</span>}
                   </Show>
                 </div>
@@ -2073,11 +2167,11 @@ export default function EditMode(props: Props) {
                   title={x.pinned ? x.path : `${x.path}\n${t("edit.previewHint")}`}
                   onClick={() => setAt(i())}
                   onDblClick={() => patch(x.path, { pinned: true })} onAuxClick={(e) => e.button === 1 && closeTab(i())} onContextMenu={(e) => tabMenu(e, i())}>
-                  <FileIcon name={baseOf(x.path)} />
+                  <FileIcon name={baseOf(x.path)} dir={!!x.link?.dir} />
                   <Show when={x.dirty}>
                     <span class="unsaved-dot" title={t("edit.unsaved")} />
                   </Show>
-                  <span class="edit-tab-name">{baseOf(x.path)}</span>
+                  <span class="edit-tab-name">{baseOf(x.path)}{x.link ? " ↗" : ""}</span>
                   <button type="button" class="edit-tab-close" title={t("edit.closeTab")} onClick={(e) => (e.stopPropagation(), closeTab(i()))}>
                     ×
                   </button>
@@ -2113,21 +2207,23 @@ export default function EditMode(props: Props) {
               <span class="edit-path" title={x().path}>
                 {x().path}
               </span>
-              <div class="segmented" role="group">
-                <button type="button" classList={{ on: x().mode === "view" }} onClick={() => setMode("view")}>
-                  {t("edit.view")}
-                </button>
-                <button type="button" classList={{ on: x().mode === "edit" }} onClick={() => setMode("edit")}>
-                  {t("edit.edit")}
-                </button>
-                <Show when={x().md}>
-                  <button type="button" classList={{ on: x().mode === "split" }} onClick={() => setMode("split")}>
-                    {t("edit.split")}
+              <Show when={!x().link} fallback={<span class="edit-readonly">{t("edit.symlinkReadonly")}</span>}>
+                <div class="segmented" role="group">
+                  <button type="button" classList={{ on: x().mode === "view" }} onClick={() => setMode("view")}>
+                    {t("edit.view")}
                   </button>
-                </Show>
-              </div>
+                  <button type="button" classList={{ on: x().mode === "edit" }} onClick={() => setMode("edit")}>
+                    {t("edit.edit")}
+                  </button>
+                  <Show when={x().md}>
+                    <button type="button" classList={{ on: x().mode === "split" }} onClick={() => setMode("split")}>
+                      {t("edit.split")}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
               {/* Text width for rendered Markdown. Only on the document reading screen. */}
-              <Show when={x().md && x().mode !== "edit"}>
+              <Show when={x().md && !x().link && x().mode !== "edit"}>
                 <div class="segmented" role="group" aria-label={t("edit.mdWidth")} title={t("edit.mdWidth")}>
                   <For each={MD_WIDTHS}>
                     {(w) => (
@@ -2140,7 +2236,7 @@ export default function EditMode(props: Props) {
               </Show>
               <Show when={x().file?.reason}>{(reason) => <span class="edit-readonly">{t(REASONS[reason()] ?? "edit.reason.binary")}</span>}</Show>
               {/* Wrap and pretty view are meaningless for images and binaries. The buttons aren't offered. */}
-              <Show when={x().mode === "view" && !x().md && !(viewText()?.path === x().path && viewText()!.data.reason === "binary")}>
+              <Show when={x().mode === "view" && !x().md && !x().link && !(viewText()?.path === x().path && viewText()!.data.reason === "binary")}>
                 <button type="button" class="secondary small-button" classList={{ on: settings.viewWrap }} title={t("edit.wrapHint")} onClick={() => setSettings("viewWrap", (v) => !v)}>
                   {t("edit.wrap")}
                 </button>
@@ -2181,7 +2277,7 @@ export default function EditMode(props: Props) {
               <button type="button" class="secondary small-button" title={t("fh.hint")} onClick={() => setHistoryOf(x().path)}>
                 {t("fh.button")}
               </button>
-              <Show when={x().md}>
+              <Show when={x().md && !x().link}>
                 <button type="button" class="secondary small-button" classList={{ on: settings.showOutline }} onClick={() => setSettings("showOutline", (v) => !v)}>
                   {t("edit.outline")}
                 </button>
@@ -2236,48 +2332,122 @@ export default function EditMode(props: Props) {
             <Show when={tab()?.mode === "split"}>
               <div class="md-body" ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} />
             </Show>
-            <Show when={tab()?.mode === "view" && !whole() ? tab() : undefined}>
+            <Show when={tab()?.mode === "view" && !whole() && !tab()!.loading ? tab() : undefined}>
               {(x) => (
-                <Show when={x().md} fallback={<FileView session={props.session} commit={null} path={x().path} marks={x().marks} />}>
-                  <Show when={mdFindOpen()}>
-                    <div class="view-find" role="search">
-                      <input
-                        ref={mdFindBox}
-                        type="text"
-                        placeholder={t("viewFind.placeholder")}
-                        value={mdQuery()}
-                        onInput={(e) => (setMdQuery(e.currentTarget.value), runMdFind())}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.isComposing) moveMd(e.shiftKey ? -1 : 1);
-                          else if (e.key === "Escape") closeMdFind();
-                          else return;
-                          e.preventDefault();
-                          e.stopPropagation();
+                <Show
+                  when={x().link}
+                  fallback={
+                    <Show when={x().md} fallback={<FileView session={props.session} commit={null} path={x().path} marks={x().marks} />}>
+                      <Show when={mdFindOpen()}>
+                        <div class="view-find" role="search">
+                          <input
+                            ref={mdFindBox}
+                            type="text"
+                            placeholder={t("viewFind.placeholder")}
+                            value={mdQuery()}
+                            onInput={(e) => (setMdQuery(e.currentTarget.value), runMdFind())}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !e.isComposing) moveMd(e.shiftKey ? -1 : 1);
+                              else if (e.key === "Escape") closeMdFind();
+                              else return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
+                            spellcheck={false}
+                          />
+                          <span class="dim view-find-count">{mdQuery() ? (mdCount() ? `${mdAt() + 1} / ${mdCount()}` : t("search.none")) : ""}</span>
+                          <button type="button" disabled={mdCount() === 0} onClick={() => moveMd(1)}>
+                            {t("viewFind.next")}
+                          </button>
+                          <button type="button" disabled={mdCount() === 0} onClick={() => moveMd(-1)}>
+                            {t("viewFind.prev")}
+                          </button>
+                          <label>
+                            <input type="checkbox" checked={mdCase()} onChange={(e) => (setMdCase(e.currentTarget.checked), runMdFind())} />
+                            {t("viewFind.case")}
+                          </label>
+                          <button type="button" class="view-find-close" title={t("settings.close")} onClick={closeMdFind}>
+                            ×
+                          </button>
+                        </div>
+                      </Show>
+                      <div
+                        class="md-body"
+                        ref={(el) => {
+                          setViewBox(el);
+                          onCleanup(() => {
+                            if (viewBox() === el) setViewBox(undefined);
+                          });
                         }}
-                        spellcheck={false}
+                        onClick={onDocClick}
+                        onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (openMdFind(), e.preventDefault())}
+                        tabIndex={-1}
                       />
-                      <span class="dim view-find-count">{mdQuery() ? (mdCount() ? `${mdAt() + 1} / ${mdCount()}` : t("search.none")) : ""}</span>
-                      <button type="button" disabled={mdCount() === 0} onClick={() => moveMd(1)}>
-                        {t("viewFind.next")}
-                      </button>
-                      <button type="button" disabled={mdCount() === 0} onClick={() => moveMd(-1)}>
-                        {t("viewFind.prev")}
-                      </button>
-                      <label>
-                        <input type="checkbox" checked={mdCase()} onChange={(e) => (setMdCase(e.currentTarget.checked), runMdFind())} />
-                        {t("viewFind.case")}
-                      </label>
-                      <button type="button" class="view-find-close" title={t("settings.close")} onClick={closeMdFind}>
-                        ×
-                      </button>
+                    </Show>
+                  }
+                >
+                  {(info) => (
+                    <div class="symlink-view">
+                      <div class="symlink-card">
+                        <div class="symlink-head">
+                          <h2>{t("edit.symlinkTitle")}</h2>
+                          <p class="symlink-note">{t("edit.symlinkNote")}</p>
+                        </div>
+                        <dl class="symlink-meta">
+                          <div class="symlink-row">
+                            <dt>{t("edit.symlinkPath")}</dt>
+                            <dd class="mono">{x().path}</dd>
+                          </div>
+                          <Show when={info().target}>
+                            {(target) => (
+                              <div class="symlink-row">
+                                <dt>{t("edit.symlinkTarget")}</dt>
+                                <dd class="mono">{target()}</dd>
+                              </div>
+                            )}
+                          </Show>
+                          <Show when={info().resolved != null}>
+                            <div class="symlink-row">
+                              <dt>{t(info().dir ? "edit.symlinkResolvedDir" : "edit.symlinkResolved")}</dt>
+                              <dd>
+                                <Show when={info().exists} fallback={<span class="mono">{info().resolved || "/"}</span>}>
+                                  <button type="button" class="symlink-target" onClick={() => openLinkTarget(info())}>
+                                    <FileIcon name={baseOf(info().resolved!)} dir={info().dir} />
+                                    <span>{info().resolved || "/"}</span>
+                                  </button>
+                                </Show>
+                              </dd>
+                            </div>
+                          </Show>
+                          <Show when={info().size != null}>
+                            <div class="symlink-row">
+                              <dt>{t("edit.symlinkSize")}</dt>
+                              <dd>{formatBytes(info().size!)}</dd>
+                            </div>
+                          </Show>
+                          <Show when={info().exists && info().dir}>
+                            <div class="symlink-row">
+                              <dt>{t("edit.symlinkKind")}</dt>
+                              <dd>{t("edit.symlinkFolder")}</dd>
+                            </div>
+                          </Show>
+                        </dl>
+                        <Show when={info().reason}>{(reason) => <p class="symlink-warn">{t(SYMLINK_REASONS[reason()] ?? "edit.symlinkReason.missing")}</p>}</Show>
+                        <Show when={info().exists && info().resolved != null}>
+                          <div class="symlink-actions">
+                            <button type="button" onClick={() => openLinkTarget(info())}>
+                              {t(info().dir ? "edit.symlinkReveal" : "edit.symlinkOpen")}
+                            </button>
+                          </div>
+                        </Show>
+                      </div>
                     </div>
-                  </Show>
-                  <div class="md-body" ref={viewBox} onClick={onDocClick} onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (openMdFind(), e.preventDefault())} tabIndex={-1} />
+                  )}
                 </Show>
               )}
             </Show>
           </div>
-          <Show when={settings.showOutline && tab()?.md}>
+          <Show when={settings.showOutline && tab()?.md && !tab()?.link}>
             <aside class="edit-outline">
               <h3>{t("edit.outline")}</h3>
               <Show when={outline().length > 0} fallback={<p class="dim">{t("edit.noHeadings")}</p>}>

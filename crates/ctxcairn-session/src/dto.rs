@@ -466,6 +466,27 @@ pub struct DirEntryDto {
     pub worktree: Option<String>,
 }
 
+/// Target information for a symbolic link in the working folder.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LinkInfo {
+    /// Raw target stored in the link. `None` when the link cannot be read (such as an untracked WSL link on Windows).
+    pub target: Option<String>,
+    /// Working-folder path (`/`-separated) the link resolves to, if it stays inside the working folder.
+    pub resolved: Option<String>,
+    /// Whether the resolved target exists inside the working folder.
+    pub exists: bool,
+    /// Whether the resolved target is a folder.
+    pub dir: bool,
+    /// Target file size in bytes when the target is an existing file.
+    #[ts(type = "number | null")]
+    pub size: Option<u64>,
+    /// Why the target cannot be opened here. Empty when it can.
+    /// `missing` · `outside` · `loop` · `unreadable-link`
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
