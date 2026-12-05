@@ -141,6 +141,14 @@ fn parse_progress(line: &str) -> Option<(String, u8)> {
     Some((phase.trim().to_owned(), percent))
 }
 
+/// Folder name git picks for `url`: the last path segment with `.git` stripped.
+fn clone_dir_name(url: &str) -> &str {
+    // Like git, `\` separates too on Windows, where a local path is usually spelled with it.
+    let is_sep = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let last = url.trim_end_matches(is_sep).rsplit(|c| is_sep(c) || c == ':').next().unwrap_or_default();
+    last.strip_suffix(".git").unwrap_or(last)
+}
+
 /// Clones a remote repository under `parent`. Returns the path of the cloned folder.
 fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
     let url = url.trim();
@@ -151,10 +159,7 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
     if !parent_dir.is_dir() {
         return Err(ApiError::new("not-found", format!("no such folder to clone into: {parent}")));
     }
-    // The folder name is whatever git picks — the last URL segment with `.git` stripped. Like git, `\` separates too on
-    // Windows, where a local path is usually spelled with it.
-    let is_sep = |c: char| c == '/' || (cfg!(windows) && c == '\\');
-    let name = url.trim_end_matches(is_sep).rsplit(|c| is_sep(c) || c == ':').next().unwrap_or_default().trim_end_matches(".git");
+    let name = clone_dir_name(url);
     if name.is_empty() || name.starts_with('.') {
         return Err(ApiError::new("bad-request", "cannot derive a folder name from the address"));
     }
@@ -252,5 +257,17 @@ mod tests {
     fn clone_progress_lines() {
         assert_eq!(parse_progress("Receiving objects:  42% (4/9)"), Some(("Receiving objects".to_owned(), 42)));
         assert_eq!(parse_progress("Cloning into 'x'..."), None);
+    }
+
+    #[test]
+    fn clone_folder_names_come_from_urls_and_paths() {
+        assert_eq!(clone_dir_name("https://example.test/org/ctxcairn.git"), "ctxcairn");
+        assert_eq!(clone_dir_name("https://example.test/org/ctxcairn/"), "ctxcairn");
+        assert_eq!(clone_dir_name("git@example.test:org/ctxcairn.git"), "ctxcairn");
+        assert_eq!(clone_dir_name("/tmp/repos/src"), "src");
+        if cfg!(windows) {
+            assert_eq!(clone_dir_name(r"C:\repos\src"), "src");
+            assert_eq!(clone_dir_name(r"C:\repos\src.git\"), "src");
+        }
     }
 }

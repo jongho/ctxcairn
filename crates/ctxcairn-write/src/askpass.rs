@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -319,12 +319,22 @@ fn unescape(text: &str) -> String {
     out
 }
 
+fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> std::io::Result<String> {
+    let mut buf = Vec::new();
+    let n = reader.take((max_bytes + 1) as u64).read_until(b'\n', &mut buf)?;
+    if n > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 /// A conversation with one helper. Answers only if the token matches.
 fn serve(inner: &Inner, stream: TcpStream) -> std::io::Result<()> {
+    const MAX_LINE: usize = 16 * 1024;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(stream.try_clone()?);
-    let (mut token, mut prompt) = (String::new(), String::new());
-    reader.read_line(&mut token)?;
-    reader.read_line(&mut prompt)?;
+    let token = read_bounded_line(&mut reader, MAX_LINE)?;
+    let prompt = read_bounded_line(&mut reader, MAX_LINE)?;
     let mut stream = stream;
     // Compare only when lengths match, and scan to the end so timing doesn't reveal where a mismatch is.
     let given = token.trim_end().as_bytes();

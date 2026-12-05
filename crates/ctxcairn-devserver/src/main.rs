@@ -13,6 +13,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ctxcairn_session::{Event, Manager, dispatch};
 use serde_json::{Value, json};
@@ -20,6 +21,8 @@ use serde_json::{Value, json};
 const ADDRESS: &str = "127.0.0.1:1430";
 const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:1420", "http://127.0.0.1:1420"];
 const MAX_BODY: usize = 1024 * 1024;
+const MAX_HEADER_LINE: usize = 16 * 1024;
+const MAX_HEADERS: usize = 100;
 
 fn main() -> std::io::Result<()> {
     // If git invoked this program as its password helper, do only that and exit.
@@ -47,18 +50,44 @@ fn main() -> std::io::Result<()> {
     Ok(())
 }
 
+fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> std::io::Result<String> {
+    let mut buf = Vec::new();
+    let n = reader.take((max_bytes + 1) as u64).read_until(b'\n', &mut buf)?;
+    if n > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Vec<Event>>) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
+    let request_line = match read_bounded_line(&mut reader, MAX_HEADER_LINE) {
+        Ok(line) => line,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            return respond(stream, 400, &json!({ "error": { "code": "bad-request", "message": "request line too long" } }));
+        }
+        Err(e) => return Err(e),
+    };
     let mut parts = request_line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
 
     let (mut length, mut trusted, mut origin_ok) = (0usize, false, true);
+    let mut header_count = 0usize;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
+        let line = match read_bounded_line(&mut reader, MAX_HEADER_LINE) {
+            Ok(line) => line,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return respond(stream, 431, &json!({ "error": { "code": "bad-request", "message": "header too large" } }));
+            }
+            Err(e) => return Err(e),
+        };
+        if line.is_empty() || line.trim().is_empty() {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADERS {
+            return respond(stream, 431, &json!({ "error": { "code": "bad-request", "message": "too many headers" } }));
         }
         let Some((name, value)) = line.split_once(':') else { continue };
         let value = value.trim();

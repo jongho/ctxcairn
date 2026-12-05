@@ -564,7 +564,7 @@ pub(crate) fn work_watch_plan(root: &std::path::Path, nested: &[PathBuf]) -> Vec
 pub(crate) fn listed_in(root: &std::path::Path, path: &std::path::Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect();
-    if parts.is_empty() || parts.iter().any(|p| p == ".git") {
+    if parts.is_empty() || parts.iter().any(|p| p.eq_ignore_ascii_case(".git")) {
         return None;
     }
     Some(parts[..parts.len() - 1].join("/"))
@@ -977,6 +977,7 @@ mod tests {
         assert_eq!(listed_in(&root, &root), None);
         assert_eq!(listed_in(&root, &std::env::temp_dir().join("elsewhere.txt")), None);
         assert_eq!(listed_in(&root, &root.join(".git").join("index")), None);
+        assert_eq!(listed_in(&root, &root.join(".GIT").join("config")), None);
         assert_eq!(listed_in(&root, &root.join("sub").join(".git").join("HEAD")), None);
     }
 
