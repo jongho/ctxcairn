@@ -3638,6 +3638,22 @@ button.tree-refresh.turning .icon {
   align-items: center;
 }
 
+/* Keep scrolling settings rows from shrinking vertically and unify combo-box height and minimum width. */
+.dialog.settings > * {
+  flex-shrink: 0;
+}
+
+.dialog.settings select {
+  flex: none;
+  height: 28px;
+  min-height: 28px;
+  max-height: 28px;
+  min-width: 112px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 26px;
+}
+
 /* Git program path in settings: label and hint on top, input row below, then what is in use. */
 .git-path {
   display: flex;

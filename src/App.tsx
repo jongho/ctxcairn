@@ -1828,7 +1828,7 @@ export default function App() {
       </Show>
       <Show when={showSettings()}>
         <div class="overlay" onClick={() => setShowSettings(false)}>
-          <div class="dialog" role="dialog" aria-label={t("app.settings")} onClick={(e) => e.stopPropagation()}>
+          <div class="dialog settings" role="dialog" aria-label={t("app.settings")} onClick={(e) => e.stopPropagation()}>
             <div class="row settings-head">
               <h2>{t("app.settings")}</h2>
               {/* Which build is running. A dev build says so, so it isn't mistaken for a release. */}
