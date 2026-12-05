@@ -536,6 +536,26 @@ pub struct ViewIn {
     /// JSON and XML are returned indented.
     #[serde(default)]
     pretty: bool,
+    /// Unsaved editor text to view instead of reading from disk.
+    #[serde(default)]
+    text: Option<String>,
+}
+
+fn format_text_view(kind: Option<pretty::Kind>, pretty: bool, raw: String, out: &mut TextView) {
+    match kind.filter(|_| pretty) {
+        Some(kind) => match kind.format(&raw) {
+            Ok(formatted) => {
+                out.formatted = true;
+                out.text = formatted;
+            }
+            // The file has invalid syntax. Show the original as is and say why.
+            Err(why) => {
+                out.note = why;
+                out.text = raw;
+            }
+        },
+        None => out.text = raw,
+    }
 }
 
 /// Returns the whole text — used for wrapped or pretty viewing. The file is never touched.
@@ -543,7 +563,18 @@ pub struct ViewIn {
 /// The normal view (file viewer) fetches only visible lines and so opens even 100 MB files. This command returns
 /// the whole text at once, so size is limited. Past the limit only the reason is returned and the screen stays in the normal view.
 pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
-    let (rel, path) = follow(session, &input.path, inside(session, &input.path)?)?;
+    let checked = inside(session, &input.path)?;
+    if let Some(raw) = input.text {
+        let kind = pretty::Kind::for_path(&input.path);
+        let mut out = TextView { kind: kind.map(|k| k.name().to_owned()).unwrap_or_default(), ..Default::default() };
+        if raw.len() as u64 > MAX_EDIT_BYTES {
+            out.reason = "too-large".to_owned();
+            return json(out);
+        }
+        format_text_view(kind, input.pretty, normalize_eol(&raw), &mut out);
+        return json(out);
+    }
+    let (rel, path) = follow(session, &input.path, checked)?;
     let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
     if meta.is_dir() {
         return Err(bad("is a folder"));
@@ -562,21 +593,7 @@ pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
     }
     let decoded = text::decode(&bytes, None);
     out.format = Some(format_of(&bytes, &decoded, false));
-    let raw = normalize_eol(&decoded.text);
-    match kind.filter(|_| input.pretty) {
-        Some(kind) => match kind.format(&raw) {
-            Ok(formatted) => {
-                out.formatted = true;
-                out.text = formatted;
-            }
-            // The file has invalid syntax. Show the original as is and say why.
-            Err(why) => {
-                out.note = why;
-                out.text = raw;
-            }
-        },
-        None => out.text = raw,
-    }
+    format_text_view(kind, input.pretty, normalize_eol(&decoded.text), &mut out);
     json(out)
 }
 

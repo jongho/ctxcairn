@@ -22,6 +22,8 @@ interface Props {
   marks?: LineMark[];
   /** Omit the path from the viewer header when the parent bar already shows it. */
   hidePath?: boolean;
+  /** Optional SVG image data URL used when previewing unsaved edits. */
+  imageOverride?: string;
   /** Reports the loaded file kind (`text`, `binary`, `image`, `lfs`, `too-large`). */
   onKind?: (kind: string) => void;
   onContextMenu?: (event: MouseEvent) => void;
@@ -233,7 +235,7 @@ export default function FileView(props: Props) {
                 </LineView>
               </Match>
               <Match when={file().kind === "image"}>
-                <ImageView src={file().image ?? ""} alt={props.path} />
+                <ImageView src={props.imageOverride ?? file().image ?? ""} alt={props.path} />
               </Match>
               <Match when={file().kind === "lfs"}>
                 <div class="notice">{t("file.lfs", { size: formatBytes(file().lfsSize ?? 0) })}</div>

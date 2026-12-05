@@ -467,6 +467,7 @@ export const ko = {
   "edit.defaultFileViewHint": "일반 파일을 처음 열 때 표시할 상태입니다. 편집할 수 없는 파일은 보기로 열립니다.",
   "edit.defaultMdView": "Markdown · HTML 기본 상태",
   "edit.defaultMdViewHint": "Markdown 과 HTML 문서를 처음 열 때 표시할 상태입니다.",
+  "edit.cantViewUnsaved": "저장하지 않아서 보기 상태로 전환할 수 없습니다. 파일을 저장하거나 변경 내용을 되돌린 뒤 전환해 주세요.",
   "edit.mdWidth": "글 너비",
   "edit.mdNarrow": "좁게",
   "edit.mdWide": "넓게",
