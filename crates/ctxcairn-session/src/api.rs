@@ -786,12 +786,22 @@ fn file_open(session: &Session, input: FileIn) -> Api<Value> {
             Kind::Binary => ("binary", None, None),
             Kind::TooLarge => ("too-large", None, None),
             Kind::LfsPointer { size } => ("lfs", None, Some(*size)),
-            Kind::Image { mime } if open.raw.len() <= blob::MAX_IMAGE_BYTES => {
+            Kind::Image { mime } if !open.raw.is_empty() && open.raw.len() <= blob::MAX_IMAGE_BYTES => {
                 let data = base64::engine::general_purpose::STANDARD.encode(&open.raw);
                 ("image", Some(format!("data:{mime};base64,{data}")), None)
             }
             Kind::Image { .. } => ("binary", None, None),
         };
+        let binary = open.binary.as_ref().map(|b| BinaryInfo {
+            name: b.name.clone(),
+            short_name: b.short_name.clone(),
+            media_type: b.media_type.clone(),
+            extension: b.extension.clone(),
+            category: b.category.to_owned(),
+            summary: b.summary.clone(),
+            details: b.details.iter().map(|d| BinaryDetail { key: d.key.to_owned(), value: d.value.clone() }).collect(),
+            hex_preview: b.hex_preview.clone(),
+        });
         json(FileInfo {
             path: open.key.path.clone(),
             kind: kind.to_owned(),
@@ -803,6 +813,7 @@ fn file_open(session: &Session, input: FileIn) -> Api<Value> {
             language: open.highlighter.as_ref().map(|h| h.language().to_owned()),
             image,
             lfs_size,
+            binary,
         })
     })
 }

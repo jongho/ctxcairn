@@ -3,6 +3,7 @@
 use ctxcairn_read::blob::{self, Kind, Source};
 use ctxcairn_read::diff::FileDiff;
 use ctxcairn_read::highlight::{self, Highlighter};
+use ctxcairn_read::inspect;
 use ctxcairn_read::text::{self, LineIndex};
 
 use crate::dto::FileKey;
@@ -18,6 +19,7 @@ pub struct OpenFile {
     pub guessed: bool,
     pub had_errors: bool,
     pub highlighter: Option<Highlighter>,
+    pub binary: Option<inspect::BinaryInfo>,
 }
 
 impl OpenFile {
@@ -38,6 +40,7 @@ impl OpenFile {
             guessed: false,
             had_errors: false,
             highlighter: None,
+            binary: None,
         };
         match blob.kind {
             Kind::Text => {
@@ -51,7 +54,19 @@ impl OpenFile {
                 file.guessed = decoded.guessed;
                 file.had_errors = decoded.had_errors;
             }
-            Kind::Image { .. } => file.raw = blob.data,
+            Kind::Binary => {
+                file.binary = Some(inspect::inspect(&blob.data));
+            }
+            Kind::Image { .. } => {
+                if blob.data.len() <= blob::MAX_IMAGE_BYTES {
+                    file.raw = blob.data;
+                } else {
+                    file.binary = Some(inspect::inspect(&blob.data));
+                }
+            }
+            Kind::TooLarge if !blob.data.is_empty() => {
+                file.binary = Some(inspect::inspect(&blob.data));
+            }
             _ => {}
         }
         Ok(file)
