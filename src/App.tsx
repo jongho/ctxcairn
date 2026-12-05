@@ -4,7 +4,7 @@ import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } 
 import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, formatBytes, formatNumber, type Language, languages, t } from "./i18n";
-import { type Mode, setSettings, settings, type Theme } from "./settings";
+import { type DefaultFileView, type DefaultMdView, type Mode, setSettings, settings, type Theme } from "./settings";
 import { isDark } from "./theme";
 import wordmarkDark from "./assets/brand/ctxcairn-wordmark-dark.svg";
 import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
@@ -2015,6 +2015,29 @@ export default function App() {
             <h3 class="settings-section">
               <Icon name="editor" /> {t("settings.secEditor")}
             </h3>
+            <label>
+              <span>
+                {t("edit.defaultFileView")}
+                <br />
+                <small class="dim">{t("edit.defaultFileViewHint")}</small>
+              </span>
+              <select value={settings.defaultFileView} onChange={(e) => setSettings("defaultFileView", e.currentTarget.value as DefaultFileView)}>
+                <option value="view">{t("edit.view")}</option>
+                <option value="edit">{t("edit.edit")}</option>
+              </select>
+            </label>
+            <label>
+              <span>
+                {t("edit.defaultMdView")}
+                <br />
+                <small class="dim">{t("edit.defaultMdViewHint")}</small>
+              </span>
+              <select value={settings.defaultMdView} onChange={(e) => setSettings("defaultMdView", e.currentTarget.value as DefaultMdView)}>
+                <option value="view">{t("edit.view")}</option>
+                <option value="edit">{t("edit.edit")}</option>
+                <option value="split">{t("edit.split")}</option>
+              </select>
+            </label>
             {/* Auto save and keeping drafts answer one question — what happens to unsaved edits — so they are one choice.
                 Auto save keeps drafts too, quietly, for the moment before a save or a save that failed. */}
             <label>
