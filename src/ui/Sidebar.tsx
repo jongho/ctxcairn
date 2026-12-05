@@ -7,7 +7,6 @@ import type { WorktreeCreateRequest } from "./WorktreeCreate";
 import { type MessageKey, t } from "../i18n";
 import { copyText, type MenuItem } from "./ContextMenu";
 import Icon from "./Icon";
-import SearchField from "./SearchField";
 
 export interface BranchActions {
   create: (name: string, doSwitch: boolean) => void;
@@ -191,7 +190,13 @@ export default function Sidebar(props: Props) {
   return (
     <aside class="sidebar">
       <div class="sidebar-tools">
-        <SearchField class="small" placeholder={t("refs.pattern")} value={pattern()} onInput={setPattern} />
+        <input
+          class="small"
+          type="search"
+          placeholder={t("refs.pattern")}
+          value={pattern()}
+          onInput={(e) => setPattern(e.currentTarget.value)}
+        />
         <label class="check" classList={{ dim: !pattern().trim() }} title={t("refs.onlyFoundHint")}>
           <input type="checkbox" checked={onlyFound()} disabled={!pattern().trim()} onChange={(e) => setOnlyFound(e.currentTarget.checked)} />
           {t("refs.onlyFound")}

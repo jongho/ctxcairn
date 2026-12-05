@@ -8,7 +8,6 @@ import { api, type FileInfo, type FileKey, type LineMark } from "../api";
 import { formatBytes, formatNumber, t } from "../i18n";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
 import { stableKey } from "./stableKey";
-import SearchField from "./SearchField";
 
 const PAGE = 200;
 // Only common ones. Encodings not listed are left to auto-detection.
@@ -138,12 +137,13 @@ export default function FileView(props: Props) {
         <Show when={props.commit}>{(c) => <span class="dim">{t("file.atCommit", { id: c().slice(0, 8) })}</span>}</Show>
         <span class="spacer" />
         <Show when={info()?.kind === "text"}>
-          <SearchField
-            ref={(el) => (searchBox = el)}
+          <input
+            ref={searchBox}
             class="small"
+            type="search"
             placeholder={t("file.search")}
             value={query()}
-            onInput={search}
+            onInput={(e) => search(e.currentTarget.value)}
             onKeyDown={(e) => e.key === "Enter" && step(e.shiftKey ? -1 : 1)}
           />
           <Show when={query()}>
