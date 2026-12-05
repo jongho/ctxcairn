@@ -86,5 +86,5 @@ jobs:
           releaseName: CtxCairn v__VERSION__
           releaseBody: Builds are not code-signed yet, so macOS and Windows show a warning on first launch.
           releaseDraft: true
-          prerelease: true
+          prerelease: false
           args: ${{ matrix.args }}
