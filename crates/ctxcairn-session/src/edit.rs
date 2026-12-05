@@ -117,7 +117,7 @@ pub(crate) fn follow(session: &Session, rel: &str, path: PathBuf) -> Api<(String
             .filter(|t| t.len() as u64 == size)
             .ok_or_else(|| ApiError::new("unreadable-link", format!("{here}: a symbolic link Windows can't follow")))?;
         let dest = link_destination(&here, &target).ok_or_else(|| bad(format!("the path points outside the working tree: {here} → {target}")))?;
-        rest = dest.split('/').map(str::to_owned).chain(rest).collect();
+        rest = dest.split('/').filter(|p| !p.is_empty()).map(str::to_owned).chain(rest).collect();
         done.clear();
     }
     if hops == 0 {
@@ -126,6 +126,20 @@ pub(crate) fn follow(session: &Session, rel: &str, path: PathBuf) -> Api<(String
     let followed = done.join("/");
     let path = inside(session, &followed)?;
     Ok((followed, path))
+}
+
+/// Resolves only the parent folder of `rel` when it passes through a symbolic link Windows can't follow, leaving the
+/// leaf entry itself unresolved so callers can tell whether the target being saved is itself a link.
+fn follow_parent(session: &Session, rel: &str, path: PathBuf) -> Api<(String, PathBuf)> {
+    let rel = rel.trim_matches('/');
+    let Some((parent, name)) = rel.rsplit_once('/') else {
+        return Ok((rel.to_owned(), path));
+    };
+    let parent = parent.trim_matches('/');
+    let (parent_rel, _) = follow(session, parent, inside(session, parent)?)?;
+    let full_rel = if parent_rel.is_empty() { name.to_owned() } else { format!("{parent_rel}/{name}") };
+    let full_path = inside(session, &full_rel)?;
+    Ok((full_rel, full_path))
 }
 
 /// The working-folder path a link at `link` with `target` points to, or `None` if it leaves the working folder.
@@ -144,7 +158,7 @@ fn link_destination(link: &str, target: &str) -> Option<String> {
             name => parts.push(name),
         }
     }
-    (!parts.is_empty()).then(|| parts.join("/"))
+    Some(parts.join("/"))
 }
 
 /// The path with symbolic links resolved. Paths compared with each other use this one spelling: git writes real paths
@@ -293,12 +307,12 @@ pub struct ViewIn {
 /// The normal view (file viewer) fetches only visible lines and so opens even 100 MB files. This command returns
 /// the whole text at once, so size is limited. Past the limit only the reason is returned and the screen stays in the normal view.
 pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
-    let (_, path) = follow(session, &input.path, inside(session, &input.path)?)?;
+    let (rel, path) = follow(session, &input.path, inside(session, &input.path)?)?;
     let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
     if meta.is_dir() {
         return Err(bad("is a folder"));
     }
-    let kind = pretty::Kind::for_path(&input.path);
+    let kind = pretty::Kind::for_path(&rel);
     let mut out = TextView { kind: kind.map(|k| k.name().to_owned()).unwrap_or_default(), ..Default::default() };
     if meta.len() > MAX_EDIT_BYTES {
         out.reason = "too-large".to_owned();
@@ -660,12 +674,13 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Saves text, keeping the encoding, line endings, and BOM it was opened with.
 pub fn text_write(session: &Session, input: WriteIn) -> Api<Value> {
     let path = inside(session, &input.path)?;
+    // A file inside a linked folder Windows can't follow is saved where the folder link leads, without following a
+    // file link at the leaf.
+    let (rel, path) = follow_parent(session, &input.path, path)?;
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) || ctxcairn_write::links::unfollowable(&path).is_some() {
         // Overwriting a link turns it into a regular file. Editing the file it points to would be surprising too.
         return Err(bad("symbolic links are not edited"));
     }
-    // A file inside a linked folder Windows can't follow is saved where the folder link leads.
-    let (_, path) = follow(session, &input.path, path)?;
     if path.is_dir() {
         return Err(bad("is a folder"));
     }
@@ -675,7 +690,7 @@ pub fn text_write(session: &Session, input: WriteIn) -> Api<Value> {
         return Err(ApiError::new("changed-on-disk", "the file changed on disk after it was opened; it was not overwritten"));
     }
     let original = (input.eol == "mixed").then(|| read_decoded(&path, &input.encoding)).flatten();
-    let body = restore_eols(&input.text, &input.eol, original.as_deref(), || default_eol(session, &path, &input.path).0);
+    let body = restore_eols(&input.text, &input.eol, original.as_deref(), || default_eol(session, &path, &rel).0);
     let bytes = encode_text(&body, &input.encoding, input.bom)?;
     write_atomic(&path, &bytes).map_err(|e| io(&input.path, e))?;
     json(serde_json::json!({ "token": token(&bytes), "size": bytes.len() }))
@@ -1227,6 +1242,8 @@ mod tests {
         assert_eq!(link_destination("GEMINI.md", "AGENTS.md").as_deref(), Some("AGENTS.md"));
         assert_eq!(link_destination("docs/a/link.md", "../b/./x.md").as_deref(), Some("docs/b/x.md"));
         assert_eq!(link_destination("sub/link.md", "../AGENTS.md").as_deref(), Some("AGENTS.md"));
+        assert_eq!(link_destination("here", ".").as_deref(), Some(""));
+        assert_eq!(link_destination("sub/here", "..").as_deref(), Some(""));
         assert_eq!(link_destination("link.md", "../outside.md"), None);
         assert_eq!(link_destination("link.md", "/etc/passwd"), None);
     }
