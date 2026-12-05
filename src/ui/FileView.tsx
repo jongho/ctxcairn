@@ -24,6 +24,7 @@ interface Props {
   hidePath?: boolean;
   /** Reports the loaded file kind (`text`, `binary`, `image`, `lfs`, `too-large`). */
   onKind?: (kind: string) => void;
+  onContextMenu?: (event: MouseEvent) => void;
 }
 
 export default function FileView(props: Props) {
@@ -129,6 +130,7 @@ export default function FileView(props: Props) {
   return (
     <div
       class="viewer"
+      onContextMenu={(e) => props.onContextMenu?.(e)}
       onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
           searchBox?.focus();
