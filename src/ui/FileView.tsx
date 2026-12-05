@@ -20,6 +20,10 @@ interface Props {
   onBack?: () => void;
   /** Uncommitted lines (edit mode). Colors the line-number gutter. */
   marks?: LineMark[];
+  /** Omit the path from the viewer header when the parent bar already shows it. */
+  hidePath?: boolean;
+  /** Reports the loaded file kind (`text`, `binary`, `image`, `lfs`, `too-large`). */
+  onKind?: (kind: string) => void;
 }
 
 export default function FileView(props: Props) {
@@ -61,6 +65,13 @@ export default function FileView(props: Props) {
       return api.fileOpen(session, key);
     },
   );
+
+  createEffect(() => {
+    const file = info();
+    if (file) props.onKind?.(file.kind);
+  });
+
+  const showBar = () => Boolean(props.onBack || props.commit || !props.hidePath || info()?.kind === "text");
 
   function need(first: number, last: number) {
     const file = info();
@@ -125,56 +136,60 @@ export default function FileView(props: Props) {
         }
       }}
     >
-      <header class="viewer-bar">
-        <Show when={props.onBack}>
-          <button class="quiet" onClick={props.onBack}>
-            ← {t("file.backToDiff")}
-          </button>
-        </Show>
-        <span class="viewer-path" title={props.path}>
-          {props.path}
-        </span>
-        <Show when={props.commit}>{(c) => <span class="dim">{t("file.atCommit", { id: c().slice(0, 8) })}</span>}</Show>
-        <span class="spacer" />
-        <Show when={info()?.kind === "text"}>
-          <input
-            ref={searchBox}
-            class="small"
-            type="search"
-            placeholder={t("file.search")}
-            value={query()}
-            onInput={(e) => search(e.currentTarget.value)}
-            onKeyDown={(e) => e.key === "Enter" && step(e.shiftKey ? -1 : 1)}
-          />
-          <Show when={query()}>
-            <span class="dim">{hits().length ? t("search.count", { current: hitAt() + 1, total: hits().length }) : t("search.none")}</span>
-            <span class="find">
-              <button class="quiet" title={t("search.prev")} disabled={hits().length === 0} onClick={() => step(-1)}>
-                ↑
-              </button>
-              <button class="quiet" title={t("search.next")} disabled={hits().length === 0} onClick={() => step(1)}>
-                ↓
-              </button>
+      <Show when={showBar()}>
+        <header class="viewer-bar">
+          <Show when={props.onBack}>
+            <button class="quiet" onClick={props.onBack}>
+              ← {t("file.backToDiff")}
+            </button>
+          </Show>
+          <Show when={!props.hidePath}>
+            <span class="viewer-path" title={props.path}>
+              {props.path}
             </span>
           </Show>
-          <input
-            class="small narrow"
-            type="number"
-            min="1"
-            placeholder={t("file.goto")}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") view?.scrollToLine(Math.max(0, Number(e.currentTarget.value) - 1));
-            }}
-          />
-          <label class="dim">
-            {t("file.encoding")}{" "}
-            <select value={encoding() ?? ""} onChange={(e) => setEncoding(e.currentTarget.value || null)}>
-              <option value="">{t("file.encodingAuto")}</option>
-              <For each={ENCODINGS}>{(name) => <option value={name}>{name}</option>}</For>
-            </select>
-          </label>
-        </Show>
-      </header>
+          <Show when={props.commit}>{(c) => <span class="dim">{t("file.atCommit", { id: c().slice(0, 8) })}</span>}</Show>
+          <span class="spacer" />
+          <Show when={info()?.kind === "text"}>
+            <input
+              ref={searchBox}
+              class="small"
+              type="search"
+              placeholder={t("file.search")}
+              value={query()}
+              onInput={(e) => search(e.currentTarget.value)}
+              onKeyDown={(e) => e.key === "Enter" && step(e.shiftKey ? -1 : 1)}
+            />
+            <Show when={query()}>
+              <span class="dim">{hits().length ? t("search.count", { current: hitAt() + 1, total: hits().length }) : t("search.none")}</span>
+              <span class="find">
+                <button class="quiet" title={t("search.prev")} disabled={hits().length === 0} onClick={() => step(-1)}>
+                  ↑
+                </button>
+                <button class="quiet" title={t("search.next")} disabled={hits().length === 0} onClick={() => step(1)}>
+                  ↓
+                </button>
+              </span>
+            </Show>
+            <input
+              class="small narrow"
+              type="number"
+              min="1"
+              placeholder={t("file.goto")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") view?.scrollToLine(Math.max(0, Number(e.currentTarget.value) - 1));
+              }}
+            />
+            <label class="dim">
+              {t("file.encoding")}{" "}
+              <select value={encoding() ?? ""} onChange={(e) => setEncoding(e.currentTarget.value || null)}>
+                <option value="">{t("file.encodingAuto")}</option>
+                <For each={ENCODINGS}>{(name) => <option value={name}>{name}</option>}</For>
+              </select>
+            </label>
+          </Show>
+        </header>
+      </Show>
       <Show when={info.error}>
         <div class="notice error">{String(info.error?.message ?? info.error)}</div>
       </Show>

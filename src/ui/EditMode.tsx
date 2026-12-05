@@ -659,6 +659,12 @@ export default function EditMode(props: Props) {
   );
   const [viewText, setViewText] = createSignal<{ path: string; data: TextView }>();
   const [viewRev, setViewRev] = createSignal(0);
+  const [fileKind, setFileKind] = createSignal<{ path: string; kind: string }>();
+  const isBinary = (x: Tab) =>
+    x.file?.reason === "binary" ||
+    (viewText()?.path === x.path &&
+      (viewText()!.data.reason === "binary" || (viewText()!.data.reason === "too-large" && !viewText()!.data.format))) ||
+    (fileKind()?.path === x.path && (fileKind()!.kind === "binary" || fileKind()!.kind === "image"));
   /// Whether the current tab must be read whole for display. Not applicable to Markdown, which has a rendered view.
   const wantsWhole = () => {
     const x = tab();
@@ -2207,7 +2213,10 @@ export default function EditMode(props: Props) {
               <span class="edit-path" title={x().path}>
                 {x().path}
               </span>
-              <Show when={!x().link} fallback={<span class="edit-readonly">{t("edit.symlinkReadonly")}</span>}>
+              <Show when={x().link}>
+                <span class="edit-readonly">{t("edit.symlinkReadonly")}</span>
+              </Show>
+              <Show when={!x().link && !isBinary(x())}>
                 <div class="segmented" role="group">
                   <button type="button" classList={{ on: x().mode === "view" }} onClick={() => setMode("view")}>
                     {t("edit.view")}
@@ -2236,7 +2245,7 @@ export default function EditMode(props: Props) {
               </Show>
               <Show when={x().file?.reason}>{(reason) => <span class="edit-readonly">{t(REASONS[reason()] ?? "edit.reason.binary")}</span>}</Show>
               {/* Wrap and pretty view are meaningless for images and binaries. The buttons aren't offered. */}
-              <Show when={x().mode === "view" && !x().md && !x().link && !(viewText()?.path === x().path && viewText()!.data.reason === "binary")}>
+              <Show when={x().mode === "view" && !x().md && !x().link && !isBinary(x())}>
                 <button type="button" class="secondary small-button" classList={{ on: settings.viewWrap }} title={t("edit.wrapHint")} onClick={() => setSettings("viewWrap", (v) => !v)}>
                   {t("edit.wrap")}
                 </button>
@@ -2337,7 +2346,19 @@ export default function EditMode(props: Props) {
                 <Show
                   when={x().link}
                   fallback={
-                    <Show when={x().md} fallback={<FileView session={props.session} commit={null} path={x().path} marks={x().marks} />}>
+                    <Show
+                      when={x().md}
+                      fallback={
+                        <FileView
+                          session={props.session}
+                          commit={null}
+                          path={x().path}
+                          marks={x().marks}
+                          hidePath
+                          onKind={(kind) => setFileKind({ path: x().path, kind })}
+                        />
+                      }
+                    >
                       <Show when={mdFindOpen()}>
                         <div class="view-find" role="search">
                           <input
