@@ -49,16 +49,27 @@ impl Fixture {
 /// instead, found from git's own install folder: `git --exec-path` is `<root>/<prefix>/libexec/git-core`, and bash
 /// sits in `<root>/bin` or `<root>/usr/bin`.
 fn bash() -> PathBuf {
-    if let Some(path) = std::env::var_os("CTXCAIRN_TEST_BASH") {
-        return path.into();
-    }
-    if cfg!(windows) {
-        let out = Command::new("git").arg("--exec-path").output().expect("git can be run");
-        let exec = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        let found = exec.ancestors().nth(3).into_iter().flat_map(|root| [root.join("bin/bash.exe"), root.join("usr/bin/bash.exe")]).find(|p| p.is_file());
-        return found.unwrap_or_else(|| panic!("no bash.exe next to git ({}); set CTXCAIRN_TEST_BASH to a bash that can run fixtures/make.sh", exec.display()));
-    }
-    PathBuf::from("bash")
+    static BASH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BASH.get_or_init(|| {
+        if let Some(path) = std::env::var_os("CTXCAIRN_TEST_BASH") {
+            return path.into();
+        }
+        if cfg!(windows) {
+            let out = Command::new("git").arg("--exec-path").output().expect("git can be run");
+            let exec = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            let found = exec
+                .ancestors()
+                .skip(2)
+                .take(2)
+                .flat_map(|root| [root.join("bin/bash.exe"), root.join("usr/bin/bash.exe")])
+                .find(|p| p.is_file());
+            return found.unwrap_or_else(|| {
+                panic!("no bash.exe next to git ({}); set CTXCAIRN_TEST_BASH to a bash that can run fixtures/make.sh", exec.display())
+            });
+        }
+        PathBuf::from("bash")
+    })
+    .clone()
 }
 
 impl Drop for Fixture {
