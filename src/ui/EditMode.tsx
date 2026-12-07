@@ -2760,6 +2760,12 @@ export default function EditMode(props: Props) {
               role="dialog"
               aria-label={request().title}
               onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !e.isComposing) {
+                  e.preventDefault();
+                  setNaming(undefined);
+                }
+              }}
               onSubmit={(e) => {
                 e.preventDefault();
                 const name = new FormData(e.currentTarget).get("name")?.toString().trim().replace(/^\/+|\/+$/g, "") ?? "";

@@ -66,7 +66,9 @@ export default function Sidebar(props: Props) {
   // The branch being dragged. Dropping it on the current branch merges.
   const [dragging, setDragging] = createSignal("");
   const [dropOver, setDropOver] = createSignal(false);
-  const hit = (text: string | null | undefined) => (text ?? "").toLowerCase().includes(pattern().trim().toLowerCase());
+  // Compared composed (NFC): a name written on macOS can be stored decomposed and look the same.
+  const fold = (text: string) => text.normalize("NFC").toLowerCase();
+  const hit = (text: string | null | undefined) => fold(text ?? "").includes(fold(pattern().trim()));
   /// A worktree's ref is named after its folder, but its row in the list matches its branch too. "Show only" keeps the
   /// same worktrees the list shows.
   const matches = (r: RefDto) =>

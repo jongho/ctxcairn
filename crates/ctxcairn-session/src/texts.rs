@@ -7,11 +7,19 @@
 use std::sync::Arc;
 
 use ctxcairn_graph::History;
+use unicode_normalization::UnicodeNormalization;
+
+/// The form text is compared in: composed (NFC) and lowercased. The same letters can be stored composed or decomposed
+/// — Hangul syllables or accented letters written on macOS often come decomposed (NFD) — and look the same on screen.
+/// Folding both the index and the query keeps them matching.
+pub fn fold(text: &str) -> String {
+    text.nfc().collect::<String>().to_lowercase()
+}
 
 pub struct Texts {
-    /// Lowercased author name.
+    /// Author name, folded (see [`fold`]).
     author: Vec<Arc<str>>,
-    /// Lowercased subject.
+    /// Subject, folded.
     subject: Vec<Arc<str>>,
 }
 
@@ -45,7 +53,7 @@ impl Texts {
                             .map(|&(i, id)| {
                                 // Unreadable commits get empty text — the whole index isn't thrown away.
                                 let (subject, author) = ctxcairn_read::commit::summary(&repo, id).unwrap_or_default();
-                                (i, Arc::from(author.to_lowercase()), Arc::from(subject.to_lowercase()))
+                                (i, Arc::from(fold(&author)), Arc::from(fold(&subject)))
                             })
                             .collect::<Vec<_>>()
                     })
@@ -63,7 +71,7 @@ impl Texts {
         Self { author: fill(author), subject: fill(subject) }
     }
 
-    /// `text` (taken lowercased) is in the subject or author.
+    /// `text` (already folded) is in the subject or author.
     pub fn matches(&self, i: usize, text: &str) -> bool {
         self.subject[i].contains(text) || self.author[i].contains(text)
     }
