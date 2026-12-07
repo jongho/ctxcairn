@@ -774,6 +774,19 @@ fn images_come_back_as_data_urls() {
 }
 
 #[test]
+fn pdfs_come_back_as_data_urls_with_their_info() {
+    let o = open("pdf");
+    let pdf = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n";
+    std::fs::write(o.fixture.dir.join("doc.pdf"), pdf).unwrap();
+    let file = json!({ "commit": null, "path": "doc.pdf", "encoding": null });
+    let info = o.call("file_open", json!({ "file": file })).unwrap();
+    assert_eq!(info["kind"], "pdf");
+    assert!(info["image"].as_str().unwrap().starts_with("data:application/pdf;base64,JVBERi0xLjc"));
+    // The info card comes along for the footer and for when the document can't be drawn.
+    assert_eq!(info["binary"]["mediaType"], "application/pdf");
+}
+
+#[test]
 fn a_hundred_megabyte_file_opens_without_stalling() {
     let o = open("huge");
     // 100 bytes per line × 1M lines = 100 MB.
