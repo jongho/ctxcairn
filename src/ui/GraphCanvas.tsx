@@ -327,6 +327,7 @@ export default function GraphCanvas(props: Props) {
     const dpr = pixelRatio();
     // When the screen is hidden by a mode switch, the size comes as 0. Leave things alone then.
     if (scroller.clientWidth === 0 || scroller.clientHeight === 0) return;
+    const before = height;
     width = scroller.clientWidth;
     height = scroller.clientHeight;
     setViewH(height);
@@ -337,6 +338,12 @@ export default function GraphCanvas(props: Props) {
     canvas.height = Math.floor(height * dpr);
     canvas.style.width = `${canvas.width / dpr}px`;
     canvas.style.height = `${canvas.height / dpr}px`;
+    // The graph got shorter (the diff pane opened below or grew) and now covers the selected row: bring it to the
+    // middle. Done after the canvas has its new size, or the old, taller one still limits how far it can scroll.
+    if (before > 0 && height < before && selected >= 0) {
+      const y = selected * ROW_H;
+      if (y < scroller.scrollTop || y + ROW_H > scroller.scrollTop + height) scroller.scrollTop = y - height / 2 + ROW_H / 2;
+    }
     schedule();
   }
 

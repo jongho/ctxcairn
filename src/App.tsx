@@ -35,6 +35,17 @@ import "./app.css";
 const TEXT_INPUT_TYPES = new Set(["", "text", "search", "url", "email", "password", "tel"]);
 
 /// Text inputs keep OS Cut/Copy/Paste menus and word-navigation shortcuts; all other targets suppress browser chrome.
+/** Scrolls `el` to the middle of the nearest scrolling box around it, if that box doesn't show all of it. */
+function centerIfHidden(el: HTMLElement) {
+  let box = el.parentElement;
+  while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  if (!box) return;
+  const view = box.getBoundingClientRect();
+  const row = el.getBoundingClientRect();
+  if (row.top >= view.top && row.bottom <= view.bottom) return;
+  box.scrollTop += row.top - view.top - (box.clientHeight - row.height) / 2;
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
   if (!el) return false;
@@ -118,7 +129,7 @@ export default function App() {
   const [workRev, setWorkRev] = createSignal(0);
   const [workMode, setWorkMode] = createSignal(false);
   const [workFile, setWorkFile] = createSignal<WorkSelection>();
-  // The bottom diff pane closed with its × or Esc. It opens again when something new is picked to look at.
+  // The bottom diff pane closed with its × or Esc. It opens again when a commit or file is picked, even the same one.
   const [bottomClosed, setBottomClosed] = createSignal(false);
   /** The file open in edit mode, for the bottom bar. */
   const [editFile, setEditFile] = createSignal<FileInfo>();
@@ -1051,6 +1062,21 @@ export default function App() {
   };
   const bottomOpen = () => settings.showBottom && !bottomClosed() && (workMode() ? workDirty() : !!selected());
   createEffect(on([() => selected()?.id, workFile, workMode], () => setBottomClosed(false), { defer: true }));
+
+  /// When the area above the diff pane gets shorter (the pane opens or is dragged up), a selected file row it now
+  /// covers is scrolled to the middle of its list. The graph does the same for its selected row on its own.
+  function watchTop(top: HTMLDivElement) {
+    let before = 0;
+    const observer = new ResizeObserver(() => {
+      const now = top.clientHeight;
+      if (before > 0 && now < before) {
+        for (const row of top.querySelectorAll<HTMLElement>(".file-row.on")) centerIfHidden(row);
+      }
+      before = now;
+    });
+    observer.observe(top);
+    onCleanup(() => observer.disconnect());
+  }
   const hasFilter = () => narrowing() || !!since() || !!until();
   /** The × inside a filter field. It keeps its place when there is nothing to clear, so the bar never moves. */
   const clearButton = (value: () => string, clear: () => void, label: string) => (
@@ -1695,7 +1721,7 @@ export default function App() {
                 <div class="splitter v" onPointerDown={drag("sidebarWidth", "x", 1, 140, 480)} />
               </Show>
               <div class="center">
-                <div class="top">
+                <div class="top" ref={watchTop}>
                   <div class="graph-column">
                     <Show when={work()}>
                       {(w) => (
@@ -1805,7 +1831,7 @@ export default function App() {
                       summary={s()}
                       hits={hits()}
                       // When the user picks a commit, leave the working-changes screen. Restoring a selection doesn't switch screens.
-                      onSelect={(row, restored) => batch(() => (setSelected(row), row && !restored && setWorkMode(false)))}
+                      onSelect={(row, restored) => batch(() => (setSelected(row), row && !restored && (setWorkMode(false), setBottomClosed(false))))}
                       onDrawMs={setDrawMs}
                       handle={(h) => (graph = h)}
                       onContext={(row, event) =>
@@ -1839,7 +1865,7 @@ export default function App() {
                     <div class="pane" style={{ width: `${settings.detailWidth}px` }}>
                       <Show
                         when={workMode() && work()}
-                        fallback={<DetailPanel session={s().session} commit={selected()?.id} selectedPath={file()?.path} onFile={(f) => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(false)))}
+                        fallback={<DetailPanel session={s().session} commit={selected()?.id} selectedPath={file()?.path} onFile={(f) => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(false), setBottomClosed(false)))}
                             onJump={jump}
                             onFileMenu={(event, f) =>
                               openMenu(event, [
@@ -1859,7 +1885,7 @@ export default function App() {
                             session={s().session}
                             status={w()}
                             selected={workFile()}
-                            onSelect={setWorkFile}
+                            onSelect={(f) => batch(() => (setWorkFile(f), setBottomClosed(false)))}
                             onOpenInEdit={openInEdit}
                             onStatus={adoptWork}
                             onCommitted={async () => {
