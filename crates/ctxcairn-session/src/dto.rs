@@ -475,6 +475,22 @@ pub struct OpResult {
     pub output: String,
 }
 
+/// Result of one Auto Pull round.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AutoPullResult {
+    /// Commits brought in by fast-forwarding. 0 when already up to date or held back.
+    pub received: u32,
+    /// Why nothing was brought in although the remote has new commits, or why nothing was checked. Absent otherwise.
+    /// `detached` · `no-upstream` · `in-progress` · `diverged` · `overlap`
+    pub held: Option<String>,
+    /// With `overlap`: incoming files that are also changed here (in the working folder or unsaved in the app).
+    pub files: Vec<String>,
+    /// The repository after the round — the fetch alone can move remote branches and change the graph.
+    pub result: OpResult,
+}
+
 /// One entry in a folder.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

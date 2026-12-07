@@ -143,6 +143,16 @@ export default function App() {
   // The running remote operation. The core sends progress as events.
   const [job, setJob] = createSignal<{ kind: MessageKey; phase: string; percent: number | null }>();
   const [opBusy, setOpBusy] = createSignal(false);
+  // Auto Pull. A round runs in the background and doesn't take `opBusy`, so typing and committing aren't interrupted
+  // every minute; remote operations started meanwhile wait for the round instead (see `afterAutoRound`).
+  const [autoRunning, setAutoRunning] = createSignal(false);
+  /// Why the last round brought nothing in although it could have: a held-back reason, or a failure.
+  const [autoHeld, setAutoHeld] = createSignal<{ reason: string; files?: string[]; message?: string }>();
+  const [autoChecked, setAutoChecked] = createSignal(0);
+  let autoRound: Promise<void> | undefined;
+  /// Pull was asked for while a round was running. When the round ends without bringing everything in, the manual
+  /// pull carries on from there, so the click isn't lost.
+  let pullAfterAuto = false;
   // Dialogs for git password prompts. Shown one after another when several overlap.
   const [authQueue, setAuthQueue] = createSignal<AuthRequest[]>([]);
   // A remote operation is blocked by failed auth. Kept in the banner until signed in.
@@ -517,6 +527,7 @@ export default function App() {
 
   /// Runs a branch or remote command and syncs the screen with the result. Only one runs at a time.
   async function runOp(run: (session: number) => Promise<OpResult>, kind?: MessageKey) {
+    if (kind) await afterAutoRound();
     const s = summary();
     if (!s || opBusy()) return;
     setOpBusy(true);
@@ -632,6 +643,7 @@ export default function App() {
 
   /// Pull. If branches diverged and no reconcile method is set, asks for the method and retries.
   async function pull(mode: "merge" | "rebase" | null) {
+    await afterAutoRound();
     const s = summary();
     if (!s || opBusy()) return;
     setOpBusy(true);
@@ -639,6 +651,7 @@ export default function App() {
     try {
       const result = await api.pull(s.session, mode);
       setAuthNeeded(false);
+      setAutoHeld(undefined);
       adoptWork(result.status);
       setBranches(result.branches);
       if (result.generation !== summary()?.generation) await adopt(await api.summary(s.session));
@@ -654,13 +667,139 @@ export default function App() {
           alt: { label: t("pull.rebase"), run: () => void pull("rebase") },
         });
       } else fail(e);
-      void refreshWork();
+      await refreshWork();
+      // Stopped on conflicts: they are resolved on Git mode's working-changes screen, wherever the pull started.
+      if (work()?.state.kind !== "none")
+        batch(() => {
+          setSettings("mode", "git");
+          setWorkMode(true);
+        });
     } finally {
       setOpBusy(false);
       setJob(undefined);
       // Once the operation ends, any remaining password dialog has no owner.
       setAuthQueue([]);
     }
+  }
+
+  /// The Pull buttons. A pull already running is left to finish, with a word that it is running, rather than started
+  /// again. Open files with unsaved edits are saved first: the pull rewrites files on disk, and an edit left unsaved
+  /// would then collide with what came in.
+  function requestPull() {
+    if (autoRunning()) {
+      pullAfterAuto = true;
+      return say(t("pull.alreadyRunning"));
+    }
+    if (opBusy()) {
+      if (job()?.kind === "remote.pull") say(t("pull.alreadyRunning"));
+      return;
+    }
+    const unsaved = edit?.unsaved() ?? [];
+    if (unsaved.length === 0) return void pull(null);
+    setConfirming({
+      title: t("pull.unsavedTitle"),
+      body: t("pull.unsavedBody", { count: formatNumber(unsaved.length) }),
+      items: unsaved,
+      safe: true,
+      ok: t("pull.saveAndPull"),
+      run: () => void edit?.saveAll().then((saved) => (saved ? pull(null) : undefined)),
+    });
+  }
+
+  const hasRemote = () => (branches()?.remotes.length ?? 0) > 0;
+
+  const autoOn = () => {
+    const s = summary();
+    return !!s && settings.autoPull.includes(s.path);
+  };
+
+  function toggleAutoPull() {
+    const s = summary();
+    if (!s) return;
+    const on = !autoOn();
+    setSettings("autoPull", (list) => (on ? [...list, s.path] : list.filter((p) => p !== s.path)));
+    if (!on) setAutoHeld(undefined);
+  }
+
+  /// Resolves once no Auto Pull round is running, so a remote operation started meanwhile follows it instead of
+  /// failing as busy.
+  async function afterAutoRound() {
+    while (autoRound) await autoRound;
+  }
+
+  /// One Auto Pull round. Rounds don't overlap, and none starts while another remote operation runs.
+  function runAutoRound(): Promise<void> {
+    if (autoRound) return autoRound;
+    const s = summary();
+    if (!s || opBusy()) return Promise.resolve();
+    setAutoRunning(true);
+    const round = (async () => {
+      let pullNow = false;
+      try {
+        const r = await api.autoPull(s.session, edit?.unsaved() ?? []);
+        if (summary()?.session !== s.session) return;
+        setAuthNeeded(false);
+        setAutoChecked(Date.now());
+        setAutoHeld(r.held ? { reason: r.held, files: r.files } : undefined);
+        adoptWork(r.result.status);
+        setBranches(r.result.branches);
+        if (r.result.generation !== summary()?.generation) await adopt(await api.summary(s.session));
+        if (r.received > 0) say(t("autoPull.received", { count: formatNumber(r.received) }));
+        // Held back with something to bring in: a manual pull asked for meanwhile goes on from here.
+        if (r.held === "diverged" || r.held === "overlap") pullNow = pullAfterAuto;
+        else if (pullAfterAuto && r.received === 0 && !r.held) say(t("pull.upToDate"));
+      } catch (e) {
+        if (summary()?.session !== s.session || (e instanceof ApiError && e.code === "busy")) return;
+        setAutoChecked(Date.now());
+        // A round nobody started shows no error dialog. The button says why it is resting.
+        if (e instanceof ApiError && e.code === "auth") {
+          setAuthNeeded(true);
+          setAutoHeld({ reason: "auth" });
+        } else setAutoHeld({ reason: "error", message: e instanceof Error ? e.message.split("\n")[0] : String(e) });
+        // The manual pull asked for meanwhile shows the failure itself, with the usual dialog.
+        pullNow = pullAfterAuto;
+      } finally {
+        pullAfterAuto = false;
+        autoRound = undefined;
+        setAutoRunning(false);
+      }
+      if (pullNow) requestPull();
+    })();
+    autoRound = round;
+    return round;
+  }
+
+  /// "30 seconds", "5 minutes".
+  const every = (seconds: number) =>
+    seconds < 60 ? t("time.seconds", { count: formatNumber(seconds) }) : t("time.minutes", { count: formatNumber(Math.round(seconds / 60)) });
+
+  const AUTO_INTERVALS = [30, 60, 300, 900];
+
+  /// The Auto Pull button's tooltip: on or off, how often, when last checked, and why it is resting.
+  function autoTitle() {
+    if (!autoOn()) return t("autoPull.hintOff", { interval: every(settings.autoPullInterval) });
+    const lines = [t("autoPull.hintOn", { interval: every(settings.autoPullInterval) })];
+    const held = autoHeld();
+    if (held) {
+      const files = held.files?.length ? held.files.slice(0, 5).join(", ") + (held.files.length > 5 ? " …" : "") : "";
+      lines.push(t("autoPull.paused", { reason: t(`autoPull.held.${held.reason}` as MessageKey, { files, message: held.message ?? "" }) }));
+    }
+    if (autoChecked()) lines.push(t("autoPull.checked", { time: new Date(autoChecked()).toLocaleTimeString() }));
+    lines.push(t("autoPull.menuHint"));
+    return lines.join("\n");
+  }
+
+  function autoPullMenu(e: MouseEvent) {
+    e.preventDefault();
+    openMenu(e, [
+      { label: autoOn() ? t("autoPull.turnOff") : t("autoPull.turnOn"), run: toggleAutoPull },
+      { label: t("autoPull.checkNow"), disabled: !autoOn() || autoRunning() || opBusy(), run: () => void runAutoRound() },
+      null,
+      ...AUTO_INTERVALS.map((seconds) => ({
+        label: `${t("autoPull.every", { interval: every(seconds) })}${settings.autoPullInterval === seconds ? "  ✓" : ""}`,
+        run: () => setSettings("autoPullInterval", seconds),
+      })),
+    ]);
   }
 
   /// Signs in again — trying a fetch makes git ask for the password.
@@ -832,6 +971,26 @@ export default function App() {
     ),
   );
 
+  // Auto Pull checks on a timer while it is on for this folder and the window is visible — like the watcher, it rests
+  // while hidden. A round also runs right away when it turns on, the window shows again, or another folder opens.
+  let autoTimer = 0;
+  createEffect(
+    on(
+      () => [summary()?.session, autoOn() && visible(), settings.autoPullInterval] as const,
+      ([session, on], before) => {
+        window.clearInterval(autoTimer);
+        if (session !== before?.[0]) {
+          setAutoHeld(undefined);
+          setAutoChecked(0);
+        }
+        if (session === undefined || !on) return;
+        void runAutoRound();
+        autoTimer = window.setInterval(() => void runAutoRound(), Math.max(15, settings.autoPullInterval) * 1000);
+      },
+    ),
+  );
+  onCleanup(() => window.clearInterval(autoTimer));
+
   /// Leaves search and moves focus to the graph, so arrows, PageUp/PageDown, and Home/End can move
   /// between commits right away. If a commit was picked via search, movement starts from it.
   function focusGraph() {
@@ -877,6 +1036,10 @@ export default function App() {
     { title: "cmd.undo", icon: "undo", run: () => undoRedo("undo") },
     { title: "cmd.redo", icon: "redo", run: () => undoRedo("redo") },
     { title: "cmd.history", icon: "clock", run: () => setShowHistory(true) },
+    { title: "cmd.fetch", icon: "refresh", run: () => void runOp((id) => api.fetch(id), "remote.fetch") },
+    { title: "cmd.pull", icon: "branch", run: requestPull },
+    { title: "cmd.push", icon: "branch", run: () => void runOp((id) => api.push(id, pushTarget()), "remote.push") },
+    { title: "cmd.autoPull", icon: "refresh", run: toggleAutoPull },
     {
       title: "cmd.work",
       icon: "changes",
@@ -1075,7 +1238,11 @@ export default function App() {
       }
     };
     // When coming back after editing files in an editor — the working folder isn't watched, so reread here.
-    const onFocus = () => void refreshWork();
+    // With Auto Pull on, coming back also checks the remote — unless a round ran moments ago.
+    const onFocus = () => {
+      void refreshWork();
+      if (autoOn() && Date.now() - autoChecked() > 10_000) void runAutoRound();
+    };
     const onVisibility = () => setVisible(!document.hidden);
     const onContextMenu = (e: MouseEvent) => {
       if (!isTauri || e.defaultPrevented || isEditableTarget(e.target)) return;
@@ -1202,6 +1369,42 @@ export default function App() {
               <span class="dim">▾</span>
             </button>
           )}
+        </Show>
+        {/* Pull and Auto Pull, on the bar both modes share — pulling from edit mode needs no trip to Git mode.
+            Shown whenever a repository is open and disabled where it doesn't apply, so the bar never shifts. */}
+        <Show when={summary()}>
+          <div class="segmented pull-group" role="group">
+            <button
+              type="button"
+              disabled={!hasRemote() || !work()?.upstream || (opBusy() && job()?.kind !== "remote.pull")}
+              title={!hasRemote() ? t("remote.none") : work()?.upstream ? t("remote.pullHint") : t("pull.noUpstream")}
+              onClick={requestPull}
+            >
+              <span aria-hidden="true">↓</span>
+              {t("remote.pull")}
+              <Show when={(work()?.behind ?? 0) > 0}>
+                <span class="pull-count">{formatNumber(work()!.behind)}</span>
+              </Show>
+            </button>
+            <button
+              type="button"
+              class="auto-pull"
+              classList={{ on: autoOn(), held: autoOn() && !!autoHeld(), running: autoRunning() || (opBusy() && job()?.kind === "remote.pull") }}
+              disabled={!hasRemote()}
+              aria-pressed={autoOn()}
+              title={hasRemote() ? autoTitle() : t("remote.none")}
+              onClick={toggleAutoPull}
+              onContextMenu={autoPullMenu}
+            >
+              <Icon name="refresh" />
+              {t("autoPull.label")}
+              {/* Always laid out, only hidden, so the warning appearing doesn't move the buttons beside it. */}
+              <span class="auto-pull-dot" classList={{ shown: autoOn() && !!autoHeld() }} aria-hidden="true" />
+            </button>
+            <button type="button" class="pull-menu" disabled={!hasRemote()} title={t("autoPull.menu")} aria-label={t("autoPull.menu")} onClick={autoPullMenu}>
+              <span aria-hidden="true">▾</span>
+            </button>
+          </div>
         </Show>
         <span class="spacer" />
         <div class="segmented undo-buttons" role="group">
@@ -1461,7 +1664,12 @@ export default function App() {
                                 <button class="secondary small-button" title={t("remote.fetchHint")} disabled={opBusy()} onClick={() => void runOp((id) => api.fetch(id), "remote.fetch")}>
                                   {t("remote.fetch")}
                                 </button>
-                                <button class="secondary small-button" title={t("remote.pullHint")} disabled={opBusy() || !w().upstream} onClick={() => void pull(null)}>
+                                <button
+                                  class="secondary small-button"
+                                  title={t("remote.pullHint")}
+                                  disabled={!w().upstream || (opBusy() && job()?.kind !== "remote.pull")}
+                                  onClick={requestPull}
+                                >
                                   {t("remote.pull")}
                                 </button>
                                 <button
@@ -2011,6 +2219,16 @@ export default function App() {
                 <small class="dim">{t("settings.watchHint")}</small>
               </span>
               <input type="checkbox" checked={settings.watchWorktree} onChange={(e) => setSettings("watchWorktree", e.currentTarget.checked)} />
+            </label>
+            <label>
+              <span>
+                {t("settings.autoPullInterval")}
+                <br />
+                <small class="dim">{t("settings.autoPullIntervalHint")}</small>
+              </span>
+              <select value={settings.autoPullInterval} onChange={(e) => setSettings("autoPullInterval", Number(e.currentTarget.value))}>
+                <For each={AUTO_INTERVALS}>{(seconds) => <option value={seconds}>{every(seconds)}</option>}</For>
+              </select>
             </label>
             <h3 class="settings-section">
               <Icon name="editor" /> {t("settings.secEditor")}

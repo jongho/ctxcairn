@@ -31,6 +31,13 @@ export interface Settings {
   /** Notice working-folder file changes immediately. When off, reread only when returning to the app window. */
   watchWorktree: boolean;
   /**
+   * Working folders with Auto Pull on: the current branch follows its upstream, fast-forwarding when new commits arrive.
+   * Kept per folder, so turning it on where an AI agent's work lands leaves other repositories and worktrees alone.
+   */
+  autoPull: string[];
+  /** Seconds between Auto Pull checks while the window is visible. */
+  autoPullInterval: number;
+  /**
    * Where new worktrees are suggested. Empty until the user picks one, meaning the current default (`.worktrees/` in
    * the repository), so a change of default reaches everyone who never chose.
    */
@@ -120,6 +127,8 @@ function load(): Settings {
     lastRepo: "",
     gitPath: "",
     watchWorktree: true,
+    autoPull: [],
+    autoPullInterval: 60,
     worktreeLocation: "",
     worktreeBase: "",
     mode: "git",
