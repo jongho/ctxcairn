@@ -371,11 +371,11 @@ button.link:active:not(:disabled),
   height: 24px;
 }
 
-.bar-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  line-height: 1;
+/* Room for "999 / 9,999" so the count changing doesn't push the controls after it. */
+.hit-count {
+  min-width: 72px;
+  font-size: 12px;
+  text-align: center;
 }
 
 /* A small input with its own clear button inside the box (24px tier). The button keeps its place, only faded, when
@@ -415,6 +415,16 @@ button.link:active:not(:disabled),
   background: transparent;
   border: 0;
   outline: none;
+}
+
+.field > .field-icon {
+  display: inline-flex;
+  margin-left: 7px;
+  color: var(--dim);
+}
+
+.field > .field-icon + input {
+  padding-left: 5px;
 }
 
 .field > input::-webkit-search-cancel-button {
@@ -466,6 +476,12 @@ button.link:active:not(:disabled),
   color: var(--badge-fg);
   background: var(--accent);
   border-radius: 999px;
+}
+
+/* The filter bar's count keeps a minimum width so "184" becoming "72 / 184" doesn't push the search box. */
+.filterbar .pill {
+  min-width: 110px;
+  text-align: center;
 }
 
 .pill.idle {
