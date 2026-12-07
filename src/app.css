@@ -573,10 +573,33 @@ button.link:active:not(:disabled),
 }
 
 .bottom {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+/* The bottom pane's close button sits over the right end of whichever viewer bar is showing; the bar keeps that
+   corner free. 24px, the viewer bar's tier. */
+.bottom > button.bottom-close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--dim);
+}
+
+.bottom .viewer-bar {
+  padding-right: 38px;
 }
 
 .splitter {
