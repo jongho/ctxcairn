@@ -118,6 +118,8 @@ export default function App() {
   const [workRev, setWorkRev] = createSignal(0);
   const [workMode, setWorkMode] = createSignal(false);
   const [workFile, setWorkFile] = createSignal<WorkSelection>();
+  // The bottom diff pane closed with its × or Esc. It opens again when something new is picked to look at.
+  const [bottomClosed, setBottomClosed] = createSignal(false);
   /** The file open in edit mode, for the bottom bar. */
   const [editFile, setEditFile] = createSignal<FileInfo>();
   const [confirming, setConfirming] = createSignal<ConfirmRequest>();
@@ -517,9 +519,10 @@ export default function App() {
         // The selected commit is older than what has been read so far. It stays selected and a later step finds its row.
         graph?.clearSelection();
       } else {
-        // The selected commit was filtered out.
+        // The selected commit was filtered out. While filtering by text, go to the first match, as search does.
         setSelected(undefined);
         setFile(undefined);
+        if (narrowing() && next.rows > 0) graph?.select(0, "center");
       }
     }
     if (query() && searchMode() === "find") void search(query());
@@ -944,13 +947,34 @@ export default function App() {
     if (kind === "find") void search(query());
   }
 
+  /** Enter and the arrows step through the matches. While filtering, every row left in the graph is one. */
   function stepHit(by: number) {
+    if (searchMode() === "narrow") {
+      const rows = summary()?.rows ?? 0;
+      if (!narrowing() || !rows) return;
+      const at = selected()?.idx ?? -1;
+      graph?.select(at < 0 ? (by > 0 ? 0 : rows - 1) : (at + by + rows) % rows, "center");
+      return;
+    }
     const all = hits();
     if (!all.length) return;
     const next = (hitAt() + by + all.length) % all.length;
     setHitAt(next);
     graph?.select(all[next], "center");
   }
+
+  /** "2 / 15" beside the search box, or nothing when there is nothing to step through. */
+  const hitCount = () => {
+    if (!query().trim()) return "";
+    if (searchMode() === "narrow") {
+      const rows = summary()?.rows ?? 0;
+      if (!rows) return t("search.none");
+      const at = selected()?.idx ?? -1;
+      return t("search.count", { current: at < 0 ? "–" : formatNumber(at + 1), total: formatNumber(rows) });
+    }
+    return hits().length ? t("search.count", { current: hitAt() + 1, total: formatNumber(hits().length) }) : t("search.none");
+  };
+  const canStep = () => (searchMode() === "narrow" ? narrowing() && (summary()?.rows ?? 0) > 0 : hits().length > 0);
 
   async function jump(commit: string) {
     const s = summary();
@@ -1019,6 +1043,14 @@ export default function App() {
   };
   /** Whether any filter field has a value — what "Clear filter" would undo. */
   const narrowing = () => searchMode() === "narrow" && !!query().trim();
+
+  /** Whether the working folder has anything to show — with nothing changed, the bottom pane has nothing to say. */
+  const workDirty = () => {
+    const w = work();
+    return !!w && w.stagedTotal + w.unstagedTotal + w.untrackedTotal + w.conflicted.length > 0;
+  };
+  const bottomOpen = () => settings.showBottom && !bottomClosed() && (workMode() ? workDirty() : !!selected());
+  createEffect(on([() => selected()?.id, workFile, workMode], () => setBottomClosed(false), { defer: true }));
   const hasFilter = () => narrowing() || !!since() || !!until();
   /** The × inside a filter field. It keeps its place when there is nothing to clear, so the bar never moves. */
   const clearButton = (value: () => string, clear: () => void, label: string) => (
@@ -1253,6 +1285,7 @@ export default function App() {
         undoRedo(e.shiftKey ? "redo" : "undo");
         e.preventDefault();
       } else if (e.key === "Escape") {
+        const dialog = palette() || showRepos() || showBranches() || showKeys() || showHistory() || showSettings() || !!confirming();
         setPalette(false);
         setShowRepos(false);
         setShowBranches(false);
@@ -1260,6 +1293,11 @@ export default function App() {
         setShowHistory(false);
         setShowSettings(false);
         setConfirming(undefined);
+        // With no dialog to close, Esc closes the bottom diff pane — unless a field or a viewer's own find took it.
+        if (!dialog && !e.defaultPrevented && settings.mode === "git" && bottomOpen() && !isEditableTarget(e.target)) {
+          setBottomClosed(true);
+          e.preventDefault();
+        }
       }
     };
     // When coming back after editing files in an editor — the working folder isn't watched, so reread here.
@@ -1571,7 +1609,7 @@ export default function App() {
                   value={query()}
                   onInput={(e) => onQuery(e.currentTarget.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && searchMode() === "find") stepHit(e.shiftKey ? -1 : 1);
+                    if (e.key === "Enter") stepHit(e.shiftKey ? -1 : 1);
                     else if (e.key === "Escape") {
                       // Leave search and go to the graph. The text and results stay.
                       e.preventDefault();
@@ -1602,17 +1640,11 @@ export default function App() {
                   {t("search.narrow")}
                 </button>
               </div>
-              <span class="dim hit-count">
-                {searchMode() === "find" && query().trim()
-                  ? hits().length
-                    ? t("search.count", { current: hitAt() + 1, total: formatNumber(hits().length) })
-                    : t("search.none")
-                  : ""}
-              </span>
-              <button class="quiet" title={t("search.prev")} aria-label={t("search.prev")} disabled={searchMode() !== "find" || !hits().length} onClick={() => stepHit(-1)}>
+              <span class="dim hit-count">{hitCount()}</span>
+              <button class="quiet" title={t("search.prev")} aria-label={t("search.prev")} disabled={!canStep()} onClick={() => stepHit(-1)}>
                 ↑
               </button>
-              <button class="quiet" title={t("search.next")} aria-label={t("search.next")} disabled={searchMode() !== "find" || !hits().length} onClick={() => stepHit(1)}>
+              <button class="quiet" title={t("search.next")} aria-label={t("search.next")} disabled={!canStep()} onClick={() => stepHit(1)}>
                 ↓
               </button>
               <span class="divider" />
@@ -1668,11 +1700,11 @@ export default function App() {
                     <Show when={work()}>
                       {(w) => (
                         <div class="work-strip" classList={{ on: workMode() }}>
-                          <button class="work-main" onClick={() => setWorkMode(true)}>
-                            <span class="work-dot" classList={{ dirty: w().stagedTotal + w().unstagedTotal + w().untrackedTotal + w().conflicted.length > 0 }} />
+                          <button class="work-main" onClick={() => batch(() => (setWorkMode(true), setBottomClosed(false)))}>
+                            <span class="work-dot" classList={{ dirty: workDirty() }} />
                             <strong>{t("work.title")}</strong>
                             <span class="dim">
-                              {w().stagedTotal + w().unstagedTotal + w().untrackedTotal + w().conflicted.length > 0
+                              {workDirty()
                                 ? t("work.counts", { staged: formatNumber(w().stagedTotal), unstaged: formatNumber(w().unstagedTotal + w().untrackedTotal + w().conflicted.length) })
                                 : t("work.clean")}
                             </span>
@@ -1848,9 +1880,12 @@ export default function App() {
                     </div>
                   </Show>
                 </div>
-                <Show when={settings.showBottom && (workMode() ? work() : selected())}>
+                <Show when={bottomOpen()}>
                   <div class="splitter h" onPointerDown={drag("bottomHeight", "y", -1, 120, 900)} />
                   <div class="bottom" style={{ height: `${settings.bottomHeight}px` }}>
+                    <button type="button" class="quiet bottom-close" title={t("bottom.close")} aria-label={t("bottom.close")} onClick={() => setBottomClosed(true)}>
+                      ×
+                    </button>
                     <Show
                       when={workMode()}
                       fallback={
