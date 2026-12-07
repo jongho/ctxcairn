@@ -423,7 +423,7 @@ fn search(session: &Session, input: Search) -> Api<Value> {
     let mut truncated = false;
     for (r, &h) in snapshot.view.rows.iter().enumerate() {
         // Also match by a commit id prefix.
-        if texts.matches(h as usize, &query, "") || history.ids[h as usize].to_string().starts_with(&query) {
+        if texts.matches(h as usize, &query) || crate::session::id_starts_with(&history.ids[h as usize], &query) {
             if rows.len() == MAX_SEARCH_HITS {
                 truncated = true;
                 break;

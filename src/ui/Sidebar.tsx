@@ -259,11 +259,27 @@ export default function Sidebar(props: Props) {
         <For each={GROUPS}>
           {(group) => {
             const refs = () => shown().filter((r) => r.kind === group.kind);
+            // Hidden refs of this kind, including ones the name search doesn't list.
+            const hiddenHere = () => props.summary.refs.filter((r) => r.kind === group.kind && r.hidden).map((r) => r.fullName);
             return (
               <Show when={refs().length > 0}>
                 <section>
                   <h3>
-                    {t(group.title)} <span class="dim">{refs().length}</span>
+                    <span>
+                      {t(group.title)} <span class="dim">{refs().length}</span>
+                    </span>
+                    <span class="spacer" />
+                    <Show when={hiddenHere().length > 0}>
+                      <span class="hidden-count">{t("refs.hiddenCount", { count: hiddenHere().length })}</span>
+                    </Show>
+                    <button
+                      type="button"
+                      class="link"
+                      disabled={hiddenHere().length === 0}
+                      onClick={() => props.onHidden(hidden().filter((n) => !hiddenHere().includes(n)))}
+                    >
+                      {t("refs.showAll")}
+                    </button>
                   </h3>
                   <ul>
                     <For each={refs()}>

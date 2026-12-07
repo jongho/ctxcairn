@@ -383,15 +383,15 @@ impl Session {
 
     fn keep(&self, pack: &Pack, filter: &Filter) -> Vec<bool> {
         let text = filter.text.trim().to_lowercase();
-        let author = filter.author.trim().to_lowercase();
         // No index is built without a text condition — filtering by date only needs the times.
-        let texts = (!text.is_empty() || !author.is_empty()).then(|| self.texts(pack));
-        (0..pack.history.len())
+        let texts = (!text.is_empty()).then(|| self.texts(pack));
+        let history = &pack.history;
+        (0..history.len())
             .map(|i| {
-                let time = pack.history.time[i];
+                let time = history.time[i];
                 filter.since.is_none_or(|s| time >= s)
                     && filter.until.is_none_or(|u| time <= u)
-                    && texts.is_none_or(|t| t.matches(i, &text, &author))
+                    && texts.is_none_or(|t| t.matches(i, &text) || id_starts_with(&history.ids[i], &text))
             })
             .collect()
     }
@@ -961,6 +961,18 @@ impl Manager {
         self.recent.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != id);
         self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
     }
+}
+
+/// Whether `id` starts with `prefix`, a lowercase hex string. Compared digit by digit so a plain word costs nothing
+/// per commit, even in a large history.
+pub(crate) fn id_starts_with(id: &gix::ObjectId, prefix: &str) -> bool {
+    let bytes = id.as_bytes();
+    !prefix.is_empty()
+        && prefix.len() <= bytes.len() * 2
+        && prefix.bytes().enumerate().all(|(k, c)| {
+            let nibble = if k % 2 == 0 { bytes[k / 2] >> 4 } else { bytes[k / 2] & 0xf };
+            char::from_digit(u32::from(nibble), 16) == Some(c as char)
+        })
 }
 
 #[cfg(test)]
