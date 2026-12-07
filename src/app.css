@@ -2904,6 +2904,43 @@ button.tree-refresh.turning .icon {
   max-width: 100%;
 }
 
+/* `<picture>` light/dark variants: only the one for the current theme shows. With no theme chosen, the system's
+   decides, as for the rest of the app. */
+.md-body .md-theme-dark {
+  display: none;
+}
+
+:root[data-theme="dark"] .md-body .md-theme-light {
+  display: none;
+}
+
+:root[data-theme="dark"] .md-body .md-theme-dark {
+  display: revert;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .md-body .md-theme-light {
+    display: none;
+  }
+
+  :root:not([data-theme="light"]) .md-body .md-theme-dark {
+    display: revert;
+  }
+}
+
+/* `<p align>` / `<div align>` in a document. */
+.md-body .md-align-left {
+  text-align: left;
+}
+
+.md-body .md-align-center {
+  text-align: center;
+}
+
+.md-body .md-align-right {
+  text-align: right;
+}
+
 .md-body a.md-link {
   color: var(--accent);
   cursor: pointer;
