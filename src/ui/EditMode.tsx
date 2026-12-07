@@ -674,8 +674,8 @@ export default function EditMode(props: Props) {
     (x.file?.reason === "binary" ||
     (viewText()?.path === x.path &&
       (viewText()!.data.reason === "binary" || (viewText()!.data.reason === "too-large" && !viewText()!.data.format))) ||
-      (fileKind()?.path === x.path && (fileKind()!.kind === "binary" || fileKind()!.kind === "image")));
-  /// The view is showing a binary file's info card (not an image preview). Gets a "Binary file" badge next to the path.
+      (fileKind()?.path === x.path && ["binary", "image", "pdf"].includes(fileKind()!.kind)));
+  /// The view is showing a binary file's info card (not an image or PDF preview). Gets a "Binary file" badge next to the path.
   const isBinaryFile = (x: Tab) => fileKind()?.path === x.path && fileKind()!.kind === "binary";
   const canEdit = (x: Tab) => !x.link && !isBinary(x) && !x.file?.reason && !(viewText()?.path === x.path && viewText()!.data.reason);
   const isEditingMode = (x: Tab) => canEdit(x) && x.mode !== "view";
@@ -1384,6 +1384,9 @@ export default function EditMode(props: Props) {
     setMdFindOpen(false);
   }
 
+  /// Opens the file viewer's find box, set by the viewer while one is shown.
+  let fileFind: (() => boolean) | undefined;
+
   /// Opens the find box that fits the current screen.
   function findInFile() {
     const x = tab();
@@ -1391,9 +1394,8 @@ export default function EditMode(props: Props) {
     if (x.mode !== "view" && editor && shownPath === x.path) return void openSearchPanel(editor);
     if (x.mode === "view" && x.md) return openMdFind();
     if (x.mode === "view" && whole() && viewer) return void openSearchPanel(viewer);
-    // Text over 5 MB shows in the file viewer — go to that viewer's find box. Images and binaries have no box.
-    const box = editorBox?.parentElement?.querySelector<HTMLInputElement>(".viewer input[type=search], .viewer .find input, .viewer input");
-    box?.focus();
+    // Text over 5 MB and PDFs show in the file viewer — open that viewer's find box. Images and binaries have none.
+    fileFind?.();
   }
 
   /// Inserts the rendered HTML and fills in images from the repository. The core has already turned internet images into text.
@@ -1716,7 +1718,7 @@ export default function EditMode(props: Props) {
     } else if (surface === "file") {
       selected = window.getSelection()?.toString() ?? "";
       const stage = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(".lines-inner, .binary-view, .notice");
-      canSelectAll = fileKind()?.kind !== "image" && !!stage;
+      canSelectAll = fileKind()?.kind !== "image" && fileKind()?.kind !== "pdf" && !!stage;
       selectAll = () => selectElementContents(stage ?? undefined);
     } else {
       selected = window.getSelection()?.toString() ?? "";
@@ -2557,6 +2559,7 @@ export default function EditMode(props: Props) {
                           imageOverride={isSvg(x().path) && x().dirty ? svgDataUrl(liveText(x().path)) : undefined}
                           onKind={(kind) => setFileKind({ path: x().path, kind })}
                           onContextMenu={(e) => viewMenu(e, "file")}
+                          findHandle={(open) => (fileFind = open)}
                         />
                       }
                     >

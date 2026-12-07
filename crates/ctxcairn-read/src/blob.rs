@@ -11,6 +11,8 @@ use crate::Result;
 pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// Size limit for images passed on for preview.
 pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Size limit for PDFs passed on for preview. They travel to the view as a `data:` URL, a third larger again.
+pub const MAX_PDF_BYTES: usize = 32 * 1024 * 1024;
 
 /// When to read the file from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -24,6 +26,8 @@ pub enum Kind {
     Text,
     Binary,
     Image { mime: &'static str },
+    /// A PDF document, drawn page by page in the view.
+    Pdf,
     /// Git LFS pointer. The real content is not in the repository.
     LfsPointer { size: u64 },
     TooLarge,
@@ -104,6 +108,8 @@ pub fn classify(path: &str, data: &[u8]) -> Kind {
     };
     match mime {
         Some(mime) => Kind::Image { mime },
+        // Known by its header, so a PDF saved under another extension (an Illustrator `.ai` file) is shown too.
+        None if data.starts_with(b"%PDF-") => Kind::Pdf,
         None if crate::diff::is_binary(data) => Kind::Binary,
         None => Kind::Text,
     }
@@ -163,6 +169,9 @@ mod tests {
         assert_eq!(classify("a.svg", b"<svg/>"), Kind::Image { mime: MIME_SVG });
         assert_eq!(classify("a.avif", b"\x00\x00\x00\x1cftypavif"), Kind::Image { mime: "image/avif" });
         assert_eq!(classify("app.icns", b"icns\x00\x00\x00\x08"), Kind::Image { mime: MIME_ICNS });
+        assert_eq!(classify("doc.PDF", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), Kind::Pdf);
+        assert_eq!(classify("art.ai", b"%PDF-1.5\n"), Kind::Pdf);
+        assert_eq!(classify("fake.pdf", b"\x00\x01\x02"), Kind::Binary);
         let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12345\n";
         assert_eq!(classify("big.psd", pointer), Kind::LfsPointer { size: 12345 });
     }

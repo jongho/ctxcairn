@@ -3,7 +3,7 @@ import type { BinaryInfo } from "./BinaryInfo";
 
 export type FileInfo = { path: string, 
 /**
- * `text` · `binary` · `image` · `lfs` · `too-large`
+ * `text` · `binary` · `image` · `pdf` · `lfs` · `too-large`
  */
 kind: string, size: number, lines: number, encoding: string, 
 /**
@@ -11,7 +11,7 @@ kind: string, size: number, lines: number, encoding: string,
  */
 guessed: boolean, hadErrors: boolean, language: string | null, 
 /**
- * A `data:` URL for images.
+ * A `data:` URL for images and PDFs.
  */
 image: string | null, 
 /**

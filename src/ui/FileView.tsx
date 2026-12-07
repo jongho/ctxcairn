@@ -7,7 +7,9 @@ import { createStore, reconcile } from "solid-js/store";
 import { api, type BinaryInfo, type FileInfo, type FileKey, type LineMark } from "../api";
 import { formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
+import PdfView, { type PdfHandle } from "./PdfView";
 import { stableKey } from "./stableKey";
+import { nextZoomStep, ZOOM_STEPS } from "./zoom";
 
 const PAGE = 200;
 // Only common ones. Encodings not listed are left to auto-detection.
@@ -24,9 +26,11 @@ interface Props {
   hidePath?: boolean;
   /** Optional SVG image data URL used when previewing unsaved edits. */
   imageOverride?: string;
-  /** Reports the loaded file kind (`text`, `binary`, `image`, `lfs`, `too-large`). */
+  /** Reports the loaded file kind (`text`, `binary`, `image`, `pdf`, `lfs`, `too-large`). */
   onKind?: (kind: string) => void;
   onContextMenu?: (event: MouseEvent) => void;
+  /** Receives a function that opens this view's find box. It returns false when the file has none (images, binaries). */
+  findHandle?: (open: () => boolean) => void;
 }
 
 export default function FileView(props: Props) {
@@ -52,6 +56,21 @@ export default function FileView(props: Props) {
   let alive = true;
   onCleanup(() => (alive = false));
   let searchBox!: HTMLInputElement;
+  // A PDF has its own find box, opened on request like the rendered Markdown view's.
+  let pdf: PdfHandle | undefined;
+  /// Opens the find box that fits the file: the PDF viewer's, or the search field in the bar for text.
+  function openFind(): boolean {
+    const kind = info()?.kind;
+    if (kind === "pdf" && pdf) {
+      pdf.openFind();
+      return true;
+    }
+    if (kind !== "text" || !searchBox?.isConnected) return false;
+    searchBox.focus();
+    searchBox.select();
+    return true;
+  }
+  props.findHandle?.(openFind);
 
   createEffect(on(() => [props.commit, props.path], () => setEncoding(null), { defer: true }));
 
@@ -72,7 +91,7 @@ export default function FileView(props: Props) {
   createEffect(() => {
     const file = info();
     // A binary shown as an info card reports "binary" even when it is also too large to read whole.
-    if (file) props.onKind?.(file.binary && file.kind !== "image" ? "binary" : file.kind);
+    if (file) props.onKind?.(file.binary && file.kind !== "image" && file.kind !== "pdf" ? "binary" : file.kind);
   });
 
   const showBar = () => Boolean(props.onBack || props.commit || !props.hidePath || info()?.kind === "text");
@@ -135,8 +154,7 @@ export default function FileView(props: Props) {
       onContextMenu={(e) => props.onContextMenu?.(e)}
       onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
-          searchBox?.focus();
-          searchBox?.select();
+          openFind();
           e.preventDefault();
         }
       }}
@@ -236,6 +254,21 @@ export default function FileView(props: Props) {
               </Match>
               <Match when={file().kind === "image"}>
                 <ImageView src={props.imageOverride ?? file().image ?? ""} alt={props.path} />
+              </Match>
+              <Match when={file().kind === "pdf"}>
+                <PdfView
+                  src={file().image ?? ""}
+                  handle={(h) => (pdf = h)}
+                  fallback={
+                    <Show when={file().binary}>
+                      {(bin) => (
+                        <div class="binary-view">
+                          <BinaryCard info={bin()} size={file().size} />
+                        </div>
+                      )}
+                    </Show>
+                  }
+                />
               </Match>
               <Match when={file().kind === "lfs"}>
                 <div class="notice">{t("file.lfs", { size: formatBytes(file().lfsSize ?? 0) })}</div>
@@ -344,9 +377,6 @@ function BinaryCard(props: { info: BinaryInfo; size: number }) {
   );
 }
 
-/// Zoom steps in percent: close together around 100%, where a step is easiest to judge, and wider apart toward the ends.
-const ZOOM_STEPS = [10, 25, 33, 50, 67, 75, 100, 125, 150, 200, 300, 400, 500, 600, 800];
-
 /// A picture with its own zoom, apart from the app's. It opens fitted to the box; the bar below steps through
 /// `ZOOM_STEPS`, and Ctrl/⌘ + wheel over the picture does the same.
 function ImageView(props: { src: string; alt: string }) {
@@ -378,8 +408,7 @@ function ImageView(props: { src: string; alt: string }) {
     box.scrollTop = y * box.scrollHeight - box.clientHeight / 2;
   }
   function step(dir: 1 | -1) {
-    const now = percent();
-    const next = dir > 0 ? ZOOM_STEPS.find((s) => s > now) : [...ZOOM_STEPS].reverse().find((s) => s < now);
+    const next = nextZoomStep(percent(), dir);
     if (next) zoomTo(next);
   }
   // Another picture starts fitted again.

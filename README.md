@@ -55,6 +55,8 @@ Shown in light or dark to match your GitHub theme.
 **Edit mode**
 
 - Working-folder file tree, Markdown and HTML preview (HTML shown as a clean reading view), pretty view for JSON and XML
+- Images and PDFs shown in the file viewer, with zoom. PDF text can be selected, copied, and searched, and a side
+  panel shows page thumbnails and the document's outline
 - Editing with an editor (CodeMirror 6), find and replace
 - Unsaved edits kept across restarts — files change only when you save
 - Per-file change history
