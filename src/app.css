@@ -656,18 +656,26 @@ button.link:active:not(:disabled),
   padding: 10px 10px 4px;
 }
 
-/* A section header with a "Show all" link on the right. The link uses the 20px list-row tier so the header keeps
-   its height; it is disabled, not removed, when nothing in the section is hidden. */
+/* A section header with "Hide all" and "Show all" links on the right. The links use the 20px list-row tier so the
+   header keeps its height; each is disabled, not removed, when there is nothing for it to do. */
 .sidebar section > h3 {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   padding-right: 6px;
 }
 
-.sidebar section > h3 .hidden-count {
-  font-weight: 400;
-  letter-spacing: 0;
+/* The header stays one line in a narrow sidebar: the title gives way (with an ellipsis) before the links do. */
+.sidebar section > h3 .section-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar section > h3 button.link {
+  flex: none;
+  white-space: nowrap;
 }
 
 .sidebar section > h3 button.link {
