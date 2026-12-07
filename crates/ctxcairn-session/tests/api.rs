@@ -107,8 +107,13 @@ fn filter_relays_the_graph_and_marks_skipped_edges() {
     let s = o.call("set_view", json!({ "hidden": [], "filter": { "until": first + 3600 } })).unwrap();
     assert_eq!(s["rows"], 2);
 
-    let s = o.call("set_view", json!({ "hidden": [], "filter": { "text": "main", "author": "nobody" } })).unwrap();
+    let s = o.call("set_view", json!({ "hidden": [], "filter": { "text": "nobody" } })).unwrap();
     assert_eq!(s["rows"], 0);
+
+    // The start of a commit id matches too, in either case.
+    let head = o.fixture.git_text(&["rev-parse", "HEAD"]);
+    let s = o.call("set_view", json!({ "hidden": [], "filter": { "text": head.trim()[..7].to_uppercase() } })).unwrap();
+    assert_eq!(s["rows"], 1);
 
     let s = o.call("set_view", json!({ "hidden": [], "filter": {} })).unwrap();
     assert_eq!(s["rows"], o.summary["commits"]);
@@ -121,7 +126,7 @@ fn dashed_edge_when_a_commit_between_is_filtered_out() {
     let s = o.call("set_view", json!({ "hidden": ["refs/heads/pages"], "filter": { "text": "커밋" } })).unwrap();
     assert_eq!(s["rows"], 1);
     // Keep only the three commits containing "file". The merges between the top commit and the other two drop out.
-    let s = o.call("set_view", json!({ "hidden": [], "filter": { "author": "hana", "text": "file" } })).unwrap();
+    let s = o.call("set_view", json!({ "hidden": [], "filter": { "text": "file" } })).unwrap();
     assert_eq!(s["rows"], 3);
     let rows = o.call("graph_rows", json!({ "generation": s["generation"], "offset": 0, "limit": 50 })).unwrap();
     let any_dashed = rows["rows"].as_array().unwrap().iter().any(|r| {
