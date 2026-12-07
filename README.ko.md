@@ -17,13 +17,21 @@ Windows · macOS · Linux 에서 같은 모습으로 도는 가벼운 데스크�
 
 ## 스크린샷
 
+GitHub 테마에 맞춰 라이트 또는 다크 화면으로 보인다.
+
 **Git 모드** — 브랜치 그래프, 커밋 상세, diff
 
-![Git 모드](docs/screenshots/git-mode.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/git-mode-dark.png">
+  <img src="docs/screenshots/git-mode-light.png" alt="Git 모드">
+</picture>
 
-**편집 모드** — 파일 트리, Markdown 보기, 개요
+**편집 모드** — 파일 트리, 코드 편집기
 
-![편집 모드](docs/screenshots/edit-mode.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/edit-mode-dark.png">
+  <img src="docs/screenshots/edit-mode-light.png" alt="편집 모드">
+</picture>
 
 ## 할 수 있는 것
 
