@@ -18,13 +18,21 @@ It stays responsive on large repositories and needs no sign-in.
 
 ## Screenshots
 
+Shown in light or dark to match your GitHub theme.
+
 **Git mode** — branch graph, commit details, and diff
 
-![Git mode](docs/screenshots/git-mode.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/git-mode-dark.png">
+  <img src="docs/screenshots/git-mode-light.png" alt="Git mode">
+</picture>
 
-**Edit mode** — file tree, Markdown view, and outline
+**Edit mode** — file tree and code editor
 
-![Edit mode](docs/screenshots/edit-mode.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/edit-mode-dark.png">
+  <img src="docs/screenshots/edit-mode-light.png" alt="Edit mode">
+</picture>
 
 ## Features
 
