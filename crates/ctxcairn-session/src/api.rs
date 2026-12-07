@@ -413,7 +413,7 @@ struct Search {
 
 fn search(session: &Session, input: Search) -> Api<Value> {
     let snapshot = current(session, input.generation)?;
-    let query = input.query.trim().to_lowercase();
+    let query = crate::texts::fold(input.query.trim());
     if query.is_empty() {
         return json(SearchResult { rows: Vec::new(), truncated: false });
     }

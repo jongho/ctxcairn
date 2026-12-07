@@ -371,6 +371,28 @@ button.link:active:not(:disabled),
   height: 24px;
 }
 
+/* "Dates" before the date fields. Its funnel shows only while a date is set — kept in place, just invisible, so the
+   label doesn't change width. */
+.range-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  line-height: 1;
+  color: var(--dim);
+}
+
+.range-label .icon {
+  visibility: hidden;
+}
+
+.range-label.on {
+  color: var(--accent);
+}
+
+.range-label.on .icon {
+  visibility: visible;
+}
+
 /* Room for "999 / 9,999" so the count changing doesn't push the controls after it. */
 .hit-count {
   min-width: 72px;
@@ -396,9 +418,20 @@ button.link:active:not(:disabled),
   min-width: 80px;
 }
 
-/* A field with a value is part of the filter now. */
+/* A field with a value is part of the filter now: tinted and outlined in the accent color, so a set filter can't be
+   mistaken for an empty field. */
 .field.active {
   border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+}
+
+.field.active > input {
+  color: var(--fg);
+}
+
+.field.active > .field-icon,
+.field.active > button.icon:not(:disabled) {
+  color: var(--accent);
 }
 
 .field:focus-within {
@@ -431,9 +464,14 @@ button.link:active:not(:disabled),
   display: none;
 }
 
-/* An empty date field still draws a date in some WebViews. Dim it so it doesn't read as a filter. */
+/* An empty date field still draws a date (today's) in some WebViews. Fade it so it reads as a placeholder, not a
+   filter. */
 .field.date:not(.active) > input {
   color: var(--dim);
+}
+
+.field.date:not(.active) > input::-webkit-datetime-edit {
+  opacity: 0.45;
 }
 
 .field > button.icon {

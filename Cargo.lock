@@ -843,6 +843,7 @@ dependencies = [
  "serde_json",
  "trash",
  "ts-rs",
+ "unicode-normalization",
 ]
 
 [[package]]
