@@ -154,6 +154,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "branch_rename" => crate::remote::branch_rename(s, args(input)?),
         "fetch" => crate::remote::fetch(s, args(input)?),
         "pull" => crate::remote::pull(s, args(input)?),
+        "auto_pull" => crate::remote::auto_pull(s, args(input)?),
         "push" => crate::remote::push(s, args(input)?),
         "cancel_job" => crate::remote::cancel_job(s),
         "auth_reset_remote" => crate::remote::auth_reset_remote(s, args(input)?),

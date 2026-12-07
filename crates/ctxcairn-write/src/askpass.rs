@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 const ENV_PORT: &str = "CTXCAIRN_ASKPASS_PORT";
 const ENV_TOKEN: &str = "CTXCAIRN_ASKPASS_TOKEN";
+/// Set for git commands that run without the user watching (Auto Pull). The helper then gets only remembered answers
+/// and never opens a dialog — a password window popping up on its own would be confusing.
+const ENV_QUIET: &str = "CTXCAIRN_ASKPASS_QUIET";
 /// Longest time to wait for an answer with the dialog open. Past it, treated as cancelled.
 const WAIT: Duration = Duration::from_secs(600);
 /// How long a password collected with the username is held for the password question that follows right after.
@@ -146,6 +149,11 @@ impl Broker {
         ]
     }
 
+    /// The extra environment variable that makes a git command [quiet](ENV_QUIET): remembered answers only, no dialog.
+    pub fn quiet_env() -> (String, String) {
+        (ENV_QUIET.to_owned(), "1".to_owned())
+    }
+
     pub fn answer(&self, id: u32, answer: Answer) -> bool {
         self.finish(id, Some(answer))
     }
@@ -254,7 +262,7 @@ pub fn classify(text: &str) -> (Kind, String, Option<String>) {
 }
 
 /// Handles one question. Answers from memory if possible, otherwise asks the UI and waits.
-fn resolve(inner: &Inner, text: &str) -> Option<String> {
+fn resolve(inner: &Inner, text: &str, quiet: bool) -> Option<String> {
     let (kind, target, user) = classify(text);
     let key: Key = (kind, target.clone(), user.clone());
     if kind == Kind::Password
@@ -268,6 +276,9 @@ fn resolve(inner: &Inner, text: &str) -> Option<String> {
     {
         lock(&inner.used).push(key);
         return Some(saved);
+    }
+    if quiet {
+        return None;
     }
 
     let id = inner.next.fetch_add(1, Ordering::SeqCst);
@@ -333,17 +344,23 @@ fn serve(inner: &Inner, stream: TcpStream) -> std::io::Result<()> {
     const MAX_LINE: usize = 16 * 1024;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(stream.try_clone()?);
-    let token = read_bounded_line(&mut reader, MAX_LINE)?;
+    let line = read_bounded_line(&mut reader, MAX_LINE)?;
+    // "<token>" or "<token> quiet". The token is hex, so a space can only be the separator.
+    let line = line.trim_end();
+    let (token, quiet) = match line.split_once(' ') {
+        Some((token, flag)) => (token, flag == "quiet"),
+        None => (line, false),
+    };
     let prompt = read_bounded_line(&mut reader, MAX_LINE)?;
     let mut stream = stream;
     // Compare only when lengths match, and scan to the end so timing doesn't reveal where a mismatch is.
-    let given = token.trim_end().as_bytes();
+    let given = token.as_bytes();
     let wanted = inner.token.as_bytes();
     let same = given.len() == wanted.len() && given.iter().zip(wanted).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
     if !same {
         return stream.write_all(b"cancel\n");
     }
-    match resolve(inner, &unescape(prompt.trim_end_matches(['\n', '\r']))) {
+    match resolve(inner, &unescape(prompt.trim_end_matches(['\n', '\r'])), quiet) {
         Some(value) => stream.write_all(format!("ok {}\n", escape(&value)).as_bytes()),
         None => stream.write_all(b"cancel\n"),
     }
@@ -357,7 +374,8 @@ pub fn maybe_run_helper() {
     let (Ok(port), Ok(token)) = (std::env::var(ENV_PORT), std::env::var(ENV_TOKEN)) else { return };
     // If the app was launched rather than the helper, there's no question in the arguments (the environment variable was inherited).
     let Some(prompt) = std::env::args().nth(1) else { return };
-    let code = match ask(&port, &token, &prompt) {
+    let quiet = std::env::var_os(ENV_QUIET).is_some();
+    let code = match ask(&port, &token, &prompt, quiet) {
         Some(answer) => {
             println!("{answer}");
             0
@@ -367,9 +385,10 @@ pub fn maybe_run_helper() {
     std::process::exit(code);
 }
 
-fn ask(port: &str, token: &str, prompt: &str) -> Option<String> {
+fn ask(port: &str, token: &str, prompt: &str, quiet: bool) -> Option<String> {
     let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).ok()?;
-    stream.write_all(format!("{token}\n{}\n", escape(prompt)).as_bytes()).ok()?;
+    let flag = if quiet { " quiet" } else { "" };
+    stream.write_all(format!("{token}{flag}\n{}\n", escape(prompt)).as_bytes()).ok()?;
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply).ok()?;
     reply.trim_end_matches(['\n', '\r']).strip_prefix("ok ").map(unescape)
