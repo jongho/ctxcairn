@@ -1311,7 +1311,8 @@ export default function App() {
         undoRedo(e.shiftKey ? "redo" : "undo");
         e.preventDefault();
       } else if (e.key === "Escape") {
-        const dialog = palette() || showRepos() || showBranches() || showKeys() || showHistory() || showSettings() || !!confirming();
+        // Any open dialog (each one is drawn on an `.overlay`) takes Esc before the bottom pane does.
+        const dialog = !!document.querySelector(".overlay");
         setPalette(false);
         setShowRepos(false);
         setShowBranches(false);
@@ -1319,6 +1320,7 @@ export default function App() {
         setShowHistory(false);
         setShowSettings(false);
         setConfirming(undefined);
+        if (gitInfo()?.found === false) setGitMissingClosed(true);
         // With no dialog to close, Esc closes the bottom diff pane — unless a field or a viewer's own find took it.
         if (!dialog && !e.defaultPrevented && settings.mode === "git" && bottomOpen() && !isEditableTarget(e.target)) {
           setBottomClosed(true);
@@ -1674,7 +1676,9 @@ export default function App() {
                 ↓
               </button>
               <span class="divider" />
-              <span class="dim">{t("filter.range")}</span>
+              <span class="range-label" classList={{ on: !!since() || !!until() }}>
+                <Icon name="filter" /> {t("filter.range")}
+              </span>
               <span class="field date" classList={{ active: !!since() }}>
                 <input type="date" aria-label={t("filter.since")} title={t("filter.since")} value={since()} onInput={(e) => setSince(e.currentTarget.value)} />
                 {clearButton(since, () => setSince(""), t("filter.clearSince"))}
