@@ -1158,6 +1158,219 @@ code {
   width: 13em;
 }
 
+/* PDF pages one under another on a plain backdrop, each a white sheet (PDFs assume paper) with a light shadow. */
+.pdf-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The side panel and the pages, side by side. */
+.pdf-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.pdf-main[hidden] {
+  display: none;
+}
+
+.pdf-box {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--row-alt);
+}
+
+/* Auto margins center a page while it fits, yet let its left edge scroll into view once zoomed wider than the box. */
+.pdf-page {
+  position: relative;
+  flex: none;
+  margin: 0 auto;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+}
+
+.pdf-page canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The text layer: transparent text runs laid exactly over the drawn text, so it can be selected and copied.
+   pdf.js sets each run's position, `--font-height`, `--scale-x`, and `--rotate`; these rules turn them into a size and
+   shape, following pdf.js's own viewer. Search results are marked inside the runs. */
+.pdf-text {
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+}
+
+.pdf-text :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pdf-text > :not(.markedContent),
+.pdf-text .markedContent span:not(.markedContent) {
+  --font-height: 0;
+  --scale-x: 1;
+  --rotate: 0deg;
+  z-index: 1;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.pdf-text .markedContent {
+  display: contents;
+}
+
+.pdf-text ::selection {
+  background: rgb(47 125 225 / 30%);
+}
+
+/* A mark stays in line inside its run. The page is always white paper, so the colors don't follow the theme. */
+.pdf-text span.highlight {
+  position: static;
+  margin: -1px;
+  padding: 1px;
+  border-radius: 3px;
+  background: rgb(255 196 0 / 40%);
+}
+
+.pdf-text span.highlight.selected {
+  background: rgb(255 110 0 / 55%);
+}
+
+/* The bar keeps the panel switch at the left and the page number and zoom in the middle. */
+.pdf-bar {
+  justify-content: flex-start;
+}
+
+.pdf-bar button.on {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.pdf-side {
+  flex: none;
+  width: 168px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--chrome);
+  border-right: 1px solid var(--border);
+}
+
+.pdf-side-head {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pdf-side-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.pdf-thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: auto;
+  padding: 8px 0 6px;
+  font-size: 11px;
+  color: var(--dim);
+  background: transparent;
+  border-radius: 0;
+}
+
+.pdf-thumb .pdf-page {
+  outline: 2px solid transparent;
+  outline-offset: 1px;
+}
+
+.pdf-thumb.current .pdf-page {
+  outline-color: var(--accent);
+}
+
+.pdf-thumb.current {
+  color: var(--fg);
+}
+
+.pdf-outline ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pdf-outline ul ul {
+  padding-left: 12px;
+}
+
+.pdf-outline {
+  padding: 4px 0;
+}
+
+.pdf-outline-item {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 24px;
+  padding: 4px 8px;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: transparent;
+  border-radius: 0;
+}
+
+.pdf-outline-item:hover:not(:disabled) {
+  background: var(--selected);
+}
+
+/* A fixed width keeps the zoom controls beside it from shifting while the page number changes. */
+.pdf-page-at {
+  min-width: 9em;
+  font-size: 12px;
+  color: var(--dim);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .tok-1 {
   color: var(--tok-comment);
   font-style: italic;

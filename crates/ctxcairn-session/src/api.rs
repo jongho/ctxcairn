@@ -792,6 +792,11 @@ fn file_open(session: &Session, input: FileIn) -> Api<Value> {
                 ("image", Some(format!("data:{mime};base64,{data}")), None)
             }
             Kind::Image { .. } => ("binary", None, None),
+            Kind::Pdf if !open.raw.is_empty() => {
+                let data = base64::engine::general_purpose::STANDARD.encode(&open.raw);
+                ("pdf", Some(format!("data:application/pdf;base64,{data}")), None)
+            }
+            Kind::Pdf => ("binary", None, None),
         };
         let binary = open.binary.as_ref().map(|b| BinaryInfo {
             name: b.name.clone(),
