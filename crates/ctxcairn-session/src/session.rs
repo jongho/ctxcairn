@@ -382,7 +382,7 @@ impl Session {
     }
 
     fn keep(&self, pack: &Pack, filter: &Filter) -> Vec<bool> {
-        let text = filter.text.trim().to_lowercase();
+        let text = crate::texts::fold(filter.text.trim());
         // No index is built without a text condition — filtering by date only needs the times.
         let texts = (!text.is_empty()).then(|| self.texts(pack));
         let history = &pack.history;

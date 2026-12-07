@@ -18,7 +18,13 @@ struct Opened {
 }
 
 fn open(tag: &str) -> Opened {
+    open_with(tag, |_| {})
+}
+
+/// Opens the fixture after `prepare` has changed it, so the session reads the change from the start.
+fn open_with(tag: &str, prepare: impl FnOnce(&support::Fixture)) -> Opened {
     let fixture = support::Fixture::new(tag);
+    prepare(&fixture);
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();
     let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
@@ -117,6 +123,27 @@ fn filter_relays_the_graph_and_marks_skipped_edges() {
 
     let s = o.call("set_view", json!({ "hidden": [], "filter": {} })).unwrap();
     assert_eq!(s["rows"], o.summary["commits"]);
+}
+
+#[test]
+fn search_and_filter_match_decomposed_hangul() {
+    // The same name and subject as typed (composed, NFC), but stored decomposed (NFD), as macOS tools often write
+    // them. "김하나" and "검색 테스트" written as separate Hangul jamo.
+    let name = "\u{1100}\u{1175}\u{11B7}\u{1112}\u{1161}\u{1102}\u{1161}";
+    let subject = "\u{1100}\u{1165}\u{11B7}\u{1109}\u{1162}\u{11A8} \u{1110}\u{1166}\u{1109}\u{1173}\u{1110}\u{1173}";
+    let author = format!("{name} <hana@example.test>");
+    let o = open_with("nfd", |f| {
+        f.git(&["commit", "-q", "--allow-empty", "-m", subject, "--author", &author]);
+    });
+    let s = o.call("set_view", json!({ "hidden": [], "filter": {} })).unwrap();
+
+    let hits = o.call("search", json!({ "generation": s["generation"], "query": "김하나" })).unwrap();
+    assert_eq!(hits["rows"].as_array().unwrap().len(), 1, "the author typed composed finds the decomposed one");
+    let hits = o.call("search", json!({ "generation": s["generation"], "query": "검색" })).unwrap();
+    assert_eq!(hits["rows"].as_array().unwrap().len(), 1, "the same goes for the subject");
+
+    let s = o.call("set_view", json!({ "hidden": [], "filter": { "text": "김하나" } })).unwrap();
+    assert_eq!(s["rows"], 1);
 }
 
 #[test]
