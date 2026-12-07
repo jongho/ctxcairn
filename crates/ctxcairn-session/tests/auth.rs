@@ -177,3 +177,25 @@ fn cancelling_the_window_fails_the_fetch_as_needing_login() {
     // A prompt that already ended can't be answered.
     assert_eq!(dispatch(&r.manager, "auth_answer", json!({ "id": id, "value": "x" })).unwrap(), false);
 }
+
+#[test]
+fn auto_pull_never_opens_a_password_window() {
+    let (port, seen) = auth_server("test-user:test-pass");
+    let r = open("a-auto", port);
+    r.fixture.git(&["config", "branch.main.remote", "locked"]);
+    r.fixture.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    let auto = || dispatch(&r.manager, "auto_pull", json!({ "session": r.session }));
+
+    let err = auto().unwrap_err();
+    assert_eq!(err.code, "auth", "{}", err.message);
+    assert_eq!(r.prompts(), 0, "a round nobody started must not ask");
+
+    // A remembered login is still used.
+    let running = r.fetch();
+    let (id, ..) = r.prompt(1);
+    dispatch(&r.manager, "auth_answer", json!({ "id": id, "value": "test-user", "password": "test-pass", "remember": true })).unwrap();
+    running.join().unwrap().unwrap_err();
+    assert_eq!(auto().unwrap_err().code, "git", "past the login, the test server has no repository");
+    assert_eq!(r.prompts(), 1);
+    assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some("test-user:test-pass"));
+}

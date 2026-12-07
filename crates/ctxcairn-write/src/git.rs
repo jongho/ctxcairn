@@ -86,6 +86,12 @@ impl Git {
         self
     }
 
+    /// The same runner with one more environment variable.
+    pub fn with_env(mut self, key: String, value: String) -> Self {
+        self.envs.push((key, value));
+        self
+    }
+
     pub fn workdir(&self) -> &Path {
         &self.workdir
     }

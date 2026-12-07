@@ -36,6 +36,7 @@ import type { Draft } from "./bindings/Draft";
 import type { DraftSaved } from "./bindings/DraftSaved";
 import type { DraftUsage } from "./bindings/DraftUsage";
 import type { OpResult } from "./bindings/OpResult";
+import type { AutoPullResult } from "./bindings/AutoPullResult";
 import type { RepoBadge } from "./bindings/RepoBadge";
 import type { ReplaceResult } from "./bindings/ReplaceResult";
 import type { LineMark } from "./bindings/LineMark";
@@ -176,6 +177,8 @@ export const api = {
   branchRename: (session: number, name: string, to: string) => rpc<OpResult>("branch_rename", { session, name, to }),
   fetch: (session: number) => rpc<OpResult>("fetch", { session, remote: null, prune: true }),
   pull: (session: number, mode: "merge" | "rebase" | null) => rpc<OpResult>("pull", { session, mode }),
+  /** One Auto Pull round: quiet fetch, then fast-forward if nothing here is in the way. `unsaved` lists files with unsaved edits. */
+  autoPull: (session: number, unsaved: string[]) => rpc<AutoPullResult>("auto_pull", { session, unsaved }),
   push: (session: number, remote: string | null) => rpc<OpResult>("push", { session, remote }),
   cancelJob: (session: number) => rpc<boolean>("cancel_job", { session }),
   authAnswer: (id: number, value: string, password: string | null, remember: boolean) =>

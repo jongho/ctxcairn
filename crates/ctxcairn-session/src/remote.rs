@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api::{Api, ApiError, json};
-use crate::dto::{BranchInfo, BranchList, EventDto, OpResult, RemoteInfo};
+use crate::dto::{AutoPullResult, BranchInfo, BranchList, EventDto, OpResult, RemoteInfo};
 use crate::session::Session;
 use crate::work::{Before, Extra, read_status, record, record_with, runner};
 
@@ -134,8 +134,12 @@ pub fn branch_list(session: &Session) -> Api<BranchList> {
 
 /// Collects the result after changing the repository. The graph is swapped right here too.
 pub(crate) fn finish(session: &Session, output: String) -> Api<Value> {
+    json(op_result(session, output)?)
+}
+
+fn op_result(session: &Session, output: String) -> Api<OpResult> {
     let _ = session.refresh_if_changed();
-    json(OpResult {
+    Ok(OpResult {
         status: read_status(session)?.1,
         branches: branch_list(session)?,
         generation: session.snapshot().generation,
@@ -268,16 +272,34 @@ fn parse_progress(line: &str) -> Option<(String, Option<u8>)> {
 }
 
 /// Runs a command that talks to a remote. Only one runs at a time per repository.
-fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> Api<Value> {
-    let git = runner(session)?;
-    let cancel = Cancel::default();
-    {
+/// Holds the repository's one remote-operation slot until dropped, so the slot is freed on every way out.
+struct Job<'a> {
+    session: &'a Session,
+    cancel: Cancel,
+}
+
+impl<'a> Job<'a> {
+    fn claim(session: &'a Session) -> Api<Self> {
         let mut job = session.job.lock().unwrap_or_else(|e| e.into_inner());
         if job.is_some() {
             return Err(ApiError::new("busy", "a remote operation is already running in this repository"));
         }
+        let cancel = Cancel::default();
         *job = Some(cancel.clone());
+        Ok(Self { session, cancel })
     }
+}
+
+impl Drop for Job<'_> {
+    fn drop(&mut self) {
+        *self.session.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> Api<Value> {
+    let git = runner(session)?;
+    let job = Job::claim(session)?;
+    let cancel = job.cancel.clone();
     let before = Before::take(git);
     if let Some(broker) = &session.broker {
         broker.begin();
@@ -292,7 +314,7 @@ fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> 
             }
         }
     });
-    *session.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    drop(job);
     if let Some(broker) = &session.broker {
         // If the operation ended while the dialog is still open (cancelled), close it.
         broker.cancel_all();
@@ -355,6 +377,105 @@ pub fn pull(session: &Session, input: PullIn) -> Api<Value> {
         None => {}
     }
     network(session, "pull", &args, false)
+}
+
+#[derive(Deserialize)]
+pub struct AutoPullIn {
+    /// Files with unsaved edits in the app. Incoming changes to any of them hold the pull back, as working changes do.
+    #[serde(default)]
+    unsaved: Vec<String>,
+}
+
+/// How many overlapping files are reported. Enough to say which; the rest are counted by the caller if it matters.
+const OVERLAP_LIMIT: usize = 50;
+
+/// Auto Pull: fetches the current branch's upstream without asking for passwords, then fast-forwards when that is safe.
+///
+/// Whatever needs a decision is left to the user, with nothing changed and `held` saying why: a detached HEAD, a branch
+/// with no upstream, a merge or rebase in progress, branches that have diverged, or incoming changes to files that are
+/// changed here too. Only a remembered password is used; if git needs one that isn't remembered, it fails as `auth`.
+/// The fetch itself isn't recorded — a round every minute would bury the operation log. A fast-forward is recorded as
+/// `pull`, so it can be undone like a manual pull.
+pub fn auto_pull(session: &Session, input: AutoPullIn) -> Api<Value> {
+    let git = runner(session)?;
+    let job = Job::claim(session)?;
+    let (now, work) = read_status(session)?;
+    let reason = if work.state.kind != "none" {
+        Some("in-progress")
+    } else if now.branch.is_none() {
+        Some("detached")
+    } else if now.upstream.is_none() {
+        Some("no-upstream")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        return held(session, reason, Vec::new());
+    }
+    let branch = now.branch.as_deref().unwrap_or_default();
+    let remote = git
+        .run(&["config", "--get", &format!("branch.{branch}.remote")], None)
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default();
+    // An upstream in this repository (remote `.`) needs no fetch.
+    if !remote.is_empty() && remote != "." {
+        if remote.starts_with('-') {
+            return Err(ApiError::new("bad-request", format!("not a remote name: {remote}")));
+        }
+        let (key, value) = ctxcairn_write::askpass::Broker::quiet_env();
+        let quiet = git.clone().with_env(key, value);
+        if let Some(broker) = &session.broker {
+            broker.begin();
+        }
+        let fetched = quiet.run_streaming(&["fetch", "--quiet", &remote], &job.cancel, &mut |_| {}).map_err(|e| {
+            let error = classify(e);
+            if error.code == "auth"
+                && let Some(broker) = &session.broker
+            {
+                broker.forget_used();
+            }
+            error
+        });
+        fetched?;
+    }
+
+    let now = status::read(git).map_err(classify)?;
+    if now.behind == 0 {
+        return json(AutoPullResult { received: 0, held: None, files: Vec::new(), result: op_result(session, String::new())? });
+    }
+    if now.ahead > 0 {
+        return held(session, "diverged", Vec::new());
+    }
+    // Files the fast-forward would change. `--no-renames` lists both sides of a rename.
+    let out = git.run(&["diff", "--name-only", "-z", "--no-renames", "HEAD", "@{upstream}"], None).map_err(classify)?;
+    let incoming: std::collections::HashSet<&str> =
+        out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).filter_map(|p| std::str::from_utf8(p).ok()).collect();
+    let local = now
+        .staged
+        .iter()
+        .chain(&now.unstaged)
+        .chain(&now.untracked)
+        .chain(&now.conflicted)
+        .flat_map(|e| std::iter::once(e.path.as_str()).chain(e.old_path.as_deref()))
+        .chain(input.unsaved.iter().map(String::as_str));
+    let mut overlap: Vec<String> = local.filter(|p| incoming.contains(p)).map(str::to_owned).collect();
+    overlap.sort();
+    overlap.dedup();
+    if !overlap.is_empty() {
+        overlap.truncate(OVERLAP_LIMIT);
+        return held(session, "overlap", overlap);
+    }
+
+    let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let before = Before::take(git);
+    let out = git.run(&["merge", "--ff-only", "--no-stat", "@{upstream}"], None).map_err(classify)?;
+    drop(job);
+    record(session, "pull", &[], before, false, "merge --ff-only @{upstream} (Auto Pull)".to_owned());
+    json(AutoPullResult { received: now.behind, held: None, files: Vec::new(), result: op_result(session, String::from_utf8_lossy(&out.stdout).into_owned())? })
+}
+
+fn held(session: &Session, reason: &str, files: Vec<String>) -> Api<Value> {
+    json(AutoPullResult { received: 0, held: Some(reason.to_owned()), files, result: op_result(session, String::new())? })
 }
 
 #[derive(Deserialize)]

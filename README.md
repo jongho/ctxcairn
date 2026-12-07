@@ -51,7 +51,12 @@ It stays responsive on large repositories and needs no sign-in.
 - Unsaved edits kept across restarts — files change only when you save
 - Per-file change history
 
-**Common** — Korean and English, light and dark themes, command palette, zoom
+**Common**
+
+- Pull from the top bar in either mode, and Auto Pull: turned on for a folder, it checks the remote every minute or so
+  and fast-forwards when new commits arrive — handy for seeing work pushed or merged elsewhere as soon as it lands.
+  It never merges, rebases, or asks for a password; when your commits or edits are in the way it pauses and says why
+- Korean and English, light and dark themes, command palette, zoom
 
 ## Install
 
