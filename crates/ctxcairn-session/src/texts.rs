@@ -63,9 +63,8 @@ impl Texts {
         Self { author: fill(author), subject: fill(subject) }
     }
 
-    /// `text` must be in the subject or author, `author` in the author. Both are taken lowercased.
-    pub fn matches(&self, i: usize, text: &str, author: &str) -> bool {
-        (text.is_empty() || self.subject[i].contains(text) || self.author[i].contains(text))
-            && (author.is_empty() || self.author[i].contains(author))
+    /// `text` (taken lowercased) is in the subject or author.
+    pub fn matches(&self, i: usize, text: &str) -> bool {
+        self.subject[i].contains(text) || self.author[i].contains(text)
     }
 }

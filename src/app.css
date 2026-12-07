@@ -371,6 +371,73 @@ button.link:active:not(:disabled),
   height: 24px;
 }
 
+.bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 1;
+}
+
+/* A small input with its own clear button inside the box (24px tier). The button keeps its place, only faded, when
+   there is nothing to clear, so typing or clearing never moves the bar. */
+.field {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding-right: 1px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.field.grow {
+  flex: 1;
+  min-width: 80px;
+}
+
+/* A field with a value is part of the filter now. */
+.field.active {
+  border-color: var(--accent);
+}
+
+.field:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.field > input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px 0 7px;
+  font-size: 12px;
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.field > input::-webkit-search-cancel-button {
+  display: none;
+}
+
+/* An empty date field still draws a date in some WebViews. Dim it so it doesn't read as a filter. */
+.field.date:not(.active) > input {
+  color: var(--dim);
+}
+
+.field > button.icon {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.field > button.icon:disabled {
+  opacity: 0.25;
+}
+
 .brand {
   display: block;
   height: 15px;
@@ -399,6 +466,11 @@ button.link:active:not(:disabled),
   color: var(--badge-fg);
   background: var(--accent);
   border-radius: 999px;
+}
+
+.pill.idle {
+  color: var(--dim);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
 }
 
 .dim {
@@ -582,6 +654,33 @@ button.link:active:not(:disabled),
 
 .sidebar h3 {
   padding: 10px 10px 4px;
+}
+
+/* A section header with a "Show all" link on the right. The link uses the 20px list-row tier so the header keeps
+   its height; it is disabled, not removed, when nothing in the section is hidden. */
+.sidebar section > h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 6px;
+}
+
+.sidebar section > h3 .hidden-count {
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.sidebar section > h3 button.link {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  /* Overlaps the header's padding so the header is as tall as one without the link. */
+  margin: -4px 0;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1;
 }
 
 .sidebar ul {

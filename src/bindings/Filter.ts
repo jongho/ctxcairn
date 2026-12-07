@@ -2,9 +2,9 @@
 
 export type Filter = { 
 /**
- * Text contained in the subject or author. Case-insensitive.
+ * Text contained in the subject or author, or the start of the commit id. Case-insensitive.
  */
-text: string, author: string, 
+text: string, 
 /**
  * Unix seconds. At or after this time.
  */
