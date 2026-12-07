@@ -44,3 +44,22 @@ Guidelines for agents working in this repository. `CLAUDE.md` and `GEMINI.md` ar
 
 - The product name shown to users is `CtxCairn`. Everywhere else (crates, binaries, folders, keys,
   event names, identifiers) use lowercase `ctxcairn`. Environment variables use uppercase (`CTXCAIRN_*`).
+
+## UI consistency
+
+- Controls come in a few fixed size tiers, measured as the outer box including borders: 28px (regular — the
+  top toolbar, dialogs, regular inputs), 24px (small — sub-bars, filter bars, `input.small`, `select`,
+  `button.small-button`), and 20px for icon-only buttons inside list rows. Don't invent a new height; if a
+  new tier is truly needed, add it to the base rules in `src/app.css` with a comment saying where it is used.
+- Every control in one bar uses the same tier. A `.segmented` group draws a 1px border around its buttons,
+  so the buttons inside are 2px shorter than the tier (26px in a 28px bar, as `.undo-buttons` does).
+- Reuse the existing button classes (`secondary`, `quiet`, `link`, `small-button`, `segmented`, `icon`)
+  before adding per-component `height` or `padding` overrides.
+- Lay out button content with `display: inline-flex; align-items: center; line-height: 1` so icons, text,
+  and badges share one baseline.
+- Bars have a fixed `min-height`. Showing, hiding, or toggling a control must not change the bar's height
+  or move its neighbours. Disable controls that don't apply instead of hiding them.
+- Pointer targets are at least 24×24 CSS px, or have enough empty space around them (WCAG 2.2 SC 2.5.8).
+  Icon-only buttons need a `title` and an accessible name.
+- After changing a bar or dialog, check the computed heights of neighbouring controls in the running app,
+  not just the CSS.
