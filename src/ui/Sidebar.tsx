@@ -265,20 +265,26 @@ export default function Sidebar(props: Props) {
               <Show when={refs().length > 0}>
                 <section>
                   <h3>
-                    <span>
+                    <span class="section-title">
                       {t(group.title)} <span class="dim">{refs().length}</span>
                     </span>
                     <span class="spacer" />
-                    <Show when={hiddenHere().length > 0}>
-                      <span class="hidden-count">{t("refs.hiddenCount", { count: hiddenHere().length })}</span>
-                    </Show>
+                    <button
+                      type="button"
+                      class="link"
+                      title={t("refs.hideAllHint")}
+                      disabled={refs().every((r) => r.hidden)}
+                      onClick={() => props.onHidden([...new Set([...hidden(), ...refs().map((r) => r.fullName)])])}
+                    >
+                      {t("refs.hideAll")}
+                    </button>
                     <button
                       type="button"
                       class="link"
                       disabled={hiddenHere().length === 0}
                       onClick={() => props.onHidden(hidden().filter((n) => !hiddenHere().includes(n)))}
                     >
-                      {t("refs.showAll")}
+                      {hiddenHere().length ? t("refs.showAllCount", { count: hiddenHere().length }) : t("refs.showAll")}
                     </button>
                   </h3>
                   <ul>
