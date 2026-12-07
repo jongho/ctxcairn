@@ -286,3 +286,69 @@ fn diverged_pull_asks_for_a_way_and_then_merges_or_rebases() {
     let r = open("r-diverge-bad");
     assert_eq!(r.call("pull", json!({ "mode": "squash" })).unwrap_err().code, "bad-request");
 }
+
+#[test]
+fn auto_pull_fast_forwards_only_when_nothing_here_is_in_the_way() {
+    let r = open("r-auto");
+    r.call("push", json!({})).unwrap();
+
+    // Up to date: nothing to do.
+    let quiet = r.call("auto_pull", json!({})).unwrap();
+    assert_eq!((quiet["received"].as_u64(), &quiet["held"]), (Some(0), &Value::Null));
+
+    // New commits on the remote come in, carrying an unrelated working change along.
+    std::fs::write(r.fixture.dir.join("mine-only.txt"), "stays\n").unwrap();
+    r.someone_else_pushes("main", "theirs.txt");
+    let pulled = r.call("auto_pull", json!({})).unwrap();
+    assert_eq!((pulled["received"].as_u64(), &pulled["held"]), (Some(1), &Value::Null));
+    assert_eq!(pulled["result"]["status"]["behind"], 0);
+    assert!(r.fixture.dir.join("theirs.txt").exists());
+    assert_eq!(std::fs::read_to_string(r.fixture.dir.join("mine-only.txt")).unwrap(), "stays\n");
+    let log = std::fs::read_to_string(r.fixture.dir.join(".git/ctxcairn/oplog.jsonl")).unwrap();
+    let kinds: Vec<Value> = log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["kind"].clone()).collect();
+    assert_eq!(kinds.iter().filter(|k| *k == "pull").count(), 1, "only the fast-forward is recorded, not the fetches: {kinds:?}");
+    assert!(!kinds.iter().any(|k| k == "fetch"));
+
+    // An incoming file that is unsaved in the app, or changed in the working folder, holds it back untouched.
+    r.someone_else_pushes("main", "shared.txt");
+    let head = r.head();
+    let held = r.call("auto_pull", json!({ "unsaved": ["shared.txt"] })).unwrap();
+    assert_eq!((held["received"].as_u64(), held["held"].as_str()), (Some(0), Some("overlap")));
+    assert_eq!(held["files"], json!(["shared.txt"]));
+    assert_eq!(held["result"]["status"]["behind"], 1, "the fetch still shows what is waiting");
+    std::fs::write(r.fixture.dir.join("shared.txt"), "my own\n").unwrap();
+    assert_eq!(r.call("auto_pull", json!({})).unwrap()["held"], "overlap");
+    assert_eq!(r.head(), head);
+    assert_eq!(std::fs::read_to_string(r.fixture.dir.join("shared.txt")).unwrap(), "my own\n");
+    std::fs::remove_file(r.fixture.dir.join("shared.txt")).unwrap();
+    assert_eq!(r.call("auto_pull", json!({})).unwrap()["received"], 1);
+
+    // Diverged branches are the user's call.
+    r.someone_else_pushes("main", "later.txt");
+    std::fs::write(r.fixture.dir.join("mine.txt"), "x\n").unwrap();
+    r.call("stage", json!({ "paths": ["mine.txt"] })).unwrap();
+    let mine = r.call("commit", json!({ "message": "내 커밋" })).unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(r.call("auto_pull", json!({})).unwrap()["held"], "diverged");
+    assert_eq!(r.head(), mine);
+
+    // Nothing to follow without a branch or an upstream.
+    r.call("branch_create", json!({ "name": "local-only", "switch": true })).unwrap();
+    assert_eq!(r.call("auto_pull", json!({})).unwrap()["held"], "no-upstream");
+    r.fixture.git(&["checkout", "-q", "--detach"]);
+    assert_eq!(r.call("auto_pull", json!({})).unwrap()["held"], "detached");
+}
+
+#[test]
+fn auto_pull_waits_its_turn_behind_another_remote_operation() {
+    let r = open("r-auto-busy");
+    r.call("push", json!({})).unwrap();
+    r.fixture.git(&["remote", "add", "slow", "ssh://example.invalid/x.git"]);
+    r.fixture.git(&["config", "core.sshCommand", "sleep 30 #"]);
+    let (manager, session) = (r.manager.clone(), r.session);
+    let worker = std::thread::spawn(move || dispatch(&manager, "fetch", json!({ "session": session, "remote": "slow" })));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(r.call("auto_pull", json!({})).unwrap_err().code, "busy");
+    r.call("cancel_job", json!({})).unwrap();
+    worker.join().unwrap().unwrap_err();
+    r.call("auto_pull", json!({})).unwrap();
+}

@@ -42,6 +42,10 @@ export interface EditHandle {
   flush: () => Promise<void>;
   /** Writes drafts still waiting for their timer right away — before the window closes or loses focus. */
   flushDrafts: () => Promise<void>;
+  /** Paths (from the top of the working folder) of open files with unsaved edits. */
+  unsaved: () => string[];
+  /** Saves every file with unsaved edits. False if one is still unsaved (its save failed and its prompt is showing). */
+  saveAll: () => Promise<boolean>;
   /** "Show Changes" for the current tab, as its button does. False when there is no tab with changes to show. */
   showChanges: () => boolean;
   quickOpen: () => void;
@@ -2082,6 +2086,11 @@ export default function EditMode(props: Props) {
         for (const x of [...tabs]) if (x.dirty) await save(x.path);
       },
       flushDrafts,
+      unsaved: () => [...unsaved()],
+      saveAll: async () => {
+        for (const x of [...tabs]) if (x.dirty) await save(x.path);
+        return unsaved().size === 0;
+      },
       showChanges: () => {
         const x = tab();
         if (!x || !hasChanges(x)) return false;
