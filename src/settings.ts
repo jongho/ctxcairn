@@ -128,7 +128,7 @@ function load(): Settings {
     gitPath: "",
     watchWorktree: true,
     autoPull: [],
-    autoPullInterval: 60,
+    autoPullInterval: 300,
     worktreeLocation: "",
     worktreeBase: "",
     mode: "git",
