@@ -80,7 +80,6 @@ const FONTS: { key: "fontUi" | "fontText" | "fontCode"; variable: string; label:
   },
 ];
 
-const EMPTY_FILTER: Filter = { text: "", since: null, until: null };
 
 /// Value of `<input type="date">` (local date) to Unix seconds. With `endOfDay`, the last second of that day.
 function dateToSeconds(value: string, endOfDay: boolean): number | null {
@@ -100,7 +99,8 @@ export default function App() {
   // Which commit the selected file belongs to. Prevents asking for the new commit's diff with the old file right after switching commits.
   const [fileCommit, setFileCommit] = createSignal<string>();
   const [viewingFile, setViewingFile] = createSignal(false);
-  const [filter, setFilter] = createSignal<Filter>(EMPTY_FILTER);
+  // One box serves both search and the text filter. "find" marks matches in the graph; "narrow" keeps only them.
+  const [searchMode, setSearchMode] = createSignal<"find" | "narrow">("find");
   const [since, setSince] = createSignal("");
   const [until, setUntil] = createSignal("");
   const [query, setQuery] = createSignal("");
@@ -170,7 +170,6 @@ export default function App() {
   let graph: GraphHandle | undefined;
   let edit: EditHandle | undefined;
   let searchBox!: HTMLInputElement;
-  let filterBox!: HTMLInputElement;
 
   /// For errors of known kind, prepends friendly wording. What git said stays below it as is.
   const KNOWN: Record<string, MessageKey> = {
@@ -383,11 +382,12 @@ export default function App() {
         setSelected(undefined);
         setFile(undefined);
         setViewingFile(false);
-        // A session left open still has its filter. Match the input box to it.
-        setFilter({ ...next.filter, since: null, until: null });
+        // A session left open still has its filter. Match the search box and dates to it.
+        const narrowed = next.filter.text.trim() !== "";
+        setSearchMode(narrowed ? "narrow" : "find");
+        setQuery(narrowed ? next.filter.text : (view?.query ?? ""));
         setSince(secondsToDate(next.filter.since));
         setUntil(secondsToDate(next.filter.until));
-        setQuery(view?.query ?? "");
         setHits([]);
         setWork(undefined);
         setWorktrees([]);
@@ -522,7 +522,7 @@ export default function App() {
         setFile(undefined);
       }
     }
-    if (query()) void search(query());
+    if (query() && searchMode() === "find") void search(query());
   }
 
   /// Runs a branch or remote command and syncs the screen with the result. Only one runs at a time.
@@ -892,7 +892,11 @@ export default function App() {
   let filterTimer: number | undefined;
   createEffect(
     on(
-      () => ({ ...filter(), since: dateToSeconds(since(), false), until: dateToSeconds(until(), true) }),
+      (): Filter => ({
+        text: searchMode() === "narrow" ? query() : "",
+        since: dateToSeconds(since(), false),
+        until: dateToSeconds(until(), true),
+      }),
       (next) => {
         window.clearTimeout(filterTimer);
         // Don't rebuild if already viewing with that filter (right after opening a repository).
@@ -925,7 +929,19 @@ export default function App() {
   function onQuery(text: string) {
     setQuery(text);
     window.clearTimeout(searchTimer);
-    searchTimer = window.setTimeout(() => void search(text), 200);
+    // While narrowing, the filter effect sends the text instead.
+    if (searchMode() === "find") searchTimer = window.setTimeout(() => void search(text), 200);
+  }
+
+  /** Switches the search box between marking matches and keeping only them, with the same text. */
+  function setSearchKind(kind: "find" | "narrow") {
+    if (searchMode() === kind) return;
+    window.clearTimeout(searchTimer);
+    batch(() => {
+      setSearchMode(kind);
+      setHits([]);
+    });
+    if (kind === "find") void search(query());
   }
 
   function stepHit(by: number) {
@@ -1002,7 +1018,8 @@ export default function App() {
     return !!s && s.rows !== s.commits;
   };
   /** Whether any filter field has a value — what "Clear filter" would undo. */
-  const hasFilter = () => !!filter().text.trim() || !!since() || !!until();
+  const narrowing = () => searchMode() === "narrow" && !!query().trim();
+  const hasFilter = () => narrowing() || !!since() || !!until();
   /** The × inside a filter field. It keeps its place when there is nothing to clear, so the bar never moves. */
   const clearButton = (value: () => string, clear: () => void, label: string) => (
     <button type="button" class="icon" disabled={!value()} title={label} aria-label={label} onClick={clear}>
@@ -1011,7 +1028,7 @@ export default function App() {
   );
   const clearFilter = () => {
     batch(() => {
-      setFilter(EMPTY_FILTER);
+      if (searchMode() === "narrow") setQuery("");
       setSince("");
       setUntil("");
     });
@@ -1020,7 +1037,7 @@ export default function App() {
   const commands: Command[] = [
     { title: "cmd.open", icon: "repo", run: () => setShowRepos(true) },
     { title: "cmd.search", icon: "search", run: () => searchBox?.focus() },
-    { title: "cmd.filter", icon: "filter", run: () => filterBox?.focus() },
+    { title: "cmd.filter", icon: "filter", run: () => (setSearchKind("narrow"), searchBox?.focus()) },
     { title: "cmd.clearFilter", icon: "filterOff", run: clearFilter },
     { title: "cmd.toggleSidebar", icon: "sidebar", run: () => setSettings("showSidebar", (v) => !v) },
     { title: "cmd.toggleDetail", icon: "panelRight", run: () => setSettings("showDetail", (v) => !v) },
@@ -1542,27 +1559,63 @@ export default function App() {
             </div>
             <div class="mode-pane" classList={{ hidden: settings.mode !== "git" }}>
             <div class="filterbar">
-              <span class="bar-label dim" title={t("filter.hint")}>
-                <Icon name="filter" /> {t("filter.label")}
-              </span>
-              <span class="field grow" classList={{ active: !!filter().text.trim() }}>
+              <span class="field grow" classList={{ active: narrowing() }}>
+                <span class="field-icon" aria-hidden="true">
+                  <Icon name={searchMode() === "narrow" ? "filter" : "search"} />
+                </span>
                 <input
-                  ref={filterBox}
+                  ref={searchBox}
                   type="search"
-                  placeholder={t("filter.text")}
-                  title={t("filter.hint")}
-                  value={filter().text}
-                  onInput={(e) => setFilter({ ...filter(), text: e.currentTarget.value })}
+                  aria-label={t("search.placeholder")}
+                  placeholder={t("search.placeholder")}
+                  value={query()}
+                  onInput={(e) => onQuery(e.currentTarget.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Escape") {
+                    if (e.key === "Enter" && searchMode() === "find") stepHit(e.shiftKey ? -1 : 1);
+                    else if (e.key === "Escape") {
+                      // Leave search and go to the graph. The text and results stay.
                       e.preventDefault();
                       e.stopPropagation();
                       focusGraph();
                     }
                   }}
                 />
-                {clearButton(() => filter().text, () => setFilter({ ...filter(), text: "" }), t("filter.clearText"))}
+                {clearButton(query, () => onQuery(""), t("search.clear"))}
               </span>
+              <div class="segmented" role="group" aria-label={t("search.kind")}>
+                <button
+                  type="button"
+                  classList={{ on: searchMode() === "find" }}
+                  aria-pressed={searchMode() === "find"}
+                  title={t("search.findHint")}
+                  onClick={() => setSearchKind("find")}
+                >
+                  {t("search.find")}
+                </button>
+                <button
+                  type="button"
+                  classList={{ on: searchMode() === "narrow" }}
+                  aria-pressed={searchMode() === "narrow"}
+                  title={t("search.narrowHint")}
+                  onClick={() => setSearchKind("narrow")}
+                >
+                  {t("search.narrow")}
+                </button>
+              </div>
+              <span class="dim hit-count">
+                {searchMode() === "find" && query().trim()
+                  ? hits().length
+                    ? t("search.count", { current: hitAt() + 1, total: formatNumber(hits().length) })
+                    : t("search.none")
+                  : ""}
+              </span>
+              <button class="quiet" title={t("search.prev")} aria-label={t("search.prev")} disabled={searchMode() !== "find" || !hits().length} onClick={() => stepHit(-1)}>
+                ↑
+              </button>
+              <button class="quiet" title={t("search.next")} aria-label={t("search.next")} disabled={searchMode() !== "find" || !hits().length} onClick={() => stepHit(1)}>
+                ↓
+              </button>
+              <span class="divider" />
               <span class="dim">{t("filter.range")}</span>
               <span class="field date" classList={{ active: !!since() }}>
                 <input type="date" aria-label={t("filter.since")} title={t("filter.since")} value={since()} onInput={(e) => setSince(e.currentTarget.value)} />
@@ -1584,36 +1637,6 @@ export default function App() {
               <button class="quiet" disabled={!hasFilter()} onClick={clearFilter}>
                 {t("filter.clear")}
               </button>
-              <span class="divider" />
-              <input
-                ref={searchBox}
-                class="small grow"
-                type="search"
-                placeholder={t("search.placeholder")}
-                title={t("search.hint")}
-                value={query()}
-                onInput={(e) => onQuery(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") stepHit(e.shiftKey ? -1 : 1);
-                  else if (e.key === "Escape") {
-                    // Leave search and go to the graph. The query and results stay.
-                    e.preventDefault();
-                    e.stopPropagation();
-                    focusGraph();
-                  }
-                }}
-              />
-              <Show when={query().trim()}>
-                <span class="dim">
-                  {hits().length ? t("search.count", { current: hitAt() + 1, total: formatNumber(hits().length) }) : t("search.none")}
-                </span>
-                <button class="quiet" title={t("search.prev")} onClick={() => stepHit(-1)}>
-                  ↑
-                </button>
-                <button class="quiet" title={t("search.next")} onClick={() => stepHit(1)}>
-                  ↓
-                </button>
-              </Show>
             </div>
 
             <div class="body">
