@@ -72,6 +72,13 @@ impl OpenFile {
                     file.binary = Some(inspect::inspect(&blob.data));
                 }
             }
+            // The info card stays as well: it fills the footer, and stands in when the document can't be drawn.
+            Kind::Pdf => {
+                file.binary = Some(inspect::inspect(&blob.data));
+                if blob.data.len() <= blob::MAX_PDF_BYTES {
+                    file.raw = blob.data;
+                }
+            }
             Kind::TooLarge if !blob.data.is_empty() => {
                 file.binary = Some(inspect::inspect(&blob.data));
             }

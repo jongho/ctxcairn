@@ -498,6 +498,11 @@ pub(crate) fn nested_worktrees(session: &Session) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Not editable as text. A NUL byte marks most binary files; a PDF may be all ASCII yet still breaks if saved as text.
+fn is_binary(bytes: &[u8]) -> bool {
+    bytes.contains(&0) || bytes.starts_with(b"%PDF-")
+}
+
 /// Stamp for checking whether contents are the same. Uses both size and hash.
 fn token(bytes: &[u8]) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -587,7 +592,7 @@ pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
         return json(out);
     }
     let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
-    if bytes.contains(&0) {
+    if is_binary(&bytes) {
         out.reason = "binary".to_owned();
         return json(out);
     }
@@ -646,7 +651,7 @@ fn read_text(path: &Path, rel: &str) -> Api<TextFile> {
     }
     let bytes = std::fs::read(path).map_err(|e| io(rel, e))?;
     out.token = token(&bytes);
-    if bytes.contains(&0) {
+    if is_binary(&bytes) {
         out.reason = "binary".to_owned();
         return Ok(out);
     }
@@ -727,7 +732,7 @@ fn sample_format(path: &Path) -> Option<TextFormat> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path).ok()?.take(SAMPLE_BYTES).read_to_end(&mut bytes).ok()?;
-    if bytes.contains(&0) {
+    if is_binary(&bytes) {
         return None;
     }
     // The sample may end inside a UTF-8 character or between `\r` and `\n`. Drop the cut piece so neither
@@ -1181,7 +1186,7 @@ pub fn text_diff(session: &Session, input: TextDiffIn) -> Api<Value> {
         .map(|blob| blob.data);
     let old = match &base {
         // Binary stays as is, so the diff says so instead of comparing decoded noise.
-        Some(bytes) if bytes.contains(&0) => bytes.clone(),
+        Some(bytes) if is_binary(bytes) => bytes.clone(),
         Some(bytes) => {
             let forced = (!input.encoding.is_empty()).then_some(input.encoding.as_str());
             normalize_eol(&text::decode(bytes, forced).text).into_bytes()
@@ -1226,7 +1231,7 @@ pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {
                 return json(LineMarks { state: "too-large".to_owned(), marks: Vec::new() });
             }
             let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
-            if bytes.contains(&0) {
+            if is_binary(&bytes) {
                 return json(LineMarks { state: "binary".to_owned(), marks: Vec::new() });
             }
             normalize(&bytes)
@@ -1242,7 +1247,7 @@ pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {
     let Some(base) = base else {
         return json(LineMarks { state: "new".to_owned(), marks: Vec::new() });
     };
-    if base.contains(&0) {
+    if is_binary(&base) {
         return json(LineMarks { state: "binary".to_owned(), marks: Vec::new() });
     }
     let old = normalize(&base);
@@ -1496,7 +1501,14 @@ mod tests {
 
     use crate::session::Manager;
 
-    use super::{PathIn, link_destination, link_info, normalize_target_in_root};
+    use super::{PathIn, is_binary, link_destination, link_info, normalize_target_in_root};
+
+    #[test]
+    fn nul_bytes_and_pdfs_are_not_edited_as_text() {
+        assert!(!is_binary("한글 텍스트\n".as_bytes()));
+        assert!(is_binary(b"a\x00b"));
+        assert!(is_binary(b"%PDF-1.7\n1 0 obj\n<< >>\nendobj\n"));
+    }
 
     #[test]
     fn link_targets_resolve_inside_the_working_folder() {
