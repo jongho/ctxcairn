@@ -9,9 +9,8 @@ use ts_rs::TS;
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct Filter {
-    /// Text contained in the subject or author. Case-insensitive.
+    /// Text contained in the subject or author, or the start of the commit id. Case-insensitive.
     pub text: String,
-    pub author: String,
     /// Unix seconds. At or after this time.
     #[ts(type = "number | null")]
     pub since: Option<i64>,
@@ -22,7 +21,7 @@ pub struct Filter {
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.author.trim().is_empty() && self.since.is_none() && self.until.is_none()
+        self.text.trim().is_empty() && self.since.is_none() && self.until.is_none()
     }
 }
 

@@ -80,7 +80,7 @@ const FONTS: { key: "fontUi" | "fontText" | "fontCode"; variable: string; label:
   },
 ];
 
-const EMPTY_FILTER: Filter = { text: "", author: "", since: null, until: null };
+const EMPTY_FILTER: Filter = { text: "", since: null, until: null };
 
 /// Value of `<input type="date">` (local date) to Unix seconds. With `endOfDay`, the last second of that day.
 function dateToSeconds(value: string, endOfDay: boolean): number | null {
@@ -897,7 +897,7 @@ export default function App() {
         window.clearTimeout(filterTimer);
         // Don't rebuild if already viewing with that filter (right after opening a repository).
         const now = summary()?.filter;
-        if (now && JSON.stringify({ ...now, text: now.text.trim(), author: now.author.trim() }) === JSON.stringify({ ...next, text: next.text.trim(), author: next.author.trim() })) return;
+        if (now && JSON.stringify({ ...now, text: now.text.trim() }) === JSON.stringify({ ...next, text: next.text.trim() })) return;
         filterTimer = window.setTimeout(() => void applyView(hiddenRefs(), next), 250);
       },
       { defer: true },
@@ -1001,6 +1001,14 @@ export default function App() {
     const s = summary();
     return !!s && s.rows !== s.commits;
   };
+  /** Whether any filter field has a value — what "Clear filter" would undo. */
+  const hasFilter = () => !!filter().text.trim() || !!since() || !!until();
+  /** The × inside a filter field. It keeps its place when there is nothing to clear, so the bar never moves. */
+  const clearButton = (value: () => string, clear: () => void, label: string) => (
+    <button type="button" class="icon" disabled={!value()} title={label} aria-label={label} onClick={clear}>
+      ×
+    </button>
+  );
   const clearFilter = () => {
     batch(() => {
       setFilter(EMPTY_FILTER);
@@ -1534,46 +1542,55 @@ export default function App() {
             </div>
             <div class="mode-pane" classList={{ hidden: settings.mode !== "git" }}>
             <div class="filterbar">
-              <input
-                ref={filterBox}
-                class="small grow"
-                type="search"
-                placeholder={t("filter.text")}
-                value={filter().text}
-                onInput={(e) => setFilter({ ...filter(), text: e.currentTarget.value })}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    focusGraph();
-                  }
-                }}
-              />
-              <input
-                class="small"
-                type="search"
-                placeholder={t("filter.author")}
-                value={filter().author}
-                onInput={(e) => setFilter({ ...filter(), author: e.currentTarget.value })}
-              />
-              <label class="dim">
-                {t("filter.since")} <input class="small" type="date" value={since()} onInput={(e) => setSince(e.currentTarget.value)} />
-              </label>
-              <label class="dim">
-                {t("filter.until")} <input class="small" type="date" value={until()} onInput={(e) => setUntil(e.currentTarget.value)} />
-              </label>
-              <Show when={isFiltered()}>
-                <span class="pill">{t("filter.active", { rows: formatNumber(s().rows), commits: formatNumber(s().commits) })}</span>
-                <button class="quiet" onClick={clearFilter}>
-                  {t("filter.clear")}
-                </button>
-              </Show>
+              <span class="bar-label dim" title={t("filter.hint")}>
+                <Icon name="filter" /> {t("filter.label")}
+              </span>
+              <span class="field grow" classList={{ active: !!filter().text.trim() }}>
+                <input
+                  ref={filterBox}
+                  type="search"
+                  placeholder={t("filter.text")}
+                  title={t("filter.hint")}
+                  value={filter().text}
+                  onInput={(e) => setFilter({ ...filter(), text: e.currentTarget.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      focusGraph();
+                    }
+                  }}
+                />
+                {clearButton(() => filter().text, () => setFilter({ ...filter(), text: "" }), t("filter.clearText"))}
+              </span>
+              <span class="dim">{t("filter.range")}</span>
+              <span class="field date" classList={{ active: !!since() }}>
+                <input type="date" aria-label={t("filter.since")} title={t("filter.since")} value={since()} onInput={(e) => setSince(e.currentTarget.value)} />
+                {clearButton(since, () => setSince(""), t("filter.clearSince"))}
+              </span>
+              <span class="dim">~</span>
+              <span class="field date" classList={{ active: !!until() }}>
+                <input type="date" aria-label={t("filter.until")} title={t("filter.until")} value={until()} onInput={(e) => setUntil(e.currentTarget.value)} />
+                {clearButton(until, () => setUntil(""), t("filter.clearUntil"))}
+              </span>
+              <span class="pill" classList={{ idle: !isFiltered() }}>
+                {isFiltered()
+                  ? t("filter.active", { rows: formatNumber(s().rows), commits: formatNumber(s().commits) })
+                  : t("filter.total", { commits: formatNumber(s().commits) })}
+              </span>
+              <button class="quiet" disabled={hiddenRefs().length === 0} title={t("refs.showAllHint")} onClick={() => void applyView([], s().filter)}>
+                {hiddenRefs().length ? t("refs.showHidden", { count: formatNumber(hiddenRefs().length) }) : t("refs.noneHidden")}
+              </button>
+              <button class="quiet" disabled={!hasFilter()} onClick={clearFilter}>
+                {t("filter.clear")}
+              </button>
               <span class="divider" />
               <input
                 ref={searchBox}
                 class="small grow"
                 type="search"
                 placeholder={t("search.placeholder")}
+                title={t("search.hint")}
                 value={query()}
                 onInput={(e) => onQuery(e.currentTarget.value)}
                 onKeyDown={(e) => {
