@@ -1,7 +1,9 @@
 //! Converts Markdown into HTML to put on screen.
 //!
 //! Documents in a repository may have been written by someone else. So **HTML inside a document is shown as
-//! text, not kept as tags.** This leaves no path at all for scripts, event attributes, or iframes to reach the screen.
+//! text, not kept as tags** — except a short list of tags READMEs use for layout (`<img>`, `<picture>`, `<a>`,
+//! `<p align>` …), and those are never passed through: each is rebuilt here from the few attributes it is allowed.
+//! This leaves no path at all for scripts, event attributes, styles, or iframes to reach the screen.
 //! Link and image addresses are not put in a tag's `href` or `src` either — they are written to `data-` attributes and
 //! the screen decides what to do on click. So merely opening a document never connects anywhere.
 
@@ -164,44 +166,176 @@ fn plain(events: &[Event]) -> String {
 /// `<details>` … Markdown … `</details>` layout keeps working. Anything still open is closed at the end of the document.
 #[derive(Default)]
 struct HtmlAllow {
-    open: Vec<(&'static str, bool)>,
+    /// Tag name as written, the closing tag this converter emits for it (`<a>` refused as a link closes as `</span>`),
+    /// and whether inline HTML opened it.
+    open: Vec<(&'static str, &'static str, bool)>,
+    /// Inside `<picture>`: the theme variants its `<source>` tags gave, waiting for the fallback `<img>` (and its alt text).
+    picture: Option<Vec<(Theme, String)>>,
+}
+
+/// Which colour theme an image is for, from `<source media="(prefers-color-scheme: …)">`.
+#[derive(Clone, Copy, PartialEq)]
+enum Theme {
+    Light,
+    Dark,
+}
+
+impl Theme {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Light => "md-theme-light",
+            Self::Dark => "md-theme-dark",
+        }
+    }
 }
 
 impl HtmlAllow {
-    /// Whether a closing tag matches something open. Removes the innermost match.
-    fn close(&mut self, name: &str) -> bool {
-        match self.open.iter().rposition(|(n, _)| *n == name) {
-            Some(i) => {
-                self.open.remove(i);
-                true
-            }
-            None => false,
-        }
+    fn push(&mut self, name: &'static str, closer: &'static str, inline: bool) {
+        self.open.push((name, closer, inline));
     }
 
-    fn push_closers(out: &mut Vec<Event<'_>>, names: impl Iterator<Item = &'static str>) {
-        for name in names {
-            out.push(Event::Html(CowStr::from(format!("</{name}>"))));
+    /// The closing tag to emit when `name` closes something open. Removes the innermost match.
+    fn close(&mut self, name: &str) -> Option<&'static str> {
+        let i = self.open.iter().rposition(|(n, ..)| *n == name)?;
+        Some(self.open.remove(i).1)
+    }
+
+    fn in_link(&self) -> bool {
+        self.open.iter().any(|(n, ..)| *n == "a")
+    }
+
+    fn push_closers(out: &mut Vec<Event<'_>>, closers: impl Iterator<Item = &'static str>) {
+        for closer in closers {
+            out.push(Event::Html(CowStr::Borrowed(closer)));
         }
     }
 
     /// Closes, innermost first, the tags inline HTML opened in the block that is ending.
     fn close_inline(&mut self, out: &mut Vec<Event<'_>>) {
-        if self.open.iter().any(|(_, inline)| *inline) {
-            Self::push_closers(out, self.open.iter().rev().filter(|(_, inline)| *inline).map(|(n, _)| *n));
-            self.open.retain(|(_, inline)| !inline);
+        if self.open.iter().any(|(.., inline)| *inline) {
+            Self::push_closers(out, self.open.iter().rev().filter(|(.., inline)| *inline).map(|(_, c, _)| *c));
+            self.open.retain(|(.., inline)| !inline);
         }
     }
 
     fn close_remaining(&mut self, out: &mut Vec<Event<'_>>) {
-        Self::push_closers(out, self.open.drain(..).rev().map(|(n, _)| n));
+        self.flush_picture(None, out);
+        Self::push_closers(out, self.open.drain(..).rev().map(|(_, c, _)| c));
+    }
+
+    /// Ends a `<picture>`: one image per theme variant, and the fallback `<img>` for any theme no `<source>` covered.
+    /// The screen shows the ones matching its current theme (see `.md-theme-*` in the styles).
+    fn flush_picture(&mut self, fallback: Option<(&str, &str, Option<&str>)>, out: &mut Vec<Event<'_>>) {
+        let Some(sources) = self.picture.take() else {
+            if let Some((src, alt, width)) = fallback {
+                out.push(Event::Html(CowStr::from(image_html(src, alt, width, None, self.in_link()))));
+            }
+            return;
+        };
+        let alt = fallback.map_or("", |(_, alt, _)| alt);
+        let width = fallback.and_then(|(.., width)| width);
+        for theme in [Theme::Light, Theme::Dark] {
+            if let Some((_, src)) = sources.iter().find(|(t, _)| *t == theme) {
+                out.push(Event::Html(CowStr::from(image_html(src, alt, width, Some(theme), self.in_link()))));
+            }
+        }
+        if let Some((src, ..)) = fallback {
+            let light = sources.iter().any(|(t, _)| *t == Theme::Light);
+            let dark = sources.iter().any(|(t, _)| *t == Theme::Dark);
+            let only = match (light, dark) {
+                (true, true) => return,
+                (false, true) => Some(Theme::Light),
+                (true, false) => Some(Theme::Dark),
+                (false, false) => None,
+            };
+            out.push(Event::Html(CowStr::from(image_html(src, alt, width, only, self.in_link()))));
+        }
     }
 }
 
-/// Allows only known-safe, attribute-free formatting tags (`<br>`, `<kbd>`, `<sub>`, `<sup>`, `<details>`, `<summary>`).
-/// Everything else — including any tag carrying attributes like `onclick` or `ontoggle` — is kept as escaped text.
+/// Reads one tag's inside (`img src="a.png" alt=x`): its lowercased name and attributes. `None` for anything that
+/// doesn't read as a tag. Values are kept as written; whatever is used from them is escaped where it is emitted.
+fn parse_tag(inner: &str) -> Option<(String, Vec<(String, String)>)> {
+    let inner = inner.trim().trim_end_matches('/').trim_end();
+    let name_end = inner.find(|c: char| c.is_whitespace()).unwrap_or(inner.len());
+    let name = inner[..name_end].to_ascii_lowercase();
+    if name.is_empty() || !name.trim_start_matches('/').chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mut attributes = Vec::new();
+    let mut rest = inner[name_end..].trim_start();
+    while !rest.is_empty() {
+        let key_end = rest.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(rest.len());
+        let key = rest[..key_end].to_ascii_lowercase();
+        rest = rest[key_end..].trim_start();
+        let mut value = String::new();
+        if let Some(after) = rest.strip_prefix('=') {
+            let after = after.trim_start();
+            let (text, left) = match after.chars().next() {
+                Some(quote @ ('"' | '\'')) => {
+                    let body = &after[1..];
+                    let end = body.find(quote)?;
+                    (&body[..end], &body[end + 1..])
+                }
+                _ => {
+                    let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                    (&after[..end], &after[end..])
+                }
+            };
+            value = decode_entities(text);
+            rest = left.trim_start();
+        }
+        if key.is_empty() {
+            return None;
+        }
+        attributes.push((key, value));
+    }
+    Some((name, attributes))
+}
+
+/// The few character references attribute values in READMEs use. Anything else is left as written.
+fn decode_entities(text: &str) -> String {
+    text.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+fn attribute<'t>(attributes: &'t [(String, String)], key: &str) -> Option<&'t str> {
+    attributes.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+/// A size such as `420` or `50%`. Nothing else is accepted, so no other text reaches the attribute.
+fn size(value: Option<&str>) -> Option<&str> {
+    let value = value?.trim();
+    let digits = value.strip_suffix('%').unwrap_or(value);
+    (!digits.is_empty() && digits.len() <= 5 && digits.chars().all(|c| c.is_ascii_digit())).then_some(value)
+}
+
+/// An image, written the same way whether the document used Markdown or `<img>`. A repository image becomes an
+/// `<img>` the screen fills in from the core; an internet image is never loaded, only named.
+fn image_html(dest: &str, label: &str, width: Option<&str>, theme: Option<Theme>, in_link: bool) -> String {
+    let theme = theme.map_or(String::new(), |t| format!(" {}", t.class()));
+    match target(dest) {
+        Target::Inside => {
+            let width = width.map_or(String::new(), |w| format!(" width=\"{w}\""));
+            format!("<img class=\"md-image{theme}\" data-path=\"{}\" alt=\"{}\"{width}>", escape(dest), escape(label))
+        }
+        Target::Outside if in_link => {
+            format!("<span class=\"md-remote-image{theme}\">{} ({})</span>", escape(label), escape(dest))
+        }
+        Target::Outside => format!(
+            "<a class=\"md-link out md-remote-image{theme}\" data-href=\"{}\">{} ({})</a>",
+            escape(dest),
+            escape(label),
+            escape(dest)
+        ),
+        Target::Refused => escape(label),
+    }
+}
+
+/// Allows only known-safe, attribute-free formatting tags (`<br>`, `<kbd>`, `<sub>`, `<sup>`, `<details>`, `<summary>`),
+/// plus the layout tags READMEs use, rebuilt from their allowed attributes (see [`emit_layout_tag`]). Everything else —
+/// including any formatting tag carrying attributes like `onclick` or `ontoggle` — is kept as escaped text.
 /// `inline` says the chunk is inline HTML inside a paragraph-like block rather than an HTML block.
-fn emit_html_chunk<'a>(chunk: &str, out: &mut Vec<Event<'a>>, allow: &mut HtmlAllow, inline: bool) {
+fn emit_html_chunk<'a>(chunk: &str, out: &mut Vec<Event<'a>>, links: &mut Vec<String>, allow: &mut HtmlAllow, inline: bool) {
     let mut rest = chunk;
     while let Some(lt) = rest.find('<') {
         if lt > 0 {
@@ -218,6 +352,10 @@ fn emit_html_chunk<'a>(chunk: &str, out: &mut Vec<Event<'a>>, allow: &mut HtmlAl
             rest = after;
             continue;
         }
+        if emit_layout_tag(inner, out, links, allow, inline) {
+            rest = &after[gt + 1..];
+            continue;
+        }
         let tag = inner.trim().to_ascii_lowercase();
         let opening = match tag.as_str() {
             "kbd" => Some(("kbd", "<kbd>")),
@@ -229,17 +367,15 @@ fn emit_html_chunk<'a>(chunk: &str, out: &mut Vec<Event<'a>>, allow: &mut HtmlAl
             _ => None,
         };
         let allowed = if let Some((name, html)) = opening {
-            allow.open.push((name, inline));
+            allow.push(name, CLOSERS.iter().find(|(n, _)| *n == name).map_or("", |(_, c)| c), inline);
             Some(html)
         } else {
             match tag.as_str() {
-                "br" | "br/" => Some("<br>"),
-                "/kbd" if allow.close("kbd") => Some("</kbd>"),
-                "/sub" if allow.close("sub") => Some("</sub>"),
-                "/sup" if allow.close("sup") => Some("</sup>"),
-                "/details" if allow.close("details") => Some("</details>"),
-                "/summary" if allow.close("summary") => Some("</summary>"),
-                _ => None,
+                "br" | "br/" | "br /" => Some("<br>"),
+                closing => closing
+                    .strip_prefix('/')
+                    .filter(|name| ["kbd", "sub", "sup", "details", "summary"].contains(name))
+                    .and_then(|name| allow.close(name)),
             }
         };
         match allowed {
@@ -251,6 +387,87 @@ fn emit_html_chunk<'a>(chunk: &str, out: &mut Vec<Event<'a>>, allow: &mut HtmlAl
     if !rest.is_empty() {
         out.push(Event::Text(CowStr::from(rest.to_owned())));
     }
+}
+
+const CLOSERS: [(&str, &str); 5] =
+    [("kbd", "</kbd>"), ("sub", "</sub>"), ("sup", "</sup>"), ("details", "</details>"), ("summary", "</summary>")];
+
+/// The layout tags READMEs use, rebuilt rather than passed through. Returns whether the tag was one of them.
+///
+/// - `<img src alt width>` → an image as Markdown's `![alt](src)` makes, with a numeric width kept
+/// - `<picture>` with `<source media="(prefers-color-scheme: dark|light)" srcset>` → one image per theme; the screen
+///   shows the one for its theme. Other `<source>` conditions (screen widths …) are left to the fallback `<img>`
+/// - `<a href>` → a link as Markdown's `[text](href)` makes, opened on click by the screen, never by the page
+/// - `<p align>` / `<div align>` / `<p>` / `<div>` in an HTML block → a block, aligned by a class. Written inside a
+///   paragraph they stay text: a block can't sit in a paragraph
+fn emit_layout_tag(inner: &str, out: &mut Vec<Event<'_>>, links: &mut Vec<String>, allow: &mut HtmlAllow, inline: bool) -> bool {
+    let Some((name, attributes)) = parse_tag(inner) else { return false };
+    let raw = |text: String| Event::Html(CowStr::from(text));
+    match name.as_str() {
+        "img" => {
+            let Some(src) = attribute(&attributes, "src") else { return false };
+            let alt = attribute(&attributes, "alt").unwrap_or_default();
+            let width = size(attribute(&attributes, "width"));
+            if allow.picture.is_some() {
+                allow.flush_picture(Some((src, alt, width)), out);
+            } else {
+                out.push(raw(image_html(src, alt, width, None, allow.in_link())));
+            }
+        }
+        "picture" => allow.picture = Some(Vec::new()),
+        "/picture" => allow.flush_picture(None, out),
+        "source" => {
+            let media = attribute(&attributes, "media").unwrap_or_default().to_ascii_lowercase().replace(' ', "");
+            let theme = if media.contains("prefers-color-scheme:dark") {
+                Theme::Dark
+            } else if media.contains("prefers-color-scheme:light") {
+                Theme::Light
+            } else {
+                return true;
+            };
+            // `srcset` lists candidates as `url [size], …`. The first URL stands for the set.
+            let src = attribute(&attributes, "srcset").and_then(|set| set.split(',').next()).and_then(|c| c.split_whitespace().next());
+            if let (Some(sources), Some(src)) = (allow.picture.as_mut(), src) {
+                sources.push((theme, src.to_owned()));
+            }
+        }
+        "a" => {
+            // Links don't nest. A second `<a>` inside one stays text.
+            if allow.in_link() {
+                return false;
+            }
+            let Some(href) = attribute(&attributes, "href") else { return false };
+            let title = attribute(&attributes, "title").map_or(String::new(), |t| format!(" title=\"{}\"", escape(t)));
+            let (opening, closer) = match target(href) {
+                Target::Outside => (format!("<a class=\"md-link out\" data-href=\"{}\"{title}>", escape(href)), "</a>"),
+                Target::Inside => {
+                    if !href.starts_with('#') {
+                        links.push(href.to_owned());
+                    }
+                    (format!("<a class=\"md-link in\" data-path=\"{}\"{title}>", escape(href)), "</a>")
+                }
+                Target::Refused => ("<span class=\"md-link refused\">".to_owned(), "</span>"),
+            };
+            allow.push("a", closer, inline);
+            out.push(raw(opening));
+        }
+        "p" | "div" if !inline => {
+            let block: &'static str = if name == "p" { "p" } else { "div" };
+            let align = attribute(&attributes, "align").map(str::to_ascii_lowercase);
+            let class = match align.as_deref() {
+                Some(side @ ("left" | "center" | "right")) => format!(" class=\"md-align-{side}\""),
+                _ => String::new(),
+            };
+            allow.push(block, if block == "p" { "</p>" } else { "</div>" }, inline);
+            out.push(raw(format!("<{block}{class}>")));
+        }
+        "/a" | "/p" | "/div" => match allow.close(&name[1..]) {
+            Some(closer) => out.push(Event::Html(CowStr::Borrowed(closer))),
+            None => return false,
+        },
+        _ => return false,
+    }
+    true
 }
 
 fn trim_autolink_tail(s: &str) -> &str {
@@ -397,8 +614,8 @@ fn emit_inline_event<'a>(
     in_link: bool,
 ) {
     match event {
-        Event::Html(text) => emit_html_chunk(&text, out, allow, false),
-        Event::InlineHtml(text) => emit_html_chunk(&text, out, allow, true),
+        Event::Html(text) => emit_html_chunk(&text, out, links, allow, false),
+        Event::InlineHtml(text) => emit_html_chunk(&text, out, links, allow, true),
         Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
         Event::Text(text) => emit_text_with_autolinks(text, out, in_link),
         Event::FootnoteReference(name) => {
@@ -474,27 +691,7 @@ fn emit_image<'a>(
     }
     let alt = plain(&inner);
     let label = if alt.is_empty() { title.to_owned() } else { alt };
-    match target(dest_url) {
-        // An image in the repository. The screen fetches the content from the core — the address is not put in `src` here.
-        Target::Inside => out.push(raw(format!(
-            "<img class=\"md-image\" data-path=\"{}\" alt=\"{}\">",
-            escape(dest_url),
-            escape(&label)
-        ))),
-        // Internet images are not loaded. The address is shown as text.
-        Target::Outside if in_link => out.push(raw(format!(
-            "<span class=\"md-remote-image\">{} ({})</span>",
-            escape(&label),
-            escape(dest_url)
-        ))),
-        Target::Outside => out.push(raw(format!(
-            "<a class=\"md-link out md-remote-image\" data-href=\"{}\">{} ({})</a>",
-            escape(dest_url),
-            escape(&label),
-            escape(dest_url)
-        ))),
-        Target::Refused => out.push(Event::Text(CowStr::from(label))),
-    }
+    out.push(raw(image_html(dest_url, &label, None, None, in_link)));
 }
 
 enum FmValue {
@@ -717,8 +914,8 @@ pub fn render(source: &str) -> Rendered {
         }
         match event {
             // HTML in the document is escaped unless it is a known-safe, attribute-free tag.
-            Event::Html(text) => emit_html_chunk(&text, &mut out, &mut html_allow, false),
-            Event::InlineHtml(text) => emit_html_chunk(&text, &mut out, &mut html_allow, true),
+            Event::Html(text) => emit_html_chunk(&text, &mut out, &mut rendered.links, &mut html_allow, false),
+            Event::InlineHtml(text) => emit_html_chunk(&text, &mut out, &mut rendered.links, &mut html_allow, true),
             Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
             Event::Start(Tag::BlockQuote(Some(kind))) => {
                 let (cls, title) = alert_meta(kind);
@@ -828,7 +1025,7 @@ mod tests {
         // (The document's `<script>` remains as the text `&lt;script&gt;`. An `onerror="…"` inside text is not an attribute.)
         for tag in tags(&html) {
             let name = tag.trim_start_matches('/').split([' ', '>']).next().unwrap_or_default();
-            assert!(["h1", "p", "span", "a"].contains(&name), "<{tag}> survived as a tag:\n{html}");
+            assert!(["h1", "p", "span", "a", "img"].contains(&name), "<{tag}> survived as a tag:\n{html}");
             for attribute in [" href=", " src=", " on", " style="] {
                 assert!(!tag.contains(attribute), "<{tag}> has {attribute}");
             }
@@ -839,7 +1036,8 @@ mod tests {
             assert!(!html.contains(&format!("data-href=\"{scheme}")), "{html}");
             assert!(!html.contains(&format!("data-path=\"{scheme}")), "{html}");
         }
-        assert_eq!(html.matches("md-link refused").count(), 3, "{html}");
+        // Three Markdown links and the HTML `<a href="javascript:…">`.
+        assert_eq!(html.matches("md-link refused").count(), 4, "{html}");
     }
 
     #[test]
@@ -958,6 +1156,57 @@ mod tests {
     /// Tags in the HTML (inside angle brackets). A `&lt;` turned into text is not a tag.
     fn tags(html: &str) -> Vec<&str> {
         html.split('<').skip(1).filter_map(|rest| rest.split_once('>').map(|(tag, _)| tag)).collect()
+    }
+
+    #[test]
+    fn readme_layout_html_is_rebuilt_not_passed_through() {
+        let doc = r#"<p align="center">
+  <img src="docs/logo.png" width="420" alt="Logo" onerror="alert(1)" style="x">
+</p>
+
+<p align="center">English | <a href="README.ko.md">한국어</a> | <a href="https://example.test/" onclick="alert(2)">site</a></p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/shot-dark.png">
+  <img src="docs/shot-light.png" alt="Shot">
+</picture>
+
+<div align=right><a href="javascript:alert(3)">bad</a> <img src="https://example.test/x.png" alt="far"></div>
+"#;
+        let r = render(doc);
+        let html = &r.html;
+        assert!(html.contains("<p class=\"md-align-center\">"), "{html}");
+        assert!(html.contains("<img class=\"md-image\" data-path=\"docs/logo.png\" alt=\"Logo\" width=\"420\">"), "{html}");
+        assert!(html.contains("<a class=\"md-link in\" data-path=\"README.ko.md\">한국어</a>"), "{html}");
+        assert!(html.contains("<a class=\"md-link out\" data-href=\"https://example.test/\">site</a>"), "{html}");
+        assert_eq!(r.links, vec!["README.ko.md".to_owned()]);
+        // One image per theme, both with the fallback's alt text.
+        assert!(html.contains("<img class=\"md-image md-theme-light\" data-path=\"docs/shot-light.png\" alt=\"Shot\">"), "{html}");
+        assert!(html.contains("<img class=\"md-image md-theme-dark\" data-path=\"docs/shot-dark.png\" alt=\"Shot\">"), "{html}");
+        assert!(html.contains("<div class=\"md-align-right\"><span class=\"md-link refused\">bad</span>"), "{html}");
+        assert!(html.contains("md-remote-image") && !html.contains("data-path=\"https"), "{html}");
+        for tag in tags(html) {
+            for attribute in [" href=", " src=", " on", " style=", "srcset", "media="] {
+                assert!(!tag.contains(attribute), "<{tag}> has {attribute}");
+            }
+        }
+        assert_eq!(html.matches("<p").count(), html.matches("</p>").count(), "{html}");
+        assert_eq!(html.matches("<div").count(), html.matches("</div>").count(), "{html}");
+    }
+
+    #[test]
+    fn picture_without_a_matching_source_shows_its_fallback_everywhere() {
+        let html = render("<picture>\n<source media=\"(min-width: 600px)\" srcset=\"wide.png\">\n<img src=\"narrow.png\" alt=\"n\">\n</picture>\n").html;
+        assert!(html.contains("<img class=\"md-image\" data-path=\"narrow.png\" alt=\"n\">"), "{html}");
+        assert!(!html.contains("wide.png"), "{html}");
+        // Only a dark variant: the fallback is the light one.
+        let html = render("<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"d.png 2x, d1.png 1x\">\n<img src=\"l.png\">\n</picture>\n").html;
+        assert!(html.contains("md-theme-dark\" data-path=\"d.png\""), "{html}");
+        assert!(html.contains("md-theme-light\" data-path=\"l.png\""), "{html}");
+        // Blocks written inside a paragraph stay text; links don't nest.
+        let html = render("Text <p align=center>x</p> and <a href=\"a.md\">one <a href=\"b.md\">two</a></a>\n").html;
+        assert!(html.contains("&lt;p align=center&gt;"), "{html}");
+        assert_eq!(html.matches("<a ").count(), 1, "{html}");
     }
 
     #[test]
