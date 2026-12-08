@@ -4349,6 +4349,41 @@ button.tree-refresh.turning .icon {
   gap: 4px;
 }
 
+/* Shortcut hints while Ctrl (⌘) is held: a badge under each button, and a list of the rest in a corner.
+   Above everything, including dialogs, and never in the way of the pointer. */
+.shortcut-hints {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+}
+
+.shortcut-badge {
+  position: absolute;
+  transform: translateX(-50%);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--fg);
+  color: var(--bg);
+  font: 11px/1 var(--mono);
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+}
+
+.shortcut-rest {
+  position: absolute;
+  right: 12px;
+  bottom: 40px;
+  width: 320px;
+  max-height: 60vh;
+  overflow: hidden;
+  padding: 6px 12px;
+  border: 1px solid var(--raised-border);
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
+}
+
 kbd {
   padding: 1px 6px;
   border: 1px solid var(--border);

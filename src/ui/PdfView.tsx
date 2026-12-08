@@ -9,7 +9,7 @@ import { batch, createEffect, createSignal, For, type JSX, on, onCleanup, onMoun
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { t } from "../i18n";
-import { modKey } from "../zoom";
+import { shortcutAttrs, withKey } from "../shortcuts";
 import Icon from "./Icon";
 import PdfSide from "./PdfSide";
 import { findInPage, markMatches, type PdfMatch } from "./pdfFind";
@@ -432,7 +432,8 @@ export default function PdfView(props: Props) {
             class="secondary small-button"
             classList={{ on: findOpen() }}
             aria-pressed={findOpen()}
-            title={`${t("file.pdfFind")} (${modKey}F)`}
+            title={withKey(t("file.pdfFind"), "findInEditor")}
+            {...shortcutAttrs("findInEditor")}
             onClick={() => (findOpen() ? closeFind() : openFind())}
           >
             <Icon name="search" />

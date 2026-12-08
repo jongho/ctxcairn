@@ -28,6 +28,8 @@ import Repos, { registerRepo, touchRepo } from "./ui/Repos";
 import WorktreeCreate, { type WorktreeCreateRequest } from "./ui/WorktreeCreate";
 import WorktreeRemove from "./ui/WorktreeRemove";
 import Shortcuts from "./ui/Shortcuts";
+import ShortcutHints from "./ui/ShortcutHints";
+import { keyOf, shortcutAttrs, withKey } from "./shortcuts";
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
@@ -1424,13 +1426,19 @@ export default function App() {
         <div class="segmented mode-switch" role="group">
           <For each={MODES}>
             {(m) => (
-              <button type="button" classList={{ on: settings.mode === m.id }} title={t(m.hint)} onClick={() => setSettings("mode", m.id)}>
+              <button
+                type="button"
+                classList={{ on: settings.mode === m.id }}
+                title={t(m.hint)}
+                {...shortcutAttrs(m.id === "git" ? "modeGit" : "modeEdit")}
+                onClick={() => setSettings("mode", m.id)}
+              >
                 {t(m.label)}
               </button>
             )}
           </For>
         </div>
-        <button type="button" class="secondary repo-button" disabled={busy()} title={`${summary()?.path ?? ""}\n${t("repos.title")} (${modKey}O)`} onClick={() => setShowRepos(true)}>
+        <button type="button" class="secondary repo-button" disabled={busy()} title={`${summary()?.path ?? ""}\n${withKey(t("repos.title"), "openRepo")}`} {...shortcutAttrs("openRepo")} onClick={() => setShowRepos(true)}>
           <Icon name="repo" />
           <span class="repo-button-name">
             {/* A linked worktree shows which repository it belongs to, so editing the wrong copy is hard to miss. */}
@@ -1505,7 +1513,8 @@ export default function App() {
           <button
             type="button"
             disabled={opBusy() || !ops()?.undo}
-            title={`${t("undo.undo")} (${modKey}Z)${ops()?.undo ? ` — ${opLabel(ops()!.undo!.kind)}: ${ops()!.undo!.summary}` : ""}`}
+            {...shortcutAttrs("undo")}
+            title={`${withKey(t("undo.undo"), "undo")}${ops()?.undo ? ` — ${opLabel(ops()!.undo!.kind)}: ${ops()!.undo!.summary}` : ""}`}
             onClick={() => undoRedo("undo")}
           >
             <span class="undo-glyph" aria-hidden="true">↶</span>
@@ -1513,7 +1522,8 @@ export default function App() {
           <button
             type="button"
             disabled={opBusy() || !ops()?.redo}
-            title={`${t("undo.redo")} (${modKey}⇧Z)${ops()?.redo ? ` — ${opLabel(ops()!.redo!.kind)}: ${ops()!.redo!.summary}` : ""}`}
+            {...shortcutAttrs("redo")}
+            title={`${withKey(t("undo.redo"), "redo")}${ops()?.redo ? ` — ${opLabel(ops()!.redo!.kind)}: ${ops()!.redo!.summary}` : ""}`}
             onClick={() => undoRedo("redo")}
           >
             <span class="undo-glyph" aria-hidden="true">↷</span>
@@ -1522,11 +1532,11 @@ export default function App() {
             {t("undo.history")}
           </button>
         </div>
-        <button type="button" class="secondary tool-button" onClick={() => setPalette(true)} title={`${t("app.palette")} (${modKey}K)`}>
+        <button type="button" class="secondary tool-button" onClick={() => setPalette(true)} title={withKey(t("app.palette"), "palette")} {...shortcutAttrs("palette")}>
           <Icon name="command" />
           {t("app.palette")}
         </button>
-        <button type="button" class="secondary tool-button" onClick={() => (refreshRemembered(), setShowSettings(true))} title={`${t("app.settings")} (${modKey},)`}>
+        <button type="button" class="secondary tool-button" onClick={() => (refreshRemembered(), setShowSettings(true))} title={withKey(t("app.settings"), "settings")} {...shortcutAttrs("settings")}>
           <Icon name="gear" />
           {t("app.settings")}
         </button>
@@ -1579,19 +1589,19 @@ export default function App() {
               <div class="shortcut-row">
                 <span>{t("welcome.tipOpen")}</span>
                 <span class="shortcut-keys">
-                  <kbd>{modKey}O</kbd>
+                  <kbd>{keyOf("openRepo")}</kbd>
                 </span>
               </div>
               <div class="shortcut-row">
                 <span>{t("welcome.tipPalette")}</span>
                 <span class="shortcut-keys">
-                  <kbd>{modKey}K</kbd>
+                  <kbd>{keyOf("palette")}</kbd>
                 </span>
               </div>
               <div class="shortcut-row">
                 <span>{t("welcome.tipSettings")}</span>
                 <span class="shortcut-keys">
-                  <kbd>{modKey},</kbd>
+                  <kbd>{keyOf("settings")}</kbd>
                 </span>
               </div>
               <p>
@@ -1635,6 +1645,7 @@ export default function App() {
                 <input
                   ref={searchBox}
                   type="search"
+                  {...shortcutAttrs("search")}
                   aria-label={t("search.placeholder")}
                   placeholder={t("search.placeholder")}
                   value={query()}
@@ -2034,13 +2045,13 @@ export default function App() {
                 }}
               </Show>
               <span class="hud-zoom">
-                <button type="button" title={`${t("settings.zoomOut")} (${modKey}−)`} disabled={settings.zoom <= ZOOM_MIN} onClick={zoomOut}>
+                <button type="button" title={withKey(t("settings.zoomOut"), "zoom", 1)} {...shortcutAttrs("zoom", 1)} disabled={settings.zoom <= ZOOM_MIN} onClick={zoomOut}>
                   −
                 </button>
-                <button type="button" class="hud-zoom-value" title={`${t("settings.zoomReset")} (${modKey}0)`} onClick={zoomReset}>
+                <button type="button" class="hud-zoom-value" title={withKey(t("settings.zoomReset"), "zoom", 2)} {...shortcutAttrs("zoom", 2)} onClick={zoomReset}>
                   {Math.round(settings.zoom * 100)}%
                 </button>
-                <button type="button" title={`${t("settings.zoomIn")} (${modKey}+)`} disabled={settings.zoom >= ZOOM_MAX} onClick={zoomIn}>
+                <button type="button" title={withKey(t("settings.zoomIn"), "zoom", 0)} {...shortcutAttrs("zoom", 0)} disabled={settings.zoom >= ZOOM_MAX} onClick={zoomIn}>
                   +
                 </button>
               </span>
@@ -2109,6 +2120,7 @@ export default function App() {
       <Show when={showKeys()}>
         <Shortcuts onClose={() => setShowKeys(false)} />
       </Show>
+      <ShortcutHints />
       <Show when={showRepos()}>
         <Repos
           current={summary()?.path}
