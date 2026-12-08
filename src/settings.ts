@@ -65,8 +65,10 @@ export interface Settings {
   viewWrap: boolean;
   /** Edit mode view — show JSON, YAML, and XML prettified (indented and foldable). */
   viewPretty: boolean;
-  /** Edit mode — show a subtle grid pattern behind the editor while editing. */
-  editGrid: boolean;
+  /** Edit mode — pattern drawn behind the editor while editing. */
+  editBackground: EditBackground;
+  /** Edit mode — background tint behind the editor while editing. Each tint has a light and a dark shade. */
+  editTint: EditTint;
   /** Edit mode — text width of rendered Markdown. Narrow (readable line length), wide, or window width. */
   mdWidth: "narrow" | "wide" | "full";
   /** Edit mode — initial mode when opening a regular file. */
@@ -103,6 +105,10 @@ export type Theme = "system" | "light" | "dark";
 export type Mode = "git" | "edit";
 
 export type DefaultFileView = "view" | "edit";
+export const EDIT_BACKGROUNDS = ["none", "grid", "dots", "ruled", "graph"] as const;
+export type EditBackground = (typeof EDIT_BACKGROUNDS)[number];
+export const EDIT_TINTS = ["default", "cream", "mint", "sky", "lavender"] as const;
+export type EditTint = (typeof EDIT_TINTS)[number];
 export type DefaultMdView = "view" | "edit" | "split";
 
 const KEY = "ctxcairn.settings.v1";
@@ -142,7 +148,8 @@ function load(): Settings {
     showEditSide: true,
     viewWrap: false,
     viewPretty: false,
-    editGrid: true,
+    editBackground: "grid",
+    editTint: "default",
     mdWidth: "narrow",
     defaultFileView: "edit",
     defaultMdView: "edit",
@@ -152,7 +159,13 @@ function load(): Settings {
   };
   try {
     // Even if the stored value is corrupt or storage is unavailable, it starts with defaults.
-    const saved: Settings = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    const stored = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    // The grid used to be an on/off switch (`editGrid`). Carry it over to the pattern choice.
+    if (stored.editBackground === undefined && typeof stored.editGrid === "boolean") stored.editBackground = stored.editGrid ? "grid" : "none";
+    delete stored.editGrid;
+    const saved: Settings = { ...defaults, ...stored };
+    if (!EDIT_BACKGROUNDS.includes(saved.editBackground)) saved.editBackground = defaults.editBackground;
+    if (!EDIT_TINTS.includes(saved.editTint)) saved.editTint = defaults.editTint;
     // If a start mode is set, open in that mode regardless of the last mode.
     if (saved.startMode !== "last") saved.mode = saved.startMode;
     return saved;
