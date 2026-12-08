@@ -4,7 +4,7 @@ import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } 
 import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, formatBytes, formatNumber, type Language, languages, t } from "./i18n";
-import { type DefaultFileView, type DefaultMdView, type Mode, setSettings, settings, type Theme } from "./settings";
+import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type Mode, setSettings, settings, type Theme } from "./settings";
 import { isDark } from "./theme";
 import wordmarkDark from "./assets/brand/ctxcairn-wordmark-dark.svg";
 import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
@@ -2430,11 +2430,23 @@ export default function App() {
             </label>
             <label>
               <span>
-                {t("edit.grid")}
+                {t("edit.background")}
                 <br />
-                <small class="dim">{t("edit.gridHint")}</small>
+                <small class="dim">{t("edit.backgroundHint")}</small>
               </span>
-              <input type="checkbox" checked={settings.editGrid} onChange={(e) => setSettings("editGrid", e.currentTarget.checked)} />
+              <select value={settings.editBackground} onChange={(e) => setSettings("editBackground", e.currentTarget.value as EditBackground)}>
+                <For each={EDIT_BACKGROUNDS}>{(name) => <option value={name}>{t(`edit.bg.${name}`)}</option>}</For>
+              </select>
+            </label>
+            <label>
+              <span>
+                {t("edit.tint")}
+                <br />
+                <small class="dim">{t("edit.tintHint")}</small>
+              </span>
+              <select value={settings.editTint} onChange={(e) => setSettings("editTint", e.currentTarget.value as EditTint)}>
+                <For each={EDIT_TINTS}>{(name) => <option value={name}>{t(`edit.tint.${name}`)}</option>}</For>
+              </select>
             </label>
             <h3 class="settings-section">
               <Icon name="auth" /> {t("settings.secAuth")}
