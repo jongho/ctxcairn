@@ -71,8 +71,13 @@ impl Texts {
         Self { author: fill(author), subject: fill(subject) }
     }
 
-    /// `text` (already folded) is in the subject or author.
-    pub fn matches(&self, i: usize, text: &str) -> bool {
-        self.subject[i].contains(text) || self.author[i].contains(text)
+    /// Commit `i`'s subject, folded.
+    pub fn subject(&self, i: usize) -> &str {
+        &self.subject[i]
+    }
+
+    /// Commit `i`'s author name, folded.
+    pub fn author(&self, i: usize) -> &str {
+        &self.author[i]
     }
 }
