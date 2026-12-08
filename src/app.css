@@ -17,6 +17,11 @@
   --hit: #fff3c4;
   --border: #dcdfe2;
   --editor-grid: #e8eaec;
+  /* Editing background tints (settings). Kept close to --bg so text contrast doesn't change. */
+  --tint-cream: #fbf7ec;
+  --tint-mint: #f1f8f3;
+  --tint-sky: #eff5fb;
+  --tint-lavender: #f5f2fa;
   --chrome: #f3f4f3;
   /* Floating windows (settings, command palette, confirm dialogs). Separate background, title band, and backdrop so they stand apart from the main screen at a glance. */
   --raised: #ffffff;
@@ -74,6 +79,10 @@
     --hit: #4a3f12;
     --border: #2b3138;
     --editor-grid: #232830;
+    --tint-cream: #1e1c17;
+    --tint-mint: #161f1b;
+    --tint-sky: #151c25;
+    --tint-lavender: #1c1a24;
     --chrome: #1b1f24;
     --raised: #20252c;
     --raised-head: #273242;
@@ -122,6 +131,10 @@
   --hit: #4a3f12;
   --border: #2b3138;
   --editor-grid: #232830;
+  --tint-cream: #1e1c17;
+  --tint-mint: #161f1b;
+  --tint-sky: #151c25;
+  --tint-lavender: #1c1a24;
   --chrome: #1b1f24;
   --raised: #20252c;
   --raised-head: #273242;
@@ -2942,12 +2955,57 @@ button.tree-refresh.turning .icon {
   line-height: 1.55;
 }
 
-/* Subtle graph-paper grid behind the editable surface only (never on view-only panes or gutters). */
-.edit-editor.edit-grid:not(.edit-viewer) .cm-scroller {
+/* Editing background — a pattern and a tint, behind the editable surface only (never on view-only panes or gutters).
+   Patterns use the theme's --editor-grid color, so they follow light and dark. */
+.edit-editor.edit-tint-cream:not(.edit-viewer) .cm-scroller {
+  background-color: var(--tint-cream);
+}
+
+.edit-editor.edit-tint-mint:not(.edit-viewer) .cm-scroller {
+  background-color: var(--tint-mint);
+}
+
+.edit-editor.edit-tint-sky:not(.edit-viewer) .cm-scroller {
+  background-color: var(--tint-sky);
+}
+
+.edit-editor.edit-tint-lavender:not(.edit-viewer) .cm-scroller {
+  background-color: var(--tint-lavender);
+}
+
+.edit-editor.edit-bg-grid:not(.edit-viewer) .cm-scroller {
   background-image:
     linear-gradient(to right, var(--editor-grid) 1px, transparent 1px),
     linear-gradient(to bottom, var(--editor-grid) 1px, transparent 1px);
   background-size: 20px 20px;
+}
+
+.edit-editor.edit-bg-dots:not(.edit-viewer) .cm-scroller {
+  background-image: radial-gradient(circle, var(--editor-grid) 1.2px, transparent 1.4px);
+  background-size: 20px 20px;
+}
+
+/* One line under each text line. The step is the editor's line height (1.55em), it starts below the content's 4px top
+   padding, and it scrolls with the text (attachment: local) so the lines stay under the text. */
+.edit-editor.edit-bg-ruled:not(.edit-viewer) .cm-scroller {
+  background-image: linear-gradient(to bottom, transparent calc(1.55em - 1px), var(--editor-grid) calc(1.55em - 1px));
+  background-size: 100% 1.55em;
+  background-position: 0 4px;
+  background-attachment: local;
+}
+
+/* Graph paper — a darker line every 5 small squares. */
+.edit-editor.edit-bg-graph:not(.edit-viewer) .cm-scroller {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--editor-grid), var(--dim) 30%) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--editor-grid), var(--dim) 30%) 1px, transparent 1px),
+    linear-gradient(to right, var(--editor-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--editor-grid) 1px, transparent 1px);
+  background-size:
+    50px 50px,
+    50px 50px,
+    10px 10px,
+    10px 10px;
 }
 
 .edit-editor .cm-gutters {
