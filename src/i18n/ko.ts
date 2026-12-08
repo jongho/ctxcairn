@@ -258,6 +258,7 @@ export const ko = {
   "menubar.closeWindow": "창 닫기",
   "app.closeHint": "닫을 탭이 없습니다. 창을 닫으려면 {keys} 를 누르세요.",
   "keys.cycleTabs": "다음 탭 · 이전 탭",
+  "keys.moveTab": "탭을 왼쪽 · 오른쪽으로 옮기기",
   "keys.treeMove": "탐색기에서 이동 · 접기/펼치기 · 열기",
   "welcome.title": "CtxCairn",
   "welcome.lead": "가벼운 Git 클라이언트",

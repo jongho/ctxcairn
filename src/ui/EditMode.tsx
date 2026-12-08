@@ -56,6 +56,8 @@ export interface EditHandle {
   save: () => void;
   /** Goes to the next (previous) tab. */
   cycle: (delta: number) => void;
+  /** Moves the current tab one place right (left). */
+  moveTab: (delta: number) => void;
   /** Shows the explorer and focuses it. */
   focusTree: () => void;
   /** Files or folders came, went, or were renamed in these folders (`""` is the top). Rereads the ones on screen. */
@@ -659,6 +661,108 @@ export default function EditMode(props: Props) {
     bar.addEventListener("pointerup", up);
     e.preventDefault();
   }
+  // ── Reordering tabs by dragging ───────────────────────────────────────────
+  // Pointer events instead of HTML5 drag and drop, which is unreliable in WebKitGTK (Linux).
+  // `dropAt` is the gap the tab would land in (0 = before the first tab, tabs.length = after the last), or -1.
+  const [dragFrom, setDragFrom] = createSignal(-1);
+  const [dropAt, setDropAt] = createSignal(-1);
+
+  /// Moves the tab at `from` to the gap `to` (as `dropAt` counts gaps). The selected tab stays selected,
+  /// and a preview tab that is moved becomes a pinned tab — it was placed on purpose.
+  function moveTab(from: number, to: number) {
+    if (from < 0 || from >= tabs.length || to < 0 || to > tabs.length || to === from || to === from + 1) return;
+    const current = tabs[at()]?.path;
+    const moved = tabs[from].path;
+    batch(() => {
+      setTabs((list) => {
+        const next = [...list];
+        const [x] = next.splice(from, 1);
+        next.splice(to > from ? to - 1 : to, 0, x);
+        return next;
+      });
+      if (!tabs.find((x) => x.path === moved)?.pinned) patch(moved, { pinned: true });
+      setAt(tabs.findIndex((x) => x.path === current));
+    });
+  }
+
+  /// Starts dragging a tab. It only becomes a drag after the pointer moves a few pixels, so a plain click still selects.
+  /// Dropping away from the tab row or pressing Esc cancels. Near either end of an overflowing row it scrolls.
+  function dragTab(e: PointerEvent, index: number) {
+    const box = tabsBox;
+    if (!box || e.button !== 0 || (e.target as HTMLElement).closest(".edit-tab-close")) return;
+    const el = e.currentTarget as HTMLElement;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let x = startX;
+    let y = startY;
+    let dragging = false;
+    let frame = 0;
+    // Which gap the pointer is over: the gap before the first tab whose middle is right of it. Off the row: none.
+    const gapAt = () => {
+      const row = box.getBoundingClientRect();
+      if (y < row.top - 24 || y > row.bottom + 24) return -1;
+      const items = [...box.querySelectorAll<HTMLElement>(".edit-tab")];
+      const gap = items.findIndex((t) => {
+        const r = t.getBoundingClientRect();
+        return x < r.left + r.width / 2;
+      });
+      return gap < 0 ? items.length : gap;
+    };
+    const show = () => {
+      const gap = gapAt();
+      setDropAt(gap === index || gap === index + 1 ? -1 : gap);
+    };
+    // While the pointer sits near an edge of an overflowing row, keep scrolling — faster the closer it is.
+    const scroll = () => {
+      const row = box.getBoundingClientRect();
+      const edge = 32;
+      const speed = x < row.left + edge ? -(row.left + edge - x) : x > row.right - edge ? x - (row.right - edge) : 0;
+      if (speed) {
+        box.scrollLeft += Math.max(-20, Math.min(20, speed / 2));
+        show();
+      }
+      frame = requestAnimationFrame(scroll);
+    };
+    const finish = (drop: boolean) => {
+      cancelAnimationFrame(frame);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", esc, true);
+      const gap = dropAt();
+      batch(() => {
+        setDragFrom(-1);
+        setDropAt(-1);
+        if (drop && gap >= 0) moveTab(index, gap);
+      });
+    };
+    const move = (ev: PointerEvent) => {
+      x = ev.clientX;
+      y = ev.clientY;
+      if (!dragging) {
+        if (Math.abs(x - startX) < 5 && Math.abs(y - startY) < 5) return;
+        dragging = true;
+        setDragFrom(index);
+        frame = requestAnimationFrame(scroll);
+      }
+      show();
+    };
+    const up = () => finish(dragging);
+    const cancel = () => finish(false);
+    // Esc cancels only this drag, so it must not reach the app's own Esc handling.
+    const esc = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || !dragging) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      finish(false);
+    };
+    el.setPointerCapture(e.pointerId);
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", esc, true);
+  }
+
   // Sync source and preview scrolling in Markdown side-by-side view.
   const sync = createScrollSync(
     () => (tab()?.mode === "split" ? editor : undefined),
@@ -2155,6 +2259,12 @@ export default function EditMode(props: Props) {
       cycle: (delta) => {
         if (tabs.length > 1) setAt((i) => (i + delta + tabs.length) % tabs.length);
       },
+      moveTab: (delta) => {
+        const i = at();
+        if (i < 0) return;
+        moveTab(i, delta < 0 ? i - 1 : i + 2);
+        queueMicrotask(() => tabsBox?.querySelector<HTMLElement>(".edit-tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+      },
       focusTree: () => {
         setSettings("showEditSide", true);
         setSide("tree");
@@ -2370,9 +2480,16 @@ export default function EditMode(props: Props) {
               {(x, i) => (
                 <div
                   class="edit-tab"
-                  classList={{ on: at() === i(), preview: !x.pinned }}
+                  classList={{
+                    on: at() === i(),
+                    preview: !x.pinned,
+                    dragging: dragFrom() === i(),
+                    "drop-before": dropAt() === i(),
+                    "drop-after": dropAt() === tabs.length && i() === tabs.length - 1,
+                  }}
                   role="tab"
                   title={x.pinned ? x.path : `${x.path}\n${t("edit.previewHint")}`}
+                  onPointerDown={(e) => dragTab(e, i())}
                   onClick={() => setAt(i())}
                   onDblClick={() => patch(x.path, { pinned: true })} onAuxClick={(e) => e.button === 1 && closeTab(i())} onContextMenu={(e) => tabMenu(e, i())}>
                   <FileIcon name={baseOf(x.path)} dir={!!x.link?.dir} />
