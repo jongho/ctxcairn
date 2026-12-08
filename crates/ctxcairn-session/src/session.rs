@@ -561,6 +561,26 @@ pub(crate) fn work_watch_plan(root: &std::path::Path, nested: &[PathBuf]) -> Vec
 
 /// The folder, relative to the working folder and `/`-separated (`""` for the top), whose listing a file or folder at
 /// `path` appears in. None for the working folder itself, anything outside it, and anything inside a `.git`.
+/// The explorer path of a folder that appeared, went away, or was renamed. Its own listing must be read fresh too: when a
+/// folder is removed and made again under the same name (rebuilt output, a branch switch), files made in it right away
+/// can come before the new folder is watched, and the explorer would keep showing what it listed before.
+pub(crate) fn folder_itself(root: &std::path::Path, path: &std::path::Path, kind: &notify::EventKind) -> Option<String> {
+    use notify::event::{CreateKind, ModifyKind, RemoveKind};
+    let folder = matches!(
+        kind,
+        notify::EventKind::Create(CreateKind::Folder) | notify::EventKind::Remove(RemoveKind::Folder) | notify::EventKind::Modify(ModifyKind::Name(_))
+    ) || path.is_dir();
+    if !folder {
+        return None;
+    }
+    let rel = path.strip_prefix(root).ok()?;
+    let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+    if parts.is_empty() || parts.iter().any(|p| p.eq_ignore_ascii_case(".git")) {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
 pub(crate) fn listed_in(root: &std::path::Path, path: &std::path::Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect();
@@ -640,6 +660,9 @@ impl Session {
             };
             if comes_or_goes {
                 for dir in event.paths.iter().filter_map(|p| listed_in(&root, p)) {
+                    let _ = dir_tx.send(dir);
+                }
+                for dir in event.paths.iter().filter_map(|p| folder_itself(&root, p, &event.kind)) {
                     let _ = dir_tx.send(dir);
                 }
             }
@@ -991,6 +1014,22 @@ mod tests {
         assert_eq!(listed_in(&root, &root.join(".git").join("index")), None);
         assert_eq!(listed_in(&root, &root.join(".GIT").join("config")), None);
         assert_eq!(listed_in(&root, &root.join("sub").join(".git").join("HEAD")), None);
+    }
+
+    #[test]
+    fn a_folder_that_comes_or_goes_is_named_itself() {
+        use notify::EventKind;
+        use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+        let root = std::env::temp_dir().join("ctxcairn-folder-itself");
+        let made = EventKind::Create(CreateKind::Folder);
+        assert_eq!(folder_itself(&root, &root.join("build").join("out"), &made), Some("build/out".to_owned()));
+        assert_eq!(folder_itself(&root, &root.join("gone"), &EventKind::Remove(RemoveKind::Folder)), Some("gone".to_owned()));
+        assert_eq!(folder_itself(&root, &root.join("old name"), &EventKind::Modify(ModifyKind::Name(RenameMode::From))), Some("old name".to_owned()));
+        // A file made or removed lists nothing of its own, and the working folder and git's folder aren't in the explorer.
+        assert_eq!(folder_itself(&root, &root.join("notes.md"), &EventKind::Create(CreateKind::File)), None);
+        assert_eq!(folder_itself(&root, &root.join("notes.md"), &EventKind::Remove(RemoveKind::File)), None);
+        assert_eq!(folder_itself(&root, &root, &made), None);
+        assert_eq!(folder_itself(&root, &root.join(".git").join("refs"), &made), None);
     }
 
     #[test]
