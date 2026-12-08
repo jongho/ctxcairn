@@ -79,17 +79,26 @@ export default function ShortcutHints() {
       const top = below + h > window.innerHeight - 2 ? b.top - h + 6 : below;
       return { el, left, top, w, h };
     });
+    // Badges at about the same height form a row. In each row, push overlapping badges right, then pull the row back
+    // from the right edge, so none is cut off or hidden behind another.
     placed.sort((a, b) => a.top - b.top || a.left - b.left);
-    for (let i = 1; i < placed.length; i++) {
-      for (let j = 0; j < i; j++) {
-        const a = placed[j];
-        const b = placed[i];
-        const sameRow = Math.abs(a.top - b.top) < Math.max(a.h, b.h);
-        if (sameRow && b.left < a.left + a.w + 2 && b.left + b.w > a.left) b.left = a.left + a.w + 2;
+    const rows: (typeof placed)[] = [];
+    for (const p of placed) {
+      const row = rows[rows.length - 1];
+      if (row && Math.abs(row[0].top - p.top) < p.h) row.push(p);
+      else rows.push([p]);
+    }
+    for (const row of rows) {
+      row.sort((a, b) => a.left - b.left);
+      for (let i = 1; i < row.length; i++) row[i].left = Math.max(row[i].left, row[i - 1].left + row[i - 1].w + 2);
+      let limit = window.innerWidth - 4;
+      for (let i = row.length - 1; i >= 0; i--) {
+        row[i].left = Math.min(row[i].left, limit - row[i].w);
+        limit = row[i].left - 2;
       }
     }
     for (const p of placed) {
-      p.el.style.left = `${Math.min(p.left, window.innerWidth - 4 - p.w)}px`;
+      p.el.style.left = `${Math.max(4, p.left)}px`;
       p.el.style.top = `${p.top}px`;
       p.el.style.visibility = "visible";
     }
