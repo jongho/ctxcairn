@@ -3262,6 +3262,45 @@ button.tree-refresh.turning .icon {
   overflow-x: auto;
 }
 
+/* Holds a code block and its copy button. The block scrolls sideways inside it; the button stays at the top right. */
+.md-body .md-code-box {
+  position: relative;
+  margin: 0 0 0.9em;
+}
+
+.md-body .md-code-box > pre.md-code {
+  margin: 0;
+  /* Room for the copy button, so the end of the first line clears it when scrolled all the way right. */
+  padding-right: 36px;
+}
+
+/* Dim until pointed at or focused, so it doesn't compete with the code. The background is solid so code that runs
+   under it doesn't show through. 24px for a comfortable pointer target. */
+.md-body .md-code-copy {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  line-height: 1;
+  color: var(--dim);
+  background: var(--chrome);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.md-body .md-code-copy:hover,
+.md-body .md-code-copy:focus-visible,
+.md-body .md-code-copy.done {
+  color: var(--fg);
+  border-color: var(--border);
+}
+
 .md-body pre.md-code code {
   padding: 0;
   background: none;
