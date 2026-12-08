@@ -4360,7 +4360,9 @@ button.tree-refresh.turning .icon {
 
 .shortcut-badge {
   position: absolute;
-  transform: translateX(-50%);
+  left: 0;
+  top: 0;
+  visibility: hidden;
   padding: 2px 5px;
   border-radius: 4px;
   background: var(--fg);
