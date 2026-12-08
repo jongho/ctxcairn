@@ -123,7 +123,8 @@ export const api = {
   setView: (session: number, hidden: string[], filter: Filter) => rpc<Summary>("set_view", { session, hidden, filter }),
   graphRows: (session: number, generation: number, offset: number, limit: number) =>
     rpc<Rows>("graph_rows", { session, generation, offset, limit }),
-  search: (session: number, generation: number, query: string) => rpc<SearchResult>("search", { session, generation, query }),
+  search: (session: number, generation: number, query: string) =>
+    rpc<SearchResult>("search", { session, generation, query, offset: -new Date().getTimezoneOffset() }),
   locate: (session: number, ids: string[]) => rpc<{ generation: number; rows: (number | null)[] }>("locate", { session, ids }),
   commitDetail: (session: number, id: string) => rpc<CommitDto>("commit_detail", { session, id }),
   commitFiles: (session: number, id: string) => rpc<CommitFiles>("commit_files", { session, id }),

@@ -38,7 +38,8 @@ Shown in light or dark to match your GitHub theme.
 
 **Git mode**
 
-- All branches and tags in a single graph, with main pinned to the left, plus filtering and search
+- All branches and tags in a single graph, with main pinned to the left, plus filtering and search. Search takes
+  operators: `author:`, `title:`, `id:`, `is:merge`, `after:` / `before:`, `OR`, `-word`, and `"phrases"`
 - Very large histories open at once: the newest commits are drawn first and older ones are added while you work.
   Commit data of large repositories is cached in the app's cache folder (never inside the repository), so reopening is faster
 - Commit details, diff viewer (unified and side-by-side, syntax highlighting), file viewer
