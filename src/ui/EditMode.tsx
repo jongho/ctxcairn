@@ -26,6 +26,7 @@ import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
 import Icon, { iconElement } from "./Icon";
+import { keyOf, shortcutAttrs, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./Repos";
 
@@ -2324,18 +2325,18 @@ export default function EditMode(props: Props) {
       >
         <div class="edit-side-head">
           <div class="segmented edit-side-tabs" role="group">
-            <button type="button" classList={{ on: side() === "tree" }} onClick={() => setSide("tree")}>
+            <button type="button" classList={{ on: side() === "tree" }} {...shortcutAttrs("explorer")} onClick={() => setSide("tree")}>
               {t("edit.files")}
             </button>
-            <button type="button" classList={{ on: side() === "find" }} title={`${modKey}⇧F`} onClick={() => (setSide("find"), queueMicrotask(() => findBox?.focus()))}>
+            <button type="button" classList={{ on: side() === "find" }} title={keyOf("findInFiles")} {...shortcutAttrs("findInFiles")} onClick={() => (setSide("find"), queueMicrotask(() => findBox?.focus()))}>
               {t("edit.find")}
             </button>
-            <button type="button" title={`${t("edit.quickOpen")} (${modKey}P)`} onClick={() => (void loadNames(true), setQuickText(""), setQuickAt(0), setQuick(true))}>
+            <button type="button" title={withKey(t("edit.quickOpen"), "quickOpen")} {...shortcutAttrs("quickOpen")} onClick={() => (void loadNames(true), setQuickText(""), setQuickAt(0), setQuick(true))}>
               {t("edit.quickOpenShort")}
             </button>
           </div>
           <Show when={side() === "tree"}>
-            <button type="button" class="icon tree-refresh" classList={{ turning: refreshing() }} title={`${t("edit.refreshTree")} (F5)`} aria-label={t("edit.refreshTree")} onClick={() => void refreshTree()}>
+            <button type="button" class="icon tree-refresh" classList={{ turning: refreshing() }} title={withKey(t("edit.refreshTree"), "refreshTree")} {...shortcutAttrs("refreshTree")} aria-label={t("edit.refreshTree")} onClick={() => void refreshTree()}>
               <Icon name="refresh" />
             </button>
           </Show>
@@ -2612,7 +2613,7 @@ export default function EditMode(props: Props) {
                 <span class="dim edit-status" classList={{ warn: x().external }}>
                   {status(x())}
                 </span>
-                <button type="button" class="secondary small-button" disabled={!x().dirty || x().saving} title={`${modKey}S`} onClick={() => void save(x().path)}>
+                <button type="button" class="secondary small-button" disabled={!x().dirty || x().saving} title={keyOf("save")} {...shortcutAttrs("save")} onClick={() => void save(x().path)}>
                   {t("edit.save")}
                 </button>
               </Show>
