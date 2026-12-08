@@ -5085,3 +5085,9 @@ kbd {
   font-family: var(--mono);
   color: var(--accent);
 }
+
+/* A date field set by after: or before: in the search text: shown, but edited only through the search. */
+.field.date.locked input {
+  color: var(--dim);
+  cursor: not-allowed;
+}
