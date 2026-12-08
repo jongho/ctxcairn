@@ -1770,7 +1770,8 @@ code {
   background: var(--raised-head);
 }
 
-.dialog label {
+.dialog label,
+.dialog .setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4985,4 +4986,43 @@ kbd {
   color: var(--badge-fg);
   background: var(--ref-worktree);
   border-radius: 3px;
+}
+
+/* Editing background color choices in settings: each swatch is the color itself, with a sample letter on it. */
+.tint-swatches {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.tint-swatch {
+  width: 36px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background-color: var(--bg);
+  color: var(--fg);
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+}
+.tint-swatch.tint-cream {
+  background-color: var(--tint-cream);
+}
+.tint-swatch.tint-mint {
+  background-color: var(--tint-mint);
+}
+.tint-swatch.tint-sky {
+  background-color: var(--tint-sky);
+}
+.tint-swatch.tint-lavender {
+  background-color: var(--tint-lavender);
+}
+.tint-swatch.on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.tint-swatch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
