@@ -549,6 +549,8 @@ export const en: Record<MessageKey, string> = {
   "edit.saveAndClose": "Save",
   "edit.openOutsideTitle": "Open an outside address in the browser",
   "edit.openOutside": "Open in browser",
+  "edit.copyCode": "Copy code",
+  "edit.copiedCode": "Copied",
   "edit.linkMissing": "Could not find the document this link points to: {target}",
   "edit.symlinkBadge": "Symbolic link",
   "edit.symlinkTitle": "Symbolic link",

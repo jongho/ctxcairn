@@ -25,7 +25,7 @@ import DiffView from "./DiffView";
 import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
-import Icon from "./Icon";
+import Icon, { iconElement } from "./Icon";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./Repos";
 
@@ -1398,10 +1398,46 @@ export default function EditMode(props: Props) {
     fileFind?.();
   }
 
+  /// Wraps a code block so a copy button can sit at its top right. The button stays put when the block scrolls sideways,
+  /// because it belongs to the wrapper, not to the scrolling `pre`. It holds only an icon, so find-in-page never matches it.
+  function addCopyButton(pre: HTMLPreElement) {
+    const wrap = document.createElement("div");
+    wrap.className = "md-code-box";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "md-code-copy";
+    button.title = t("edit.copyCode");
+    button.setAttribute("aria-label", t("edit.copyCode"));
+    button.append(iconElement("copy"));
+    pre.replaceWith(wrap);
+    wrap.append(pre, button);
+  }
+
+  /// Copies the code of the block whose copy button was pressed — the plain text, without highlight tags.
+  /// For 1.5 s the icon turns into a check and the tooltip says it was copied.
+  function copyCode(button: HTMLButtonElement) {
+    const code = button.parentElement?.querySelector("pre.md-code code");
+    if (!code) return;
+    copyText(code.textContent ?? "");
+    const done = t("edit.copiedCode");
+    button.replaceChildren(iconElement("check"));
+    button.classList.add("done");
+    button.title = done;
+    button.setAttribute("aria-label", done);
+    window.setTimeout(() => {
+      if (!button.isConnected) return;
+      button.replaceChildren(iconElement("copy"));
+      button.classList.remove("done");
+      button.title = t("edit.copyCode");
+      button.setAttribute("aria-label", t("edit.copyCode"));
+    }, 1500);
+  }
+
   /// Inserts the rendered HTML and fills in images from the repository. The core has already turned internet images into text.
   function fill(box: HTMLDivElement | undefined, html: string | undefined, from: string) {
     if (!box) return;
     box.innerHTML = html ?? "";
+    for (const pre of box.querySelectorAll<HTMLPreElement>("pre.md-code")) addCopyButton(pre);
     if (box === previewBox) sync.invalidate();
     // Inserting new text removes match marks. If the find box is open, search again.
     if (box === viewBox() && mdFindOpen()) queueMicrotask(() => runMdFind(false));
@@ -1454,6 +1490,8 @@ export default function EditMode(props: Props) {
   }
 
   function onDocClick(e: MouseEvent) {
+    const copy = (e.target as HTMLElement).closest<HTMLButtonElement>("button.md-code-copy");
+    if (copy) return copyCode(copy);
     const anchor = (e.target as HTMLElement).closest<HTMLElement>("a");
     if (!anchor) return;
     e.preventDefault();
