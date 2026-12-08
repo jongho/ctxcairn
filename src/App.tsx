@@ -169,6 +169,20 @@ export default function App() {
   const [menu, setMenu] = createSignal<MenuRequest>();
   /** Where the search help button is while its list of operators is open. */
   const [searchHelp, setSearchHelp] = createSignal<DOMRect>();
+  // Esc closes the search help wherever focus is (it stays on the "?" button after a click), before anything else
+  // takes the key, and returns to the search box.
+  createEffect(() => {
+    if (!searchHelp()) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSearchHelp(undefined);
+      searchBox?.focus();
+    };
+    window.addEventListener("keydown", onEsc, true);
+    onCleanup(() => window.removeEventListener("keydown", onEsc, true));
+  });
   const openMenu = (event: MouseEvent, items: (MenuItem | null)[]) => setMenu(menuAt(event, items));
   let sidebar: { beginCreate: () => void } | undefined;
   // The running remote operation. The core sends progress as events.
@@ -2191,7 +2205,6 @@ export default function App() {
               role="dialog"
               aria-label={t("search.help")}
               style={{ top: `${at().bottom + 6}px`, left: `${Math.max(8, Math.min(at().right - 460, window.innerWidth - 468))}px` }}
-              onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setSearchHelp(undefined), searchBox?.focus())}
             >
               <strong>{t("search.helpTitle")}</strong>
               <small class="dim">{t("search.helpPick")}</small>
