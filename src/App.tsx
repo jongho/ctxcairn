@@ -1247,6 +1247,9 @@ export default function App() {
       } else if (e.ctrlKey && e.key === "Tab" && settings.mode === "edit") {
         edit?.cycle(e.shiftKey ? -1 : 1);
         e.preventDefault();
+      } else if (e.ctrlKey && e.shiftKey && (e.key === "PageUp" || e.key === "PageDown") && settings.mode === "edit") {
+        edit?.moveTab(e.key === "PageUp" ? -1 : 1);
+        e.preventDefault();
       } else if ((e.metaKey || e.ctrlKey) && ["=", "+", "-", "_", "0"].includes(e.key)) {
         // Zoom. Depending on keyboard layout + is Shift+=, so = is accepted too.
         if (e.key === "0") zoomReset();
