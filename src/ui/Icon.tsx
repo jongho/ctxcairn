@@ -24,6 +24,8 @@ const PATHS = {
   keys: [{ d: "M2.2 4.2h11.6a.9.9 0 0 1 .9.9v5.8a.9.9 0 0 1-.9.9H2.2a.9.9 0 0 1-.9-.9V5.1a.9.9 0 0 1 .9-.9zM4 6.7h.1M6.6 6.7h.1M9.2 6.7h.1M11.8 6.7h.1M5 9.4h6" }],
   /** Check mark. */
   check: [{ d: "M3 8.4l3.2 3.2L13 4.8" }],
+  /** Copy — two overlapping sheets. */
+  copy: [{ d: "M5.6 5.6h7a.8.8 0 0 1 .8.8v7a.8.8 0 0 1-.8.8h-7a.8.8 0 0 1-.8-.8v-7a.8.8 0 0 1 .8-.8zM2.6 10.4V3.4a.8.8 0 0 1 .8-.8h7" }],
   /** Search — a magnifying glass. */
   search: [{ circle: [7, 7, 4.3] }, { d: "M10.2 10.2l3.6 3.6" }],
   /** Filter — a funnel. */
@@ -93,4 +95,34 @@ export default function Icon(props: { name: IconName; size?: number }) {
       </For>
     </svg>
   );
+}
+
+/// Builds the same icon as a plain DOM element, for HTML that is filled in outside Solid (rendered Markdown).
+export function iconElement(name: IconName, size = 14): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const attrs: Record<string, string> = {
+    class: "icon",
+    viewBox: "0 0 16 16",
+    width: String(size),
+    height: String(size),
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.4",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  };
+  for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v);
+  for (const shape of PATHS[name] as Shape[]) {
+    const el = document.createElementNS(ns, "circle" in shape ? "circle" : "path");
+    if ("circle" in shape) {
+      el.setAttribute("cx", String(shape.circle[0]));
+      el.setAttribute("cy", String(shape.circle[1]));
+      el.setAttribute("r", String(shape.circle[2]));
+    } else el.setAttribute("d", shape.d);
+    el.setAttribute("fill", shape.fill ? "currentColor" : "none");
+    svg.append(el);
+  }
+  return svg;
 }

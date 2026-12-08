@@ -549,6 +549,8 @@ export const ko = {
   "edit.saveAndClose": "저장",
   "edit.openOutsideTitle": "외부 링크를 브라우저에서 여시겠습니까?",
   "edit.openOutside": "브라우저에서 열기",
+  "edit.copyCode": "코드 복사",
+  "edit.copiedCode": "복사했습니다",
   "edit.linkMissing": "링크가 가리키는 문서를 찾지 못했습니다: {target}",
   "edit.symlinkBadge": "심볼릭 링크",
   "edit.symlinkTitle": "심볼릭 링크",
