@@ -2534,7 +2534,8 @@ export default function EditMode(props: Props) {
               class="edit-editor"
               classList={{
                 hidden: !tab() || tab()!.mode === "view",
-                "edit-grid": settings.editGrid && !!tab() && isEditingMode(tab()!),
+                [`edit-bg-${settings.editBackground}`]: !!tab() && isEditingMode(tab()!),
+                [`edit-tint-${settings.editTint}`]: !!tab() && isEditingMode(tab()!),
               }}
               ref={editorBox}
             />
