@@ -2453,16 +2453,46 @@ export default function App() {
                 <For each={EDIT_BACKGROUNDS}>{(name) => <option value={name}>{t(`edit.bg.${name}`)}</option>}</For>
               </select>
             </label>
-            <label>
-              <span>
+            {/* Not a <label>: a click on the text would press the first swatch. */}
+            <div class="setting-row">
+              <span id="edit-tint-label">
                 {t("edit.tint")}
                 <br />
                 <small class="dim">{t("edit.tintHint")}</small>
               </span>
-              <select value={settings.editTint} onChange={(e) => setSettings("editTint", e.currentTarget.value as EditTint)}>
-                <For each={EDIT_TINTS}>{(name) => <option value={name}>{t(`edit.tint.${name}`)}</option>}</For>
-              </select>
-            </label>
+              {/* The colors themselves, with a sample letter, so the choice shows what editing will look like. */}
+              <div
+                class="tint-swatches"
+                role="radiogroup"
+                aria-labelledby="edit-tint-label"
+                onKeyDown={(e) => {
+                  const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+                  if (!step) return;
+                  e.preventDefault();
+                  const i = (EDIT_TINTS.indexOf(settings.editTint) + step + EDIT_TINTS.length) % EDIT_TINTS.length;
+                  setSettings("editTint", EDIT_TINTS[i]);
+                  e.currentTarget.querySelectorAll<HTMLButtonElement>("button")[i]?.focus();
+                }}
+              >
+                <For each={EDIT_TINTS}>
+                  {(name) => (
+                    <button
+                      type="button"
+                      role="radio"
+                      class={`tint-swatch tint-${name}`}
+                      classList={{ on: settings.editTint === name }}
+                      aria-checked={settings.editTint === name}
+                      tabIndex={settings.editTint === name ? 0 : -1}
+                      title={t(`edit.tint.${name}`)}
+                      aria-label={t(`edit.tint.${name}`)}
+                      onClick={() => setSettings("editTint", name as EditTint)}
+                    >
+                      <span aria-hidden="true">Aa</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
             <h3 class="settings-section">
               <Icon name="auth" /> {t("settings.secAuth")}
             </h3>
