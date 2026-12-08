@@ -101,6 +101,20 @@ function dateToSeconds(value: string, endOfDay: boolean): number | null {
   return Number.isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
 }
 
+/** Search operators shown in the search help, each with an example that clicking adds to the search. */
+const SEARCH_OPERATORS = [
+  ["fix crash", "search.op.and"],
+  ["fix OR bug", "search.op.or"],
+  ["-wip", "search.op.not"],
+  ['"pull request"', "search.op.phrase"],
+  ["author:", "search.op.author"],
+  ["title:", "search.op.subject"],
+  ["id:", "search.op.id"],
+  ["is:merge", "search.op.merge"],
+  ["after:2026-01-01", "search.op.after"],
+  ["before:2026-01-01", "search.op.before"],
+] as const;
+
 export default function App() {
   const [summary, setSummary] = createSignal<Summary>();
   const [error, setError] = createSignal("");
@@ -153,6 +167,8 @@ export default function App() {
   let flashTimer = 0;
   let historyQueued = false;
   const [menu, setMenu] = createSignal<MenuRequest>();
+  /** Where the search help button is while its list of operators is open. */
+  const [searchHelp, setSearchHelp] = createSignal<DOMRect>();
   const openMenu = (event: MouseEvent, items: (MenuItem | null)[]) => setMenu(menuAt(event, items));
   let sidebar: { beginCreate: () => void } | undefined;
   // The running remote operation. The core sends progress as events.
@@ -910,6 +926,7 @@ export default function App() {
     on(
       (): Filter => ({
         text: searchMode() === "narrow" ? query() : "",
+        offset: -new Date().getTimezoneOffset(),
         since: dateToSeconds(since(), false),
         until: dateToSeconds(until(), true),
       }),
@@ -1662,6 +1679,17 @@ export default function App() {
                 />
                 {clearButton(query, () => onQuery(""), t("search.clear"))}
               </span>
+              <button
+                type="button"
+                class="quiet search-help-button"
+                classList={{ on: !!searchHelp() }}
+                title={t("search.help")}
+                aria-label={t("search.help")}
+                aria-expanded={!!searchHelp()}
+                onClick={(e) => setSearchHelp(searchHelp() ? undefined : e.currentTarget.getBoundingClientRect())}
+              >
+                ?
+              </button>
               <div class="segmented" role="group" aria-label={t("search.kind")}>
                 <button
                   type="button"
@@ -2152,6 +2180,41 @@ export default function App() {
             onSettings={() => (setGitMissingClosed(true), setShowSettings(true))}
             onClose={() => setGitMissingClosed(true)}
           />
+        )}
+      </Show>
+      <Show when={searchHelp()}>
+        {(at) => (
+          <>
+            <div class="popover-backdrop" onClick={() => setSearchHelp(undefined)} />
+            <div
+              class="search-help"
+              role="dialog"
+              aria-label={t("search.help")}
+              style={{ top: `${at().bottom + 6}px`, left: `${Math.max(8, Math.min(at().right - 460, window.innerWidth - 468))}px` }}
+              onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setSearchHelp(undefined), searchBox?.focus())}
+            >
+              <strong>{t("search.helpTitle")}</strong>
+              <small class="dim">{t("search.helpPick")}</small>
+              <For each={SEARCH_OPERATORS}>
+                {([example, key]) => (
+                  <button
+                    type="button"
+                    class="search-help-row"
+                    onClick={() => {
+                      const now = query().trimEnd();
+                      onQuery(now ? `${now} ${example}` : example);
+                      setSearchHelp(undefined);
+                      searchBox?.focus();
+                    }}
+                  >
+                    <code>{example}</code>
+                    <span>{t(key)}</span>
+                  </button>
+                )}
+              </For>
+              <small class="dim">{t("search.helpMergeNote")}</small>
+            </div>
+          </>
         )}
       </Show>
       <Show when={showSettings()}>

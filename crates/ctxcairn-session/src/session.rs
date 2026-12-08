@@ -382,16 +382,14 @@ impl Session {
     }
 
     fn keep(&self, pack: &Pack, filter: &Filter) -> Vec<bool> {
-        let text = crate::texts::fold(filter.text.trim());
-        // No index is built without a text condition — filtering by date only needs the times.
-        let texts = (!text.is_empty()).then(|| self.texts(pack));
+        let query = crate::query::Query::parse(&filter.text, filter.offset);
+        // No index is built without a text condition — filtering by date, id, or merges needs none.
+        let texts = query.needs_texts().then(|| self.texts(pack));
         let history = &pack.history;
         (0..history.len())
             .map(|i| {
                 let time = history.time[i];
-                filter.since.is_none_or(|s| time >= s)
-                    && filter.until.is_none_or(|u| time <= u)
-                    && texts.is_none_or(|t| t.matches(i, &text) || id_starts_with(&history.ids[i], &text))
+                filter.since.is_none_or(|s| time >= s) && filter.until.is_none_or(|u| time <= u) && query.matches(history, texts, i)
             })
             .collect()
     }

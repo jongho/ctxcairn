@@ -9,6 +9,7 @@ mod drafts;
 mod edit;
 mod files;
 mod merge;
+mod query;
 mod remote;
 mod repos;
 mod session;

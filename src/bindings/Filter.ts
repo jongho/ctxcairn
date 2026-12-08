@@ -2,9 +2,13 @@
 
 export type Filter = { 
 /**
- * Text contained in the subject or author, or the start of the commit id. Case-insensitive.
+ * Search text, operators included (see `query.rs`). Case-insensitive.
  */
 text: string, 
+/**
+ * The UI's time zone in minutes east of UTC, for reading dates in the text (`after:2026-12-01`).
+ */
+offset: number, 
 /**
  * Unix seconds. At or after this time.
  */

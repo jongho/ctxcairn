@@ -9,8 +9,10 @@ use ts_rs::TS;
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct Filter {
-    /// Text contained in the subject or author, or the start of the commit id. Case-insensitive.
+    /// Search text, operators included (see `query.rs`). Case-insensitive.
     pub text: String,
+    /// The UI's time zone in minutes east of UTC, for reading dates in the text (`after:2026-12-01`).
+    pub offset: i32,
     /// Unix seconds. At or after this time.
     #[ts(type = "number | null")]
     pub since: Option<i64>,
