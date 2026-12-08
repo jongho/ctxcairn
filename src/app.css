@@ -2797,6 +2797,7 @@ button.tree-refresh.turning .icon {
 }
 
 .edit-tab {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -2807,6 +2808,31 @@ button.tree-refresh.turning .icon {
   border-right: 1px solid var(--border);
   cursor: default;
   white-space: nowrap;
+}
+
+/* Dragging a tab: the tab being moved fades, and a vertical line marks where it will land. */
+.edit-tab.dragging {
+  opacity: 0.5;
+}
+
+.edit-tab.drop-before::before,
+.edit-tab.drop-after::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.edit-tab.drop-before::before {
+  left: -1px;
+}
+
+.edit-tab.drop-after::after {
+  right: -1px;
 }
 
 .edit-tab.on {

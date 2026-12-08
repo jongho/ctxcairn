@@ -57,6 +57,7 @@ const GROUPS: { title: MessageKey; rows: Row[] }[] = [
       { keys: [`${MOD}${SHIFT}H`], label: "cmd.replaceInFiles" },
       { keys: [`${ALT}Z`], label: "edit.wrap" },
       { keys: [`${CTRL}Tab`, `${CTRL}${SHIFT}Tab`], label: "keys.cycleTabs" },
+      { keys: [`${CTRL}${SHIFT}PageUp`, `${CTRL}${SHIFT}PageDown`], label: "keys.moveTab" },
       { keys: ["↑", "↓", "←", "→", "Enter"], label: "keys.treeMove" },
       { keys: ["F2"], label: "edit.rename" },
       { keys: ["F5"], label: "edit.refreshTree" },
