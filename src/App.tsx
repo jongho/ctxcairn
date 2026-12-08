@@ -1,6 +1,7 @@
 // Screen assembly. Holds one repository's state (summary, selection, filter, search) and connects the panels.
 
-import { batch, createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { dayBefore, textDates, withoutTokens } from "./searchDates";
 import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, formatBytes, formatNumber, type Language, languages, t } from "./i18n";
@@ -131,6 +132,12 @@ export default function App() {
   const [since, setSince] = createSignal("");
   const [until, setUntil] = createSignal("");
   const [query, setQuery] = createSignal("");
+  /** `after:` and `before:` in the search text. While there, they set the date fields, which are locked. */
+  const dates = createMemo(() => textDates(query()));
+  const lockedSince = () => dates().after;
+  const lockedUntil = () => (dates().before ? dayBefore(dates().before as string) : undefined);
+  const sinceShown = () => lockedSince() ?? since();
+  const untilShown = () => lockedUntil() ?? until();
   const [hits, setHits] = createSignal<number[]>([]);
   const [hitAt, setHitAt] = createSignal(0);
   const [drawMs, setDrawMs] = createSignal(0);
@@ -941,8 +948,8 @@ export default function App() {
       (): Filter => ({
         text: searchMode() === "narrow" ? query() : "",
         offset: -new Date().getTimezoneOffset(),
-        since: dateToSeconds(since(), false),
-        until: dateToSeconds(until(), true),
+        since: dateToSeconds(sinceShown(), false),
+        until: dateToSeconds(untilShown(), true),
       }),
       (next) => {
         window.clearTimeout(filterTimer);
@@ -1110,7 +1117,18 @@ export default function App() {
     observer.observe(top);
     onCleanup(() => observer.disconnect());
   }
-  const hasFilter = () => narrowing() || !!since() || !!until();
+  const hasFilter = () => narrowing() || !!sinceShown() || !!untilShown();
+  // A date the search text sets replaces the field's own, so taking it out of the text leaves the field empty rather
+  // than bringing back an older date nobody sees meanwhile.
+  createEffect(() => {
+    if (lockedSince()) setSince("");
+    if (lockedUntil()) setUntil("");
+  });
+  /** Takes `after:` (or `before:`) out of the search text, which unlocks its date field. */
+  const dropDates = (kind: "after" | "before") => {
+    const d = dates();
+    onQuery(withoutTokens(query(), kind === "after" ? d.afterTokens : d.beforeTokens));
+  };
   /** The × inside a filter field. It keeps its place when there is nothing to clear, so the bar never moves. */
   const clearButton = (value: () => string, clear: () => void, label: string) => (
     <button type="button" class="icon" disabled={!value()} title={label} aria-label={label} onClick={clear}>
@@ -1120,6 +1138,7 @@ export default function App() {
   const clearFilter = () => {
     batch(() => {
       if (searchMode() === "narrow") setQuery("");
+      else if (lockedSince() || lockedUntil()) setQuery(withoutTokens(query(), [...dates().afterTokens, ...dates().beforeTokens]));
       setSince("");
       setUntil("");
     });
@@ -1732,17 +1751,35 @@ export default function App() {
                 ↓
               </button>
               <span class="divider" />
-              <span class="range-label" classList={{ on: !!since() || !!until() }}>
+              <span class="range-label" classList={{ on: !!sinceShown() || !!untilShown() }}>
                 <Icon name="filter" /> {t("filter.range")}
               </span>
-              <span class="field date" classList={{ active: !!since() }}>
-                <input type="date" aria-label={t("filter.since")} title={t("filter.since")} value={since()} onInput={(e) => setSince(e.currentTarget.value)} />
-                {clearButton(since, () => setSince(""), t("filter.clearSince"))}
+              <span class="field date" classList={{ active: !!sinceShown(), locked: !!lockedSince() }}>
+                <input
+                  type="date"
+                  aria-label={t("filter.since")}
+                  title={lockedSince() ? t("filter.lockedSince", { words: dates().afterTokens.map((x) => x.text).join(" ") }) : t("filter.since")}
+                  value={sinceShown()}
+                  disabled={!!lockedSince()}
+                  onInput={(e) => setSince(e.currentTarget.value)}
+                />
+                {lockedSince()
+                  ? clearButton(sinceShown, () => dropDates("after"), t("filter.dropWords", { words: dates().afterTokens.map((x) => x.text).join(" ") }))
+                  : clearButton(since, () => setSince(""), t("filter.clearSince"))}
               </span>
               <span class="dim">~</span>
-              <span class="field date" classList={{ active: !!until() }}>
-                <input type="date" aria-label={t("filter.until")} title={t("filter.until")} value={until()} onInput={(e) => setUntil(e.currentTarget.value)} />
-                {clearButton(until, () => setUntil(""), t("filter.clearUntil"))}
+              <span class="field date" classList={{ active: !!untilShown(), locked: !!lockedUntil() }}>
+                <input
+                  type="date"
+                  aria-label={t("filter.until")}
+                  title={lockedUntil() ? t("filter.lockedUntil", { words: dates().beforeTokens.map((x) => x.text).join(" ") }) : t("filter.until")}
+                  value={untilShown()}
+                  disabled={!!lockedUntil()}
+                  onInput={(e) => setUntil(e.currentTarget.value)}
+                />
+                {lockedUntil()
+                  ? clearButton(untilShown, () => dropDates("before"), t("filter.dropWords", { words: dates().beforeTokens.map((x) => x.text).join(" ") }))
+                  : clearButton(until, () => setUntil(""), t("filter.clearUntil"))}
               </span>
               <span class="pill" classList={{ idle: !isFiltered() }}>
                 {isFiltered()
