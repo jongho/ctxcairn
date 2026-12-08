@@ -428,12 +428,18 @@ export default function EditMode(props: Props) {
   };
 
   /// Walks down expanded folders and flattens the visible rows in order.
+  // Row objects are kept per entry. `<For>` matches rows by identity, so with fresh objects every time, rereading any
+  // one folder (a pull, a file saved elsewhere, the window regaining focus) would redraw every row on screen. Rereads
+  // keep each entry's object (`reconcile` by path), so its row is kept too and only rows that changed are redrawn.
+  const rowOf = new WeakMap<DirEntryDto, { entry: DirEntryDto; depth: number }>();
   const rows = createMemo(() => {
     const out: { entry: DirEntryDto; depth: number }[] = [];
     const walk = (path: string, depth: number) => {
       for (const entry of dirs[path] ?? []) {
         if (settings.hideIgnored && entry.ignored) continue;
-        out.push({ entry, depth });
+        let row = rowOf.get(entry);
+        if (row?.depth !== depth) rowOf.set(entry, (row = { entry, depth }));
+        out.push(row);
         if (entry.dir && !entry.symlink && expanded[entry.path]) walk(entry.path, depth + 1);
       }
     };
@@ -1728,9 +1734,15 @@ export default function EditMode(props: Props) {
       value: inDir ? `${inDir}/` : "",
       run: async (name) => {
         await api.fileCreate(props.session, name, folder);
-        setExpanded(dirOf(name), true);
-        await afterFileChange(dirOf(name));
-        if (dirOf(name) !== inDir) await loadDir(inDir);
+        // A name with folders in it ("a/b/c.md") may have made those folders. Open each one down to the new item and
+        // read it, so the new item shows wherever it landed.
+        const parents: string[] = [];
+        for (let d = dirOf(name); d; d = dirOf(d)) parents.unshift(d);
+        batch(() => {
+          for (const d of parents) setExpanded(d, true);
+        });
+        await Promise.all([inDir, "", ...parents].filter((d, i, all) => all.indexOf(d) === i).map((d) => loadDir(d)));
+        void loadNames(true);
         if (!folder) openTab(name, undefined, true);
       },
     });
