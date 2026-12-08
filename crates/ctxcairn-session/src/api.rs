@@ -409,21 +409,23 @@ fn graph_rows(session: &Session, input: GraphRows) -> Api<Value> {
 struct Search {
     generation: u64,
     query: String,
+    /// The UI's time zone in minutes east of UTC, for dates in the query.
+    #[serde(default)]
+    offset: i32,
 }
 
 fn search(session: &Session, input: Search) -> Api<Value> {
     let snapshot = current(session, input.generation)?;
-    let query = crate::texts::fold(input.query.trim());
+    let query = crate::query::Query::parse(&input.query, input.offset);
     if query.is_empty() {
         return json(SearchResult { rows: Vec::new(), truncated: false });
     }
     let history = &snapshot.pack.history;
-    let texts = session.texts(&snapshot.pack);
+    let texts = query.needs_texts().then(|| session.texts(&snapshot.pack));
     let mut rows = Vec::new();
     let mut truncated = false;
     for (r, &h) in snapshot.view.rows.iter().enumerate() {
-        // Also match by a commit id prefix.
-        if texts.matches(h as usize, &query) || crate::session::id_starts_with(&history.ids[h as usize], &query) {
+        if query.matches(history, texts, h as usize) {
             if rows.len() == MAX_SEARCH_HITS {
                 truncated = true;
                 break;
