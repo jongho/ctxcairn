@@ -219,6 +219,8 @@ export const api = {
   draftUsage: () => rpc<DraftUsage>("draft_usage", {}),
   draftClear: () => rpc<null>("draft_clear", {}),
   openExternal: (session: number, url: string) => rpc<null>("open_external", { session, url }),
+  /** Opens a web address in the browser. Needs no repository. */
+  openUrl: (url: string) => rpc<null>("open_external", { url }),
   opHistory: (session: number) => rpc<OpHistory>("op_history", { session }),
   opUndo: (session: number) => rpc<UndoResult>("op_undo", { session }),
   opRedo: (session: number) => rpc<UndoResult>("op_redo", { session }),
