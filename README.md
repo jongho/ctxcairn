@@ -85,6 +85,9 @@ Builds are not code-signed yet, so the first launch shows a warning:
   **System Settings → Privacy & Security**.
 - Windows: in the SmartScreen dialog, click **More info → Run anyway**.
 
+The app checks GitHub for a newer release at start and once a day, and shows a "New version" button in the toolbar
+that opens the release page. Nothing is downloaded. Turn it off in **Settings → New version notice**.
+
 ## Requirements
 
 **To use**

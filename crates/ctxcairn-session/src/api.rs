@@ -84,6 +84,10 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         let session = manager.open(&input.path).map_err(|e| ApiError::new("git", format!("{}: {e}", input.path)))?;
         return json(summary(&session, &session.snapshot()));
     }
+    // Needs no repository: the update notice opens the release page before any is open.
+    if command == "open_external" {
+        return crate::edit::open_external(args(input)?);
+    }
     if command == "git_locate" {
         return json(git_locate(args(input)?));
     }
@@ -180,7 +184,6 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "draft_read" => crate::drafts::read(manager, s, args(input)?),
         "draft_drop" => crate::drafts::drop(manager, s, args(input)?),
         "draft_paths" => crate::drafts::paths(manager, s),
-        "open_external" => crate::edit::open_external(args(input)?),
         "op_history" => crate::undo::history(s),
         "op_undo" => crate::undo::undo(s),
         "op_redo" => crate::undo::redo(s),

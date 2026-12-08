@@ -2,6 +2,7 @@
 
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { dayBefore, textDates, withoutTokens } from "./searchDates";
+import { latestRelease, newer, type Release } from "./updates";
 import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, formatBytes, formatNumber, type Language, languages, t } from "./i18n";
@@ -176,6 +177,36 @@ export default function App() {
   const [menu, setMenu] = createSignal<MenuRequest>();
   /** Where the search help button is while its list of operators is open. */
   const [searchHelp, setSearchHelp] = createSignal<DOMRect>();
+  /** A newer release than this one, found by the update check. */
+  const [update, setUpdate] = createSignal<Release>();
+  const [updateChecking, setUpdateChecking] = createSignal(false);
+  /** "none" after a check asked for in settings found nothing newer, "failed" when it couldn't ask. */
+  const [updateResult, setUpdateResult] = createSignal<"none" | "failed">();
+  async function checkUpdate(asked = false) {
+    setUpdateChecking(true);
+    const latest = await latestRelease();
+    setUpdateChecking(false);
+    const found = latest && newer(latest.version, __APP_VERSION__) ? latest : undefined;
+    setUpdate(found);
+    if (asked) setUpdateResult(latest ? (found ? undefined : "none") : "failed");
+  }
+  const showUpdate = () => {
+    const u = update();
+    return u && settings.checkUpdates && u.version !== settings.skippedVersion ? u : undefined;
+  };
+  const openUpdate = (url: string) => {
+    if (isTauri) api.openUrl(url).catch(fail);
+    else window.open(url, "_blank", "noopener");
+  };
+  // A dev build is never announced an update (its version is the one being worked on). Setting
+  // `ctxcairn.devUpdateCheck` in local storage turns the check on there, to try the notice.
+  const updateCheckOn = () => settings.checkUpdates && (!import.meta.env.DEV || !!localStorage.getItem("ctxcairn.devUpdateCheck"));
+  createEffect(() => {
+    if (!updateCheckOn()) return;
+    const first = window.setTimeout(() => void checkUpdate(), 10_000);
+    const daily = window.setInterval(() => void checkUpdate(), 24 * 60 * 60 * 1000);
+    onCleanup(() => (window.clearTimeout(first), window.clearInterval(daily)));
+  });
   // Esc closes the search help wherever focus is (it stays on the "?" button after a click), before anything else
   // takes the key, and returns to the search box.
   createEffect(() => {
@@ -1582,6 +1613,24 @@ export default function App() {
             {t("undo.history")}
           </button>
         </div>
+        <Show when={showUpdate()}>
+          {(u) => (
+            <span class="update-notice" role="status">
+              <button type="button" class="update-link" title={t("update.openHint")} onClick={() => openUpdate(u().url)}>
+                {t("update.available", { version: u().version })}
+              </button>
+              <button
+                type="button"
+                class="icon update-close"
+                title={t("update.skip")}
+                aria-label={t("update.skip")}
+                onClick={() => setSettings("skippedVersion", u().version)}
+              >
+                ×
+              </button>
+            </span>
+          )}
+        </Show>
         <button type="button" class="secondary tool-button" onClick={() => setPalette(true)} title={withKey(t("app.palette"), "palette")} {...shortcutAttrs("palette")}>
           <Icon name="command" />
           {t("app.palette")}
@@ -2282,6 +2331,38 @@ export default function App() {
             <h3 class="settings-section">
               <Icon name="general" /> {t("settings.secGeneral")}
             </h3>
+            <div class="setting-row">
+              <span>
+                {t("update.setting")}
+                <br />
+                <small class="dim">
+                  {t("update.settingHint", { version: __APP_VERSION__ })}
+                  <Show when={updateResult() === "none"}> {t("update.upToDate")}</Show>
+                  <Show when={updateResult() === "failed"}> {t("update.failed")}</Show>
+                  <Show when={update()}>
+                    {(u) => (
+                      <>
+                        {" "}
+                        <button type="button" class="link-button" onClick={() => openUpdate(u().url)}>
+                          {t("update.available", { version: u().version })}
+                        </button>
+                      </>
+                    )}
+                  </Show>
+                </small>
+              </span>
+              <span class="row">
+                <button type="button" class="secondary small-button" disabled={updateChecking()} onClick={() => void checkUpdate(true)}>
+                  {t(updateChecking() ? "update.checking" : "update.checkNow")}
+                </button>
+                <input
+                  type="checkbox"
+                  aria-label={t("update.setting")}
+                  checked={settings.checkUpdates}
+                  onChange={(e) => setSettings("checkUpdates", e.currentTarget.checked)}
+                />
+              </span>
+            </div>
             <label>
               <span>{t("settings.language")}</span>
               <select value={currentLanguage()} onChange={(e) => setSettings("language", e.currentTarget.value as Language)}>

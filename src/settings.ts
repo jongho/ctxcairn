@@ -30,6 +30,10 @@ export interface Settings {
   gitPath: string;
   /** Notice working-folder file changes immediately. When off, reread only when returning to the app window. */
   watchWorktree: boolean;
+  /** Check for a newer release and say so. */
+  checkUpdates: boolean;
+  /** A version whose notice was closed. It isn't shown again; a later one is. */
+  skippedVersion: string;
   /**
    * Working folders with Auto Pull on: the current branch follows its upstream, fast-forwarding when new commits arrive.
    * Kept per folder, so turning it on where an AI agent's work lands leaves other repositories and worktrees alone.
@@ -133,6 +137,8 @@ function load(): Settings {
     lastRepo: "",
     gitPath: "",
     watchWorktree: true,
+    checkUpdates: true,
+    skippedVersion: "",
     autoPull: [],
     autoPullInterval: 300,
     worktreeLocation: "",
