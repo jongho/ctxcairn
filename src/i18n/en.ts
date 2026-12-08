@@ -258,6 +258,7 @@ export const en: Record<MessageKey, string> = {
   "menubar.closeWindow": "Close Window",
   "app.closeHint": "No tab to close. Press {keys} to close the window.",
   "keys.cycleTabs": "Next tab · previous tab",
+  "keys.moveTab": "Move tab left · right",
   "keys.treeMove": "Move in the Explorer · collapse/expand · open",
   "welcome.title": "CtxCairn",
   "welcome.lead": "A lightweight Git client",
