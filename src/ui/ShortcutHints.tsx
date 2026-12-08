@@ -12,8 +12,11 @@ const HOLD_MS = 500;
 
 interface Badge {
   key: string;
-  x: number;
-  y: number;
+  /** The button's box on screen. */
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
 }
 
 /** Shown on screen: not hidden, has a size, and at least partly inside the window. */
@@ -45,7 +48,7 @@ export default function ShortcutHints() {
     setBadges(
       found.map((el) => {
         const r = el.getBoundingClientRect();
-        return { key: el.dataset.shortcut ?? "", x: r.left + r.width / 2, y: r.bottom };
+        return { key: el.dataset.shortcut ?? "", left: r.left, right: r.right, top: r.top, bottom: r.bottom };
       }),
     );
     // In a dialog, the screen behind it doesn't take keys, so the corner list is left out.
@@ -58,6 +61,38 @@ export default function ShortcutHints() {
             .filter((id) => !withButton.has(id)),
     );
     setShown(true);
+    requestAnimationFrame(place);
+  };
+
+  // Badges are drawn hidden first, then placed once their size is known: centered under their button, kept inside the
+  // window, above the button when there's no room below, and pushed apart where neighbours would overlap.
+  let layer: HTMLDivElement | undefined;
+  const place = () => {
+    if (!layer) return;
+    const els = [...layer.querySelectorAll<HTMLElement>(".shortcut-badge")];
+    const placed = els.map((el, i) => {
+      const b = badges()[i];
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      const left = Math.max(4, Math.min((b.left + b.right) / 2 - w / 2, window.innerWidth - 4 - w));
+      const below = b.bottom - 6;
+      const top = below + h > window.innerHeight - 2 ? b.top - h + 6 : below;
+      return { el, left, top, w, h };
+    });
+    placed.sort((a, b) => a.top - b.top || a.left - b.left);
+    for (let i = 1; i < placed.length; i++) {
+      for (let j = 0; j < i; j++) {
+        const a = placed[j];
+        const b = placed[i];
+        const sameRow = Math.abs(a.top - b.top) < Math.max(a.h, b.h);
+        if (sameRow && b.left < a.left + a.w + 2 && b.left + b.w > a.left) b.left = a.left + a.w + 2;
+      }
+    }
+    for (const p of placed) {
+      p.el.style.left = `${Math.min(p.left, window.innerWidth - 4 - p.w)}px`;
+      p.el.style.top = `${p.top}px`;
+      p.el.style.visibility = "visible";
+    }
   };
 
   const holdKey = mac ? "Meta" : "Control";
@@ -93,12 +128,10 @@ export default function ShortcutHints() {
 
   return (
     <Show when={shown()}>
-      <div class="shortcut-hints" aria-hidden="true">
+      <div class="shortcut-hints" aria-hidden="true" ref={layer}>
         <For each={badges()}>
           {(b) => (
-            <span class="shortcut-badge" style={{ left: `${Math.max(4, Math.min(b.x, window.innerWidth - 4))}px`, top: `${Math.min(b.y - 6, window.innerHeight - 22)}px` }}>
-              {b.key}
-            </span>
+            <span class="shortcut-badge">{b.key}</span>
           )}
         </For>
         <Show when={rest().length > 0}>
