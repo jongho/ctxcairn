@@ -3270,11 +3270,12 @@ button.tree-refresh.turning .icon {
 
 .md-body .md-code-box > pre.md-code {
   margin: 0;
-  /* Room for the copy button, so it never covers the end of the first line. */
+  /* Room for the copy button, so the end of the first line clears it when scrolled all the way right. */
   padding-right: 36px;
 }
 
-/* Faint until pointed at or focused, so it doesn't compete with the code. 24px for a comfortable pointer target. */
+/* Dim until pointed at or focused, so it doesn't compete with the code. The background is solid so code that runs
+   under it doesn't show through. 24px for a comfortable pointer target. */
 .md-body .md-code-copy {
   position: absolute;
   top: 5px;
@@ -3290,7 +3291,6 @@ button.tree-refresh.turning .icon {
   background: var(--chrome);
   border: 1px solid transparent;
   border-radius: 4px;
-  opacity: 0.55;
   cursor: pointer;
 }
 
@@ -3299,7 +3299,6 @@ button.tree-refresh.turning .icon {
 .md-body .md-code-copy.done {
   color: var(--fg);
   border-color: var(--border);
-  opacity: 1;
 }
 
 .md-body pre.md-code code {
