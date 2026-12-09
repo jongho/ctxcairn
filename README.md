@@ -4,9 +4,15 @@
 
 <p align="center">English | <a href="README.ko.md">한국어</a></p>
 
-A lightweight desktop Git GUI that looks and works the same on Windows, macOS, and Linux.
-It stays responsive on large repositories and needs no sign-in.
+**Follow your AI's trail.**
 
+A lightweight desktop app to browse, edit, and version any folder — with or without Git.
+It looks and works the same on Windows, macOS, and Linux, stays responsive on very large repositories,
+and needs no sign-in.
+
+- Two modes — **Git mode** for history, staging, branches, and remotes; **Edit mode** for files, with
+  previews for Markdown, HTML, JSON, XML, images, PDFs, and fonts
+- Any folder — folders Git doesn't manage open too, and can be made a Git repository in a few clicks
 - Goals — open even very large repositories quickly, scroll smoothly, and stay light on memory
 - Architecture — Tauri 2 app shell + Rust core + Solid UI
 - Performance-critical reads (commit graph, commit details, diffs, file contents) go directly through gitoxide.
@@ -27,7 +33,7 @@ Shown in light or dark to match your GitHub theme.
   <img src="docs/screenshots/git-mode-light.png" alt="Git mode">
 </picture>
 
-**Edit mode** — file tree and code editor
+**Edit mode** — file tree, editor, and previews
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/edit-mode-dark.png">
@@ -51,7 +57,7 @@ Shown in light or dark to match your GitHub theme.
   so settings offer a folder next to the repository or one you choose instead
 - Merge and rebase, with conflict resolution
 - Undo and redo, with an operation history
-- Register multiple repositories and switch between them
+- Register repositories and folders, and switch between them
 
 **Edit mode**
 
@@ -78,7 +84,8 @@ Shown in light or dark to match your GitHub theme.
 - Pull from the top bar in either mode, and Auto Pull: turned on for a folder, it checks the remote every 5 minutes by default
   and fast-forwards when new commits arrive — handy for seeing work pushed or merged elsewhere soon after it lands.
   It never merges, rebases, or asks for a password; when your commits or edits are in the way it pauses and says why
-- Korean and English, light and dark themes, command palette, zoom
+- Korean and English (dates and numbers in the language's own form), light and dark themes, command palette, zoom;
+  shortcuts work on any keyboard layout
 
 ## Install
 
