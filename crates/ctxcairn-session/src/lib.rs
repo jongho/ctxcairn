@@ -12,6 +12,7 @@ mod fold;
 mod folder;
 mod init;
 mod merge;
+mod nested;
 mod query;
 mod remote;
 mod repos;

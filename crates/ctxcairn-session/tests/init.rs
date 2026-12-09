@@ -181,6 +181,9 @@ fn the_first_commit_leaves_repositories_inside_out() {
     let ok = std::process::Command::new("git").args(["init", "-q"]).current_dir(&tool).status().unwrap().success();
     assert!(ok);
     let manager = Manager::new(|_| {});
+    let p = preview(&manager, &plain.dir);
+    assert_eq!(p["nested"], json!(["clones/tool"]));
+    assert!(p["warnings"].as_array().unwrap().contains(&json!("nested-repos")));
     let made = dispatch(
         &manager,
         "repo_init",

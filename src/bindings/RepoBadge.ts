@@ -40,4 +40,13 @@ main: string | null,
 /**
  * A folder that is no repository (nor inside one): it opens in folder mode. `ok` is true.
  */
-folder: boolean, };
+folder: boolean, 
+/**
+ * When the `HEAD` commit was made, in seconds since 1970. `None` with no commits.
+ */
+lastCommit: number | null, 
+/**
+ * Only what can be read from files was read (branch, `HEAD`, its time): `changes`, `ahead`, and `behind` are 0
+ * because they weren't looked at, which takes a `git status`.
+ */
+light: boolean, };

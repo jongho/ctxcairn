@@ -112,6 +112,8 @@ pub struct Session {
     work_watcher: Mutex<Option<notify::RecommendedWatcher>>,
     /// The folders the working-folder watcher watches, and whether each is watched with everything inside it.
     work_plan: Arc<Mutex<Vec<(PathBuf, bool)>>>,
+    /// Repositories inside the working folder (see `nested`).
+    pub(crate) nested: crate::nested::Cache,
     /// Present only with a working folder. Bare repositories have no write features.
     pub git: Option<Git>,
     pub oplog: OpLog,
@@ -133,6 +135,7 @@ impl Session {
             repo: Some(&self.repo),
             writing: &self.writing,
             oplog: Some(&self.oplog),
+            nested: &self.nested,
         })
     }
 
@@ -205,6 +208,7 @@ impl Session {
             worktrees_watched: AtomicBool::new(false),
             work_watcher: Mutex::new(None),
             work_plan: Arc::new(Mutex::new(Vec::new())),
+            nested: Default::default(),
             git,
             oplog,
             writing: Mutex::new(()),
@@ -221,6 +225,7 @@ impl Session {
     pub(crate) fn stop_watchers(&self) {
         *self.watcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.work_watcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.nested.stop_watching();
         // As set_work_watch(false) does: a watcher started again must not take the old plan as already in place.
         self.work_plan.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
@@ -541,7 +546,9 @@ impl Session {
                     // The folder may have just been created by the first `git worktree add`.
                     session.watch_worktrees(&worktrees_dir);
                     // A worktree inside the working folder may have come or gone.
+                    session.nested.clear();
                     session.replan_work_watch();
+                    emit(Event::NestedChanged { session: session.id });
                 }
                 // Other worktrees' `HEAD`s are walked by the graph too, so either kind can change it.
                 if let Ok(Some(snapshot)) = session.refresh_if_changed() {
@@ -593,14 +600,17 @@ enum WorkSignal {
     Changed,
     /// A folder came or went where only the folder itself is watched.
     Replan,
+    /// A repository inside came or went: find them again, then replan.
+    Repos,
 }
 
 /// Which folders the working-folder watcher watches, and whether each with everything inside it.
 ///
-/// Normally that's the working folder alone, with everything inside. Worktrees inside it are left out entirely:
-/// filtering their events isn't enough, since a recursive watch on Linux adds an inotify watch for every folder below
-/// it, and each worktree brings its own build output and dependencies. So a folder that holds a worktree somewhere
-/// below is watched by itself, and its other subfolders are planned the same way.
+/// Normally that's the working folder alone, with everything inside. Repositories inside it (other worktrees,
+/// submodules, repositories of their own) are left out entirely: filtering their events isn't enough, since a recursive
+/// watch on Linux adds an inotify watch for every folder below it, and each brings its own build output and
+/// dependencies. So a folder that holds one somewhere below is watched by itself, and its other subfolders are planned
+/// the same way.
 pub(crate) fn work_watch_plan(root: &std::path::Path, nested: &[PathBuf]) -> Vec<(PathBuf, bool)> {
     fn walk(dir: &std::path::Path, nested: &[PathBuf], out: &mut Vec<(PathBuf, bool)>) {
         if nested.iter().any(|n| n == dir) {
@@ -704,6 +714,28 @@ impl Session {
             if is_read(&event.kind) {
                 return;
             }
+            // A `.git` coming or going below the top: a repository inside was made (`git init`, a clone) or removed. The
+            // list of them is found again, the watch replanned, and the folder holding it reread for its badge.
+            let made_or_gone = matches!(
+                event.kind,
+                notify::EventKind::Create(_)
+                    | notify::EventKind::Remove(_)
+                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+            );
+            let repo_dirs: Vec<&std::path::Path> = event
+                .paths
+                .iter()
+                .filter(|p| made_or_gone && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git")))
+                .filter_map(|p| p.parent())
+                .filter(|dir| *dir != root && !dir.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")))
+                .collect();
+            if !repo_dirs.is_empty() {
+                for dir in repo_dirs.iter().filter_map(|d| listed_in(&root, d)) {
+                    let _ = dir_tx.send(dir);
+                }
+                let _ = tx.send(WorkSignal::Repos);
+                return;
+            }
             // Changes inside `.git` are handled separately by the repository watcher.
             let outside_git = event.paths.iter().any(|p| !p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")));
             if !outside_git {
@@ -777,16 +809,23 @@ impl Session {
                     std::thread::sleep(wait);
                 }
                 let mut replan = first == WorkSignal::Replan;
+                let mut repos = first == WorkSignal::Repos;
                 while let Ok(next) = rx.try_recv() {
                     replan |= next == WorkSignal::Replan;
+                    repos |= next == WorkSignal::Repos;
                 }
                 let Some(session) = weak.upgrade() else { break };
                 // If it was turned off in the meantime, don't check.
                 if session.work_watcher.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
                     break;
                 }
-                if replan {
+                // A folder coming or going next to a repository inside may be that repository moving or going away.
+                if replan || repos {
+                    session.nested.clear();
                     session.replan_work_watch();
+                }
+                if repos {
+                    emit(Event::NestedChanged { session: session.id });
                 }
                 // A status that couldn't be read this time (index locked by another git) says nothing: compare next time.
                 let Some(now) = work_fingerprint(&git) else {
@@ -810,9 +849,11 @@ impl Session {
     pub(crate) fn replan_work_watch(&self) -> bool {
         let mut slot = self.work_watcher.lock().unwrap_or_else(|e| e.into_inner());
         let (Some(watcher), Some(git)) = (slot.as_mut(), self.git.as_ref()) else { return true };
-        // The same spelling as the nested worktrees', so the plan can tell which folders hold them.
+        // The same spelling as the nested repositories', so the plan can tell which folders hold them.
         let root = crate::edit::real(git.workdir());
-        let nested = self.workdir().map(|w| crate::edit::nested_worktrees(&w)).unwrap_or_default();
+        // Found before any watch is made: watching the whole folder first and taking repositories out after would
+        // spend (on Linux) an inotify watch on every folder inside them, only to give them back.
+        let nested = self.workdir().map(|w| crate::nested::real_paths(&w)).unwrap_or_default();
         let next = work_watch_plan(&root, &nested);
         // The plan lock is never held while (un)watching: the event handler takes it on notify's thread, which
         // `watch` itself may be waiting on.
@@ -1106,6 +1147,17 @@ impl Manager {
 
     pub fn get(&self, id: u32) -> Option<Arc<Session>> {
         self.sessions.read().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()
+    }
+
+    /// Watches the open files inside repositories within this session's folder (see `nested::watch_open_files`).
+    pub(crate) fn watch_open_files(&self, id: u32, paths: &[String]) -> crate::api::Api<()> {
+        if let Some(folder) = self.get_folder(id) {
+            crate::nested::watch_open_files(&folder.workdir(), id, paths, self.emit.clone());
+            return Ok(());
+        }
+        let session = self.get(id).ok_or_else(|| crate::api::ApiError::new("not-found", "the repository session is closed or does not exist"))?;
+        crate::nested::watch_open_files(&session.workdir()?, id, paths, self.emit.clone());
+        Ok(())
     }
 
     /// Turns the working-folder watcher on or off. Returns whether it is on.

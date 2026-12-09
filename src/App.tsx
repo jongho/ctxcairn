@@ -13,6 +13,7 @@ import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
 import DetailPanel from "./ui/DetailPanel";
 import CommitDiff from "./ui/CommitDiff";
 import DiffView from "./ui/DiffView";
+import NestedRepos from "./ui/NestedRepos";
 import NoRepo from "./ui/NoRepo";
 import InitRepo from "./ui/InitRepo";
 import NewFolder from "./ui/NewFolder";
@@ -278,6 +279,7 @@ export default function App() {
     "branch-in-worktree": "error.branchInWorktree",
     "lock-held": "error.lockHeld",
     "holds-worktree": "error.holdsWorktree",
+    "holds-submodule": "error.holdsSubmodule",
     "unsafe-repository": "error.unsafeRepository",
     "nested-repository": "error.nestedRepository",
     submodule: "error.submodule",
@@ -461,9 +463,45 @@ export default function App() {
   };
 
   /// Opens a repository inside the open one (a submodule or one of its own), given relative to the working folder.
-  function openNested(rel: string) {
-    const root = repoPath();
-    if (root) void open(`${root.replace(/[\\/]+$/, "")}/${rel.replace(/\/+$/, "")}`);
+  async function openNested(rel: string) {
+    const s = summary();
+    if (!s) return;
+    const before = trail();
+    setTrail([...before, { path: s.path, name: s.name }]);
+    if (!(await open(`${s.path.replace(/[\\/]+$/, "")}/${rel.replace(/\/+$/, "")}`, { register: false, keepTrail: true }))) setTrail(before);
+  }
+
+  /// Back to the repository at `at` in the trail.
+  async function backTo(at: number) {
+    const before = trail();
+    const target = before[at];
+    if (!target) return;
+    setTrail(before.slice(0, at));
+    if (!(await open(target.path, { register: false, keepTrail: true }))) setTrail(before);
+  }
+
+  /// The menu of the "Repositories inside" button: back out along the trail, or into one inside.
+  async function nestedMenu(event: MouseEvent) {
+    const s = summary();
+    if (!s) return;
+    const found = (await api.nestedList(s.session).catch(() => [])).filter((n) => n.kind !== "worktree");
+    const usable = found.filter((n) => n.kind !== "submodule-missing");
+    const join = (rel: string) => `${s.path.replace(/[\\/]+$/, "")}/${rel}`;
+    const heads = await api.repoHeads(usable.map((n) => join(n.path))).catch(() => []);
+    if (summary()?.session !== s.session) return;
+    const items: (MenuItem | null)[] = [];
+    trail().forEach((step, i) => items.unshift({ label: t("nested.back", { name: step.name }), run: () => void backTo(i) }));
+    if (items.length > 0) items.push(null);
+    for (const n of found) {
+      const b = heads[usable.indexOf(n)];
+      const detail = n.kind === "submodule-missing" ? t("folder.submoduleMissing") : [n.kind === "submodule" ? t("work.submodule") : "", b?.branch || b?.head || ""].filter(Boolean).join(" · ");
+      items.push({ label: detail ? `${n.path}  —  ${detail}` : n.path, disabled: n.kind === "submodule-missing", run: () => void openNested(n.path) });
+    }
+    if (found.length === 0) items.push({ label: t("nested.none"), disabled: true, run: () => {} });
+    if (!settings.repos.some((r) => r.path === s.path || r.path === s.main)) {
+      items.push(null, { label: t("nested.registerThis"), run: () => registerRepo(s.linked && s.main ? s.main : s.path) });
+    }
+    openMenu(event, items);
   }
 
   /// What the changes list shows for a repository of its own inside this one: it has no diff, only ways out.
@@ -534,8 +572,23 @@ export default function App() {
   /// was already on a newer generation than the screen. `adopt` places it once the screen has a generation where it is.
   let restoring: { session: number; id: string; offset: number } | undefined;
 
+  /// The repositories (or folders) left to go into one inside them, outermost first. Going back to one drops the rest.
+  const [trail, setTrail] = createSignal<{ path: string; name: string }[]>([]);
+  /// How many repositories are inside the open one (submodules and repositories of their own), and a number bumped
+  /// whenever they come or go.
+  const [nestedCount, setNestedCount] = createSignal(0);
+  const [nestedRev, setNestedRev] = createSignal(0);
+  async function countNested() {
+    const s = summary();
+    if (!s) return setNestedCount(0);
+    const found = await api.nestedList(s.session).catch(() => []);
+    if (summary()?.session === s.session) setNestedCount(found.filter((n) => n.kind !== "worktree").length);
+  }
+
   /// Opens a repository, worktree, or a folder git doesn't manage. Returns whether it opened.
-  async function open(target: string, opts: { asFolder?: boolean } = {}): Promise<boolean> {
+  /// `register: false` leaves the repository list alone (a repository only looked into, from the one around it).
+  /// `keepTrail` keeps the way back to the repositories around it.
+  async function open(target: string, opts: { asFolder?: boolean; register?: boolean; keepTrail?: boolean } = {}): Promise<boolean> {
     if (!target.trim()) return false;
     // Save the text being edited before leaving. Going to another repository closes edit-mode tabs.
     if (!(await flushEdits())) return false;
@@ -598,7 +651,10 @@ export default function App() {
       // A repository and its worktrees are one entry in the list, kept under the main worktree. The entry remembers
       // which worktree was open last, so opening it goes back there.
       const home = next.linked && next.main ? next.main : next.path;
-      registerRepo(home);
+      if (opts.register !== false) registerRepo(home);
+      if (!opts.keepTrail) setTrail([]);
+      void countNested();
+      setNestedRev((n) => n + 1);
       setSettings("repos", (r) => r.path === home, {
         lastWorktree: home === next.path ? undefined : next.path,
         kind: next.kind === "folder" ? "folder" : undefined,
@@ -1533,6 +1589,11 @@ export default function App() {
       if (event.type === "folderBecameRepo") return void becameRepo(s.path);
       if (event.type === "workChanged") return void refreshWork();
       if (event.type === "filesChanged") return void edit?.filesChanged(event.dirs);
+      if (event.type === "openFilesChanged") return void edit?.openFilesChanged(event.paths);
+      if (event.type === "nestedChanged") {
+        setNestedRev((n) => n + 1);
+        return void countNested();
+      }
       if (event.type === "worktreesChanged") {
         // Branch markers come with the branch list.
         void refreshWorktrees();
@@ -1800,6 +1861,21 @@ export default function App() {
           </span>
           <span class="dim"> ▾</span>
         </button>
+        {/* Into a repository inside this one, or back out. Always there, so the bar doesn't shift; off when neither applies. */}
+        <button
+          type="button"
+          class="secondary nested-button"
+          disabled={busy() || !summary() || (nestedCount() === 0 && trail().length === 0)}
+          title={t("nested.buttonTip")}
+          aria-label={t("nested.button")}
+          onClick={(e) => void nestedMenu(e)}
+        >
+          <Icon name="repo" />
+          <Show when={trail().length > 0} fallback={<span class="dim">{nestedCount() > 0 ? formatNumber(nestedCount()) : ""}</span>}>
+            <span class="dim">↰ {trail()[trail().length - 1].name}</span>
+          </Show>
+          <span class="dim">▾</span>
+        </button>
         {/* The current branch. Click to switch to another. Can't switch during a merge or rebase. */}
         <Show when={work()}>
           {(w) => (
@@ -2019,6 +2095,8 @@ export default function App() {
                 onRefreshStatus={() => void refreshWork()}
                 onFile={setEditFile}
                 onOpenWorktree={(path) => void open(path)}
+                onOpenNested={(rel) => void openNested(rel)}
+                nestedRev={nestedRev()}
                 folder={repoKind() === "folder"}
                 onShowCommit={(id) => (batch(() => (setSettings("mode", "git"), setWorkMode(false))), void jump(id))}
                 onError={fail}
@@ -2029,7 +2107,14 @@ export default function App() {
               />
             </div>
             <div class="mode-pane" classList={{ hidden: settings.mode !== "git" }}>
-            <Show when={!isFolder()} fallback={<NoRepo onOpenOther={() => setShowRepos(true)} onInit={() => setInitFor(s().path)} />}>
+            <Show
+              when={!isFolder()}
+              fallback={
+                <NoRepo onOpenOther={() => setShowRepos(true)} onInit={() => setInitFor(s().path)}>
+                  <NestedRepos session={s().session} root={s().path} variant="overview" rev={nestedRev()} onOpen={(rel) => void openNested(rel)} />
+                </NoRepo>
+              }
+            >
             <div class="filterbar">
               <span class="field grow" classList={{ active: narrowing() }}>
                 <span class="field-icon" aria-hidden="true">

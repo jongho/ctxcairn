@@ -15,7 +15,7 @@ import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } f
 import { tags } from "@lezer/highlight";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type LinkInfo, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
+import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type LinkInfo, type MdRendered, type NestedRepo, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
 import { contentLang, formatBytes, type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { modKey } from "../zoom";
@@ -27,6 +27,7 @@ import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
 import Icon, { iconElement } from "./Icon";
+import NestedRepos from "./NestedRepos";
 import { findFolded } from "../fold";
 import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
@@ -68,6 +69,8 @@ export interface EditHandle {
   focusTree: () => void;
   /** Files or folders came, went, or were renamed in these folders (`""` is the top). Rereads the ones on screen. */
   filesChanged: (dirs: string[]) => void;
+  /** Open files inside repositories within the folder changed on disk. */
+  openFilesChanged: (paths: string[]) => void;
   /** Rereads the whole explorer and the git status. */
   refreshTree: () => void;
   /** Closes the current tab (asks if there are edits). False if there's no tab to close. */
@@ -105,6 +108,10 @@ interface Props {
   onOpenWorktree: (path: string) => void;
   /** A folder git doesn't manage: no file history or changes to show. */
   folder?: boolean;
+  /** Opens a repository inside this folder (a submodule or one of its own), by its path relative to the folder. */
+  onOpenNested?: (rel: string) => void;
+  /** Bumped when repositories inside came or went. */
+  nestedRev?: number;
   /** Shows a commit in Git mode's graph. */
   onShowCommit: (id: string) => void;
   onError: (e: unknown) => void;
@@ -352,12 +359,31 @@ export default function EditMode(props: Props) {
   const [treeH, setTreeH] = createSignal(400);
   const [picked, setPicked] = createSignal("");
   let treeBox!: HTMLDivElement;
+  /// Repositories inside the folder. Their files belong to them: this repository's marks, diff, and history don't apply.
+  const [repos, setRepos] = createSignal<NestedRepo[]>([]);
+  async function loadRepos() {
+    const session = props.session;
+    const found = await api.nestedList(session).catch(() => undefined);
+    if (found && session === props.session) setRepos(found);
+  }
+  /// Most folders at the top are repositories: a folder that gathers them, whose list starts open.
+  const mostlyRepos = () => {
+    const top = (dirs[""] ?? []).filter((e) => e.dir && !e.symlink);
+    return top.length > 0 && top.filter((e) => e.nested === "repo").length * 2 >= top.length;
+  };
+  /// The repository inside that `path` is, or is in.
+  const repoOf = (path: string) => repos().find((n) => path === n.path || path.startsWith(`${n.path}/`));
 
   async function loadDir(path: string) {
     const session = props.session;
     try {
       const listed = await api.dirList(session, path);
       if (session !== props.session) return;
+      // The top is listed when the folder opens and on refresh; a repository the list doesn't know yet is one just
+      // made, or deeper than the core looks up front (it adds it on listing).
+      if (path === "" || listed.entries.some((e) => e.nested && e.nested !== "worktree" && !repos().some((n) => n.path === e.path))) {
+        void loadRepos();
+      }
       // Reread every time the window regains focus. Match by path and update only changed rows, so unchanged rows
       // aren't redrawn and the tree doesn't flicker.
       setDirs(path, reconcile(listed.entries, { key: "path" }));
@@ -569,6 +595,17 @@ export default function EditMode(props: Props) {
 
   // ── Tabs ─────────────────────────────────────────
   const [tabs, setTabs] = createStore<Tab[]>([]);
+  // Open files inside repositories within the folder are outside its watch; they are watched on their own.
+  createEffect(
+    on(
+      () => [props.session, tabs.map((x) => x.path).filter((p) => !!repoOf(p)).join("\0")] as const,
+      ([session, joined], before) => {
+        if (before && before[1] === joined && before[0] === session) return;
+        if (!joined && !before?.[1]) return;
+        void api.watchOpenFiles(session, joined ? joined.split("\0") : []).catch(() => {});
+      },
+    ),
+  );
   const [at, setAt] = createSignal(-1);
   const tab = () => tabs[at()];
   createEffect(() => {
@@ -1381,7 +1418,7 @@ export default function EditMode(props: Props) {
       { label: t("edit.closeSaved"), disabled: saved.length === 0, run: () => void closeMany(saved) },
       { label: t("edit.closeAll"), run: () => void closeMany(paths) },
       null,
-      { label: t("fh.title"), disabled: !!props.folder, run: () => setHistoryOf(x.path) },
+      { label: t("fh.title"), disabled: !!props.folder || !!repoOf(x.path), run: () => setHistoryOf(x.path) },
       ...copyItems(x.path),
       null,
       ...revealItems(x.path),
@@ -1815,6 +1852,8 @@ export default function EditMode(props: Props) {
   async function afterFileChange(dir: string) {
     await loadDir(dir);
     void loadNames(true);
+    // A repository inside may have moved or gone with it.
+    void loadRepos();
   }
 
   function create(inDir: string, folder: boolean) {
@@ -1870,10 +1909,13 @@ export default function EditMode(props: Props) {
   }
 
   function remove(entry: DirEntryDto) {
+    // Repositories inside go with the folder, history and all. Trashing can be undone, but say so plainly.
+    const held = entry.dir && !entry.symlink ? repos().filter((n) => n.kind === "repo" && (n.path === entry.path || n.path.startsWith(`${entry.path}/`))) : [];
     props.confirm({
       title: t("edit.deleteTitle"),
       body: t(entry.dir ? "edit.deleteFolderBody" : "edit.deleteBody", { path: entry.path }),
-      note: t("edit.deleteNote"),
+      items: held.length > 0 ? held.map((n) => n.path) : undefined,
+      note: held.length > 0 ? `${t("edit.deleteRepos", { count: held.length })} ${t("edit.deleteNote")}` : t("edit.deleteNote"),
       ok: t("edit.delete"),
       run: () =>
         void (async () => {
@@ -1898,12 +1940,12 @@ export default function EditMode(props: Props) {
     if (entry && !isRealDir) {
       items.push({ label: t("edit.open"), run: () => openTab(entry.path, undefined, true) });
       items.push({ label: t("edit.showChanges"), disabled: !marks().files.has(entry.path), run: () => props.onShowChanges(entry.path) });
-      items.push({ label: t("fh.title"), disabled: !!props.folder, run: () => setHistoryOf(entry.path) });
+      items.push({ label: t("fh.title"), disabled: !!props.folder || !!repoOf(entry.path), run: () => setHistoryOf(entry.path) });
       items.push(null);
     }
     if (entry?.repo && isRealDir) {
       const path = `${props.root.replace(/[\\/]+$/, "")}/${entry.path}`;
-      items.push({ label: t("folder.openNested"), run: () => props.onOpenWorktree(path) });
+      items.push({ label: t("folder.openNested"), run: () => (props.onOpenNested ? props.onOpenNested(entry.path) : props.onOpenWorktree(path)) });
       items.push(null);
     }
     items.push({ label: t("edit.newFile"), run: () => create(inDir, false) });
@@ -1990,11 +2032,13 @@ export default function EditMode(props: Props) {
 
   // ── Following changes ─────────────────────────────────────────
   /// The working folder changed. Rereads expanded folders and checks whether open files changed externally.
-  async function resync() {
+  /// With `only`, just those open files are checked (folders aren't reread).
+  async function resync(only?: string[]) {
     const session = props.session;
-    await Promise.all(["", ...Object.keys(dirs).filter((d) => d && expanded[d])].map((d) => loadDir(d)));
+    if (!only) await Promise.all(["", ...Object.keys(dirs).filter((d) => d && expanded[d])].map((d) => loadDir(d)));
     for (const x of [...tabs]) {
       if (session !== props.session) return;
+      if (only && !only.includes(x.path)) continue;
       // Not read yet (a restored tab never opened, or one still loading): it is read in full when opened.
       // Rendering it here would leave it marked as loading with content set, so opening it would never read it,
       // and a symbolic link would never be recognized as one.
@@ -2399,6 +2443,7 @@ export default function EditMode(props: Props) {
         queueMicrotask(() => treeBox.focus());
       },
       filesChanged: (changed) => void rereadDirs(changed),
+      openFilesChanged: (paths) => void resync(paths),
       refreshTree: () => void refreshTree(),
     });
   });
@@ -2468,6 +2513,16 @@ export default function EditMode(props: Props) {
             </button>
           </Show>
         </div>
+        <Show when={props.folder && side() === "tree" && props.onOpenNested}>
+          <NestedRepos
+            session={props.session}
+            root={props.root}
+            variant="panel"
+            rev={props.nestedRev}
+            startOpen={mostlyRepos()}
+            onOpen={(rel) => props.onOpenNested?.(rel)}
+          />
+        </Show>
         <div class="edit-tree" classList={{ hidden: side() !== "tree" }} ref={treeBox} tabIndex={0} onKeyDown={treeKey} onScroll={(e) => setTreeTop(e.currentTarget.scrollTop)} onContextMenu={(e) => treeMenu(e)}>
           <div style={{ height: `${rows().length * ROW_H}px`, position: "relative" }}>
             <For each={slice().items}>
@@ -2500,8 +2555,16 @@ export default function EditMode(props: Props) {
                       {t("refs.worktrees")}
                     </span>
                   </Show>
-                  <Show when={row.entry.repo}>
-                    <span class="tree-worktree">{t("folder.nestedRepo")}</span>
+                  <Show when={row.entry.nested && row.entry.nested !== "worktree" ? row.entry.nested : undefined}>
+                    {(kind) => (
+                      <span
+                        class="tree-worktree"
+                        classList={{ dim: kind() === "submodule-missing" }}
+                        title={kind() === "submodule-missing" ? t("folder.submoduleMissingTip") : undefined}
+                      >
+                        {t(kind() === "repo" ? "folder.nestedRepo" : kind() === "submodule" ? "work.submodule" : "folder.submoduleMissing")}
+                      </span>
+                    )}
                   </Show>
                   <Show when={row.entry.dir && !row.entry.symlink ? marks().folders.has(row.entry.path) : marks().files.get(row.entry.path)}>
                     {(mark) => <span class={`tree-mark m-${mark() === true ? "dir" : mark() === "?" ? "new" : mark()}`}>{mark() === true ? "●" : mark()}</span>}
@@ -2760,11 +2823,18 @@ export default function EditMode(props: Props) {
                   {t("edit.save")}
                 </button>
               </Show>
+              <Show when={repoOf(x().path)}>
+                {(n) => (
+                  <span class="tree-worktree" title={t("edit.otherRepoTip", { path: n().path })}>
+                    {n().path}
+                  </span>
+                )}
+              </Show>
               <button
                 type="button"
                 class="secondary small-button"
                 disabled={!hasChanges(x())}
-                title={hasChanges(x()) ? undefined : t("edit.noChanges")}
+                title={repoOf(x().path) ? t("edit.otherRepoTip", { path: repoOf(x().path)!.path }) : hasChanges(x()) ? undefined : t("edit.noChanges")}
                 onClick={() => void showChanges(x().path)}
               >
                 {t("edit.showChanges")}
@@ -2772,8 +2842,8 @@ export default function EditMode(props: Props) {
               <button
                 type="button"
                 class="secondary small-button"
-                disabled={props.folder}
-                title={props.folder ? t("folder.disabledTip") : t("fh.hint")}
+                disabled={props.folder || !!repoOf(x().path)}
+                title={props.folder ? t("folder.disabledTip") : repoOf(x().path) ? t("edit.otherRepoTip", { path: repoOf(x().path)!.path }) : t("fh.hint")}
                 onClick={() => setHistoryOf(x().path)}
               >
                 {t("fh.button")}
