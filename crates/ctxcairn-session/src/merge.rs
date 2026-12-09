@@ -240,8 +240,19 @@ enum Piece {
 /// Gets segments by having git re-merge the three contents. Regardless of the user's `merge.conflictStyle`,
 /// markers including the common ancestor are requested, with long marker lines so they aren't confused with content.
 fn pieces(session: &Session, git: &Git, stages: &Stages) -> Api<Vec<Piece>> {
-    let dir = session.repo.to_thread_local().path().join("ctxcairn").join("tmp");
+    // A folder of its own per call: conflicts can be read while another is being resolved.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = session.repo.to_thread_local().path().join("ctxcairn").join("tmp").join(format!("{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| ApiError::new("git", e.to_string()))?;
+    // Removed however this returns.
+    struct Remove<'a>(&'a std::path::Path);
+    impl Drop for Remove<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _remove = Remove(&dir);
     let file = |name: &str, data: &Option<Vec<u8>>| -> Api<String> {
         let path = dir.join(name);
         std::fs::write(&path, data.as_deref().unwrap_or_default()).map_err(|e| ApiError::new("git", e.to_string()))?;
@@ -253,7 +264,6 @@ fn pieces(session: &Session, git: &Git, stages: &Stages) -> Api<Vec<Piece>> {
     let (_, out) = git
         .run_raw(&["merge-file", "-p", "--diff3", &size, &ours, &base, &theirs], None)
         .map_err(classify)?;
-    let _ = std::fs::remove_dir_all(&dir);
 
     let marker = |c: u8| vec![c; MARKER];
     let (start, middle, split, end) = (marker(b'<'), marker(b'|'), marker(b'='), marker(b'>'));

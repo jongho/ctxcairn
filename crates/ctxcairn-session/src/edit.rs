@@ -1082,8 +1082,9 @@ pub struct ReplaceIn {
 
 /// Replaces text across files. Keeps each file's encoding, line endings, and BOM as opened, and overwrites via a temp file.
 ///
-/// Files that can't be edited (binary, too large, mixed line endings, etc.) are skipped with the reason returned. If one file fails,
-/// files already changed are not rolled back — each file is saved separately, and the result lists everything changed.
+/// Files that can't be edited (binary, too large, mixed line endings, etc.) or written (read-only, etc.) are skipped with
+/// the reason returned. Files already changed are not rolled back — each file is saved separately, and the result and the
+/// operation log list everything changed.
 pub fn replace_in_files(w: &Workdir, input: ReplaceIn) -> Api<Value> {
     if input.query.is_empty() {
         return Err(bad("the search text is empty"));
@@ -1092,8 +1093,9 @@ pub fn replace_in_files(w: &Workdir, input: ReplaceIn) -> Api<Value> {
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     let mut total = 0usize;
-    for rel in &input.paths {
-        let path = inside(w, rel)?;
+    // Every path is checked before any file is written, so a bad one stops the whole request, not half of it.
+    let checked: Vec<PathBuf> = input.paths.iter().map(|rel| inside(w, rel)).collect::<Api<_>>()?;
+    for (rel, path) in input.paths.iter().zip(checked) {
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
             skipped.push(ReplaceSkip { path: rel.clone(), reason: "symlink".to_owned() });
             continue;
@@ -1133,7 +1135,10 @@ pub fn replace_in_files(w: &Workdir, input: ReplaceIn) -> Api<Value> {
                     continue;
                 }
             };
-            write_atomic(&path, &bytes).map_err(|e| io(rel, e))?;
+            if let Err(e) = write_atomic(&path, &bytes) {
+                skipped.push(ReplaceSkip { path: rel.clone(), reason: io(rel, e).code.to_owned() });
+                continue;
+            }
         }
         total += found.len();
         files.push(ReplaceCount { path: rel.clone(), count: found.len() as u32 });
@@ -1376,7 +1381,7 @@ pub fn file_create(w: &Workdir, input: CreateIn) -> Api<Value> {
     if input.path.trim_matches('/').is_empty() {
         return Err(bad("the name is empty"));
     }
-    if path.exists() {
+    if std::fs::symlink_metadata(&path).is_ok() {
         return Err(bad(format!("already exists: {}", input.path)));
     }
     if input.dir {
@@ -1423,7 +1428,8 @@ pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
     }
     // Changing only letter case is the same file, so it must not count as "already exists" (macOS, Windows).
     let same = from.canonicalize().ok().zip(to.canonicalize().ok()).is_some_and(|(a, b)| a == b);
-    if to.exists() && !same {
+    // `symlink_metadata`, not `exists`: a link pointing nowhere is still something rename would replace.
+    if std::fs::symlink_metadata(&to).is_ok() && !same {
         return Err(bad(format!("already exists: {}", input.to)));
     }
     if to.starts_with(&from) && to != from {
