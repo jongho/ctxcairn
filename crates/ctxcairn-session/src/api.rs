@@ -162,28 +162,28 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "push" => crate::remote::push(s, args(input)?),
         "cancel_job" => crate::remote::cancel_job(s),
         "auth_reset_remote" => crate::remote::auth_reset_remote(s, args(input)?),
-        "dir_list" => crate::edit::dir_list(s, args(input)?),
-        "link_info" => crate::edit::link_info(s, args(input)?),
-        "md_render" => crate::edit::md_render(s, args(input)?),
+        "dir_list" => crate::edit::dir_list(&s.workdir()?, args(input)?),
+        "link_info" => crate::edit::link_info(&s.workdir()?, args(input)?),
+        "md_render" => crate::edit::md_render(&s.workdir()?, args(input)?),
         "md_preview" => crate::edit::md_preview(args(input)?),
-        "text_view" => crate::edit::text_view(s, args(input)?),
-        "text_read" => crate::edit::text_read(s, args(input)?),
-        "text_write" => crate::edit::text_write(s, args(input)?),
-        "file_names" => crate::edit::file_names(s),
-        "find_in_files" => crate::edit::find(s, args(input)?),
+        "text_view" => crate::edit::text_view(&s.workdir()?, args(input)?),
+        "text_read" => crate::edit::text_read(&s.workdir()?, args(input)?),
+        "text_write" => crate::edit::text_write(&s.workdir()?, args(input)?),
+        "file_names" => crate::edit::file_names(&s.workdir()?),
+        "find_in_files" => crate::edit::find(&s.workdir()?, args(input)?),
         "file_history" => crate::edit::file_history(s, args(input)?),
         "line_marks" => crate::edit::line_marks(s, args(input)?),
-        "local_path" => crate::edit::local_path(s, args(input)?),
+        "local_path" => crate::edit::local_path(&s.workdir()?, args(input)?),
         "text_diff" => crate::edit::text_diff(s, args(input)?),
-        "replace_in_files" => crate::edit::replace_in_files(s, args(input)?),
-        "backlinks" => crate::edit::backlinks(s, args(input)?),
-        "file_create" => crate::edit::file_create(s, args(input)?),
-        "file_rename" => crate::edit::file_rename(s, args(input)?),
-        "file_delete" => crate::edit::file_delete(s, args(input)?),
-        "draft_save" => crate::drafts::save(manager, s, args(input)?),
-        "draft_read" => crate::drafts::read(manager, s, args(input)?),
-        "draft_drop" => crate::drafts::drop(manager, s, args(input)?),
-        "draft_paths" => crate::drafts::paths(manager, s),
+        "replace_in_files" => crate::edit::replace_in_files(&s.workdir()?, args(input)?),
+        "backlinks" => crate::edit::backlinks(&s.workdir()?, args(input)?),
+        "file_create" => crate::edit::file_create(&s.workdir()?, args(input)?),
+        "file_rename" => crate::edit::file_rename(&s.workdir()?, args(input)?),
+        "file_delete" => crate::edit::file_delete(&s.workdir()?, args(input)?),
+        "draft_save" => crate::drafts::save(manager, &s.workdir()?, args(input)?),
+        "draft_read" => crate::drafts::read(manager, &s.workdir()?, args(input)?),
+        "draft_drop" => crate::drafts::drop(manager, &s.workdir()?, args(input)?),
+        "draft_paths" => crate::drafts::paths(manager, &s.workdir()?),
         "op_history" => crate::undo::history(s),
         "op_undo" => crate::undo::undo(s),
         "op_redo" => crate::undo::redo(s),
@@ -763,8 +763,9 @@ fn with_file<T>(session: &Session, key: &FileKey, f: impl FnOnce(&mut OpenFile) 
         // Check the path before reading, and follow any WSL link Windows can't traverse while keeping the requested key.
         let target = match &key.commit {
             None => {
-                let checked = crate::edit::inside(session, &key.path)?;
-                FileKey { path: crate::edit::follow(session, &key.path, checked)?.0, ..key.clone() }
+                let w = session.workdir()?;
+                let checked = crate::edit::inside(&w, &key.path)?;
+                FileKey { path: crate::edit::follow(&w, &key.path, checked)?.0, ..key.clone() }
             }
             Some(_) => key.clone(),
         };

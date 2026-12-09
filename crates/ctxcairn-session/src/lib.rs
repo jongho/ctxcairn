@@ -16,6 +16,7 @@ mod session;
 mod texts;
 mod undo;
 mod work;
+mod workdir;
 mod worktrees;
 
 pub use api::{ApiError, dispatch};
