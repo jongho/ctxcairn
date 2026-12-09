@@ -96,8 +96,10 @@ interface Props {
   onRefreshStatus: () => void;
   /** The active tab's file while this mode is visible, for the bottom bar's encoding and line endings. */
   onFile: (info: FileInfo | undefined) => void;
-  /** Opens another worktree of the repository, found as a folder in the tree. */
+  /** Opens another worktree of the repository, or a repository of its own, found as a folder in the tree. */
   onOpenWorktree: (path: string) => void;
+  /** A folder git doesn't manage: no file history or changes to show. */
+  folder?: boolean;
   /** Shows a commit in Git mode's graph. */
   onShowCommit: (id: string) => void;
   onError: (e: unknown) => void;
@@ -1807,7 +1809,12 @@ export default function EditMode(props: Props) {
     if (entry && !isRealDir) {
       items.push({ label: t("edit.open"), run: () => openTab(entry.path, undefined, true) });
       items.push({ label: t("edit.showChanges"), disabled: !marks().files.has(entry.path), run: () => props.onShowChanges(entry.path) });
-      items.push({ label: t("fh.title"), run: () => setHistoryOf(entry.path) });
+      items.push({ label: t("fh.title"), disabled: !!props.folder, run: () => setHistoryOf(entry.path) });
+      items.push(null);
+    }
+    if (entry?.repo && isRealDir) {
+      const path = `${props.root.replace(/[\\/]+$/, "")}/${entry.path}`;
+      items.push({ label: t("folder.openNested"), run: () => props.onOpenWorktree(path) });
       items.push(null);
     }
     items.push({ label: t("edit.newFile"), run: () => create(inDir, false) });
@@ -2385,6 +2392,9 @@ export default function EditMode(props: Props) {
                       {t("refs.worktrees")}
                     </span>
                   </Show>
+                  <Show when={row.entry.repo}>
+                    <span class="tree-worktree">{t("folder.nestedRepo")}</span>
+                  </Show>
                   <Show when={row.entry.dir && !row.entry.symlink ? marks().folders.has(row.entry.path) : marks().files.get(row.entry.path)}>
                     {(mark) => <span class={`tree-mark m-${mark() === true ? "dir" : mark() === "?" ? "new" : mark()}`}>{mark() === true ? "●" : mark()}</span>}
                   </Show>
@@ -2638,7 +2648,13 @@ export default function EditMode(props: Props) {
               >
                 {t("edit.showChanges")}
               </button>
-              <button type="button" class="secondary small-button" title={t("fh.hint")} onClick={() => setHistoryOf(x().path)}>
+              <button
+                type="button"
+                class="secondary small-button"
+                disabled={props.folder}
+                title={props.folder ? t("folder.disabledTip") : t("fh.hint")}
+                onClick={() => setHistoryOf(x().path)}
+              >
                 {t("fh.button")}
               </button>
               <Show when={x().md && !x().link}>

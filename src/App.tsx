@@ -13,6 +13,7 @@ import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
 import DetailPanel from "./ui/DetailPanel";
 import CommitDiff from "./ui/CommitDiff";
 import DiffView from "./ui/DiffView";
+import NoRepo from "./ui/NoRepo";
 import EditMode, { type EditHandle, type FileInfo, fileFormat } from "./ui/EditMode";
 import FileView from "./ui/FileView";
 import GraphCanvas, { type GraphHandle } from "./ui/GraphCanvas";
@@ -266,6 +267,7 @@ export default function App() {
     busy: "error.busy",
     changed: "error.changed",
     "no-worktree": "error.noWorktree",
+    "no-repository": "error.noRepository",
     "not-found": "error.notFound",
     "unreadable-link": "error.unreadableLink",
     io: "error.io",
@@ -384,7 +386,7 @@ export default function App() {
   /// Rereads the worktree list. Only on opening and when the worktrees change — each other worktree costs a `git status`.
   async function refreshWorktrees() {
     const s = summary();
-    if (!s) return setWorktrees([]);
+    if (!s || s.kind === "folder") return setWorktrees([]);
     try {
       const list = await api.worktrees(s.session);
       if (summary()?.session === s.session) setWorktrees(list);
@@ -398,6 +400,14 @@ export default function App() {
   async function refreshWork() {
     const s = summary();
     if (!s) return;
+    // A folder has no status. Coming back to it is when `git init` run outside is checked for, in case the
+    // watcher is off or missed it.
+    if (s.kind === "folder") {
+      setWork(undefined);
+      setBranches(undefined);
+      if (await api.checkRepo(s.session).catch(() => false)) void becameRepo(s.path);
+      return;
+    }
     try {
       adoptWork(await api.status(s.session));
       setBranches(await api.branches(s.session));
@@ -438,8 +448,27 @@ export default function App() {
     });
   }
 
-  /// Opens a repository or worktree. Returns whether it opened.
-  async function open(target: string): Promise<boolean> {
+  /// The mode in use before a folder (no repository) switched to edit mode, given back when a repository opens again,
+  /// unless the mode was changed meanwhile. A folder has only edit mode, but that isn't a choice to remember.
+  let modeBeforeFolder: Mode | undefined;
+  /// Set while `open` itself switches the mode, so that switch isn't taken for the user's choice.
+  let switchingMode = false;
+  const isFolder = () => summary()?.kind === "folder";
+  createEffect(
+    on(
+      () => settings.mode,
+      () => {
+        if (switchingMode) switchingMode = false;
+        else if (isFolder()) modeBeforeFolder = undefined;
+      },
+      { defer: true },
+    ),
+  );
+  /// The folder asked for when a repository above it opened instead, until dismissed.
+  const [openedFrom, setOpenedFrom] = createSignal<{ target: string; rel: string } | undefined>();
+
+  /// Opens a repository, worktree, or a folder git doesn't manage. Returns whether it opened.
+  async function open(target: string, opts: { asFolder?: boolean } = {}): Promise<boolean> {
     if (!target.trim()) return false;
     // Save the text being edited before leaving. Going to another repository closes edit-mode tabs.
     await edit?.flush().catch(fail);
@@ -458,7 +487,8 @@ export default function App() {
           workMode: workMode(),
         });
       }
-      const next = await api.openRepo(target.trim());
+      const entry = settings.repos.find((r) => r.path === target.trim());
+      const next = await api.openRepo(target.trim(), opts.asFolder ?? entry?.asFolder ?? false);
       const view = leaving?.path === next.path ? undefined : views.get(next.path);
       batch(() => {
         setSummary(next);
@@ -477,15 +507,34 @@ export default function App() {
         setWorkMode(view?.workMode ?? false);
         setWorkFile(undefined);
         setShowRepos(false);
+        setOpenedFrom(next.openedFrom ? { target: target.trim(), rel: next.openedFrom } : undefined);
+        if (next.kind === "folder") {
+          if (settings.mode !== "edit") {
+            modeBeforeFolder = settings.mode;
+            switchingMode = true;
+            setSettings("mode", "edit");
+          }
+        } else if (modeBeforeFolder) {
+          if (settings.mode !== modeBeforeFolder) {
+            switchingMode = true;
+            setSettings("mode", modeBeforeFolder);
+          }
+          modeBeforeFolder = undefined;
+        }
       });
       void refreshWork();
       void refreshWorktrees();
+      void refreshHistory();
       setSettings("lastRepo", next.path);
       // A repository and its worktrees are one entry in the list, kept under the main worktree. The entry remembers
       // which worktree was open last, so opening it goes back there.
       const home = next.linked && next.main ? next.main : next.path;
       registerRepo(home);
-      setSettings("repos", (r) => r.path === home, { lastWorktree: home === next.path ? undefined : next.path });
+      setSettings("repos", (r) => r.path === home, {
+        lastWorktree: home === next.path ? undefined : next.path,
+        kind: next.kind === "folder" ? "folder" : undefined,
+        ...(opts.asFolder !== undefined ? { asFolder: opts.asFolder || undefined } : {}),
+      });
       touchRepo(home);
       if (view) {
         // Restore the position after handling the graph switching to the new repository.
@@ -507,6 +556,18 @@ export default function App() {
       return false;
     } finally {
       setBusy(false);
+    }
+  }
+
+  /// `git init` ran in the open folder: open it again, now as a repository. Tabs stay, since the folder is the same.
+  let reopening = false;
+  async function becameRepo(path: string) {
+    if (reopening) return;
+    reopening = true;
+    try {
+      if (await open(path, { asFolder: false })) say(t("folder.becameRepo"));
+    } finally {
+      reopening = false;
     }
   }
 
@@ -1194,6 +1255,14 @@ export default function App() {
     { title: "cmd.zoomIn", icon: "zoomIn", run: zoomIn },
     { title: "cmd.zoomOut", icon: "zoomOut", run: zoomOut },
     { title: "cmd.zoomReset", icon: "zoomReset", run: zoomReset },
+    {
+      title: "cmd.openFolderOnly",
+      icon: "repo",
+      run: () => {
+        const from = openedFrom();
+        if (from) void open(from.target, { asFolder: true });
+      },
+    },
     { title: "cmd.quickOpen", icon: "file", run: () => (setSettings("mode", "edit"), edit?.quickOpen()) },
     { title: "cmd.findInFiles", icon: "search", run: () => (setSettings("mode", "edit"), edit?.find()) },
     { title: "cmd.replaceInFiles", icon: "search", run: () => (setSettings("mode", "edit"), edit?.find(true)) },
@@ -1269,6 +1338,7 @@ export default function App() {
         return void setAuthQueue((queue) => [...queue, { id, kind, text, target, user }]);
       }
       if (!s || event.session !== s.session) return;
+      if (event.type === "folderBecameRepo") return void becameRepo(s.path);
       if (event.type === "workChanged") return void refreshWork();
       if (event.type === "filesChanged") return void edit?.filesChanged(event.dirs);
       if (event.type === "worktreesChanged") {
@@ -1553,6 +1623,13 @@ export default function App() {
             </button>
           )}
         </Show>
+        {/* In the branch button's place, at the same height, so the bar doesn't shift. */}
+        <Show when={isFolder()}>
+          <button type="button" class="secondary branch-button no-git" title={t("folder.noGitTip")} onClick={() => setSettings("mode", "git")}>
+            <Icon name="branch" />
+            <span class="branch-button-name">{t("folder.noGit")}</span>
+          </button>
+        </Show>
         {/* Pull and Auto Pull, on the bar both modes share — pulling from edit mode needs no trip to Git mode.
             Shown whenever a repository is open and disabled where it doesn't apply, so the bar never shifts. */}
         <Show when={summary()}>
@@ -1646,6 +1723,19 @@ export default function App() {
           {flash()}
         </div>
       </Show>
+      <Show when={openedFrom()}>
+        {(from) => (
+          <div class="notice flash opened-from" role="status">
+            <span>{t("folder.openedFrom", { name: summary()?.name ?? "" })}</span>
+            <button type="button" class="quiet" onClick={() => void open(from().target, { asFolder: true })}>
+              {t("folder.openOnly")}
+            </button>
+            <button type="button" class="quiet" aria-label={t("settings.close")} onClick={() => setOpenedFrom(undefined)}>
+              ×
+            </button>
+          </div>
+        )}
+      </Show>
       <Show when={error()}>
         <div class="notice error" role="alert" onClick={() => setError("")}>
           <strong>{t("error.title")}</strong>
@@ -1727,6 +1817,7 @@ export default function App() {
                 onRefreshStatus={() => void refreshWork()}
                 onFile={setEditFile}
                 onOpenWorktree={(path) => void open(path)}
+                folder={s().kind === "folder"}
                 onShowCommit={(id) => (batch(() => (setSettings("mode", "git"), setWorkMode(false))), void jump(id))}
                 onError={fail}
                 onNotice={say}
@@ -1736,6 +1827,7 @@ export default function App() {
               />
             </div>
             <div class="mode-pane" classList={{ hidden: settings.mode !== "git" }}>
+            <Show when={!isFolder()} fallback={<NoRepo onOpenOther={() => setShowRepos(true)} />}>
             <div class="filterbar">
               <span class="field grow" classList={{ active: narrowing() }}>
                 <span class="field-icon" aria-hidden="true">
@@ -2130,12 +2222,13 @@ export default function App() {
                 </Show>
               </div>
             </div>
+            </Show>
             </div>
 
             {/* Both modes share the bottom bar — the zoom buttons must be in the same spot in every mode. */}
             <footer class="hud">
               <span title={s().path}>{s().name}</span>
-              <span>{t(s().loading ? "hud.loading" : "hud.commits", { count: formatNumber(s().commits ?? 0) })}</span>
+              <span>{s().kind === "folder" ? t("folder.badge") : t(s().loading ? "hud.loading" : "hud.commits", { count: formatNumber(s().commits ?? 0) })}</span>
               <span title={`refs ${s().refsMs.toFixed(1)} · walk ${s().walkMs.toFixed(1)} · topo ${s().topoMs.toFixed(1)} · filter ${s().filterMs.toFixed(1)} · layout ${s().layoutMs.toFixed(1)}`}>
                 {t("hud.open", { ms: s().totalMs.toFixed(1) })}
               </span>

@@ -560,7 +560,9 @@ export default function Repos(props: {
                                       </Switch>
                                     }
                                   >
-                                    <span class="repo-branch">{b().branch || b().head}</span>
+                                    <Show when={!b().folder} fallback={<span class="dim">{t("folder.badge")}</span>}>
+                                      <span class="repo-branch">{b().branch || b().head}</span>
+                                    </Show>
                                     <Show when={b().bare}>
                                       <span class="dim">{t("worktree.bare")}</span>
                                     </Show>

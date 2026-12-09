@@ -101,6 +101,10 @@ export interface RepoEntry {
   favorite: boolean;
   /** The worktree of this repository opened last. Opening the entry goes there. Absent for the main one. */
   lastWorktree?: string;
+  /** Opened as a plain folder (no repository) last time. Set again by each open. */
+  kind?: "folder";
+  /** Inside a repository, the user chose to open just this folder. */
+  asFolder?: boolean;
 }
 
 export type Theme = "system" | "light" | "dark";
