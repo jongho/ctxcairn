@@ -43,7 +43,7 @@ const MAX_LINE_BYTES: usize = 5000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
-    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree` · `unsafe-repository` · `no-repository` · `nested-repository` · `submodule`
+    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree` · `unsafe-repository` · `no-repository` · `nested-repository` · `submodule` · `holds-submodule`
     pub code: &'static str,
     pub message: String,
 }
@@ -145,6 +145,15 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         manager.close(session);
         return Ok(Value::Null);
     }
+    if command == "watch_open_files" {
+        #[derive(Deserialize)]
+        struct In {
+            paths: Vec<String>,
+        }
+        let input: In = args(input)?;
+        manager.watch_open_files(session, &input.paths)?;
+        return Ok(Value::Null);
+    }
     if command == "set_work_watch" {
         #[derive(Deserialize)]
         struct In {
@@ -203,7 +212,13 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "push" => crate::remote::push(s, args(input)?),
         "cancel_job" => crate::remote::cancel_job(s),
         "auth_reset_remote" => crate::remote::auth_reset_remote(s, args(input)?),
-        "dir_list" => crate::edit::dir_list(&s.workdir()?, args(input)?),
+        "dir_list" => {
+            let listed = crate::edit::dir_list(&s.workdir()?, args(input)?);
+            if s.nested.take_changed() {
+                s.replan_work_watch();
+            }
+            listed
+        }
         "link_info" => crate::edit::link_info(&s.workdir()?, args(input)?),
         "md_render" => crate::edit::md_render(&s.workdir()?, args(input)?),
         "md_preview" => crate::edit::md_preview(args(input)?),
@@ -221,6 +236,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "file_create" => crate::edit::file_create(&s.workdir()?, args(input)?),
         "file_rename" => crate::edit::file_rename(&s.workdir()?, args(input)?),
         "file_delete" => crate::edit::file_delete(&s.workdir()?, args(input)?),
+        "nested_list" => json(crate::nested::list(&s.workdir()?)),
         "draft_save" => crate::drafts::save(manager, &s.workdir()?, args(input)?),
         "draft_read" => crate::drafts::read(manager, &s.workdir()?, args(input)?),
         "draft_drop" => crate::drafts::drop(manager, &s.workdir()?, args(input)?),
@@ -248,6 +264,7 @@ fn folder_dispatch(manager: &Manager, f: &FolderSession, command: &str, input: V
     match command {
         "summary" => json(f.summary()),
         "dir_list" => crate::edit::dir_list(&w, args(input)?),
+        "nested_list" => json(crate::nested::list(&w)),
         "link_info" => crate::edit::link_info(&w, args(input)?),
         "md_render" => crate::edit::md_render(&w, args(input)?),
         "md_preview" => crate::edit::md_preview(args(input)?),
@@ -662,6 +679,8 @@ fn file_diff(session: &Session, input: DiffIn) -> Api<Value> {
         old_path: change.old_path.clone(),
         status: status_letter(change.status).to_owned(),
         submodule: change.submodule,
+        submodule_old: change.submodule.then(|| change.old_id.filter(|id| !id.is_null()).map(|id| id.to_string())).flatten(),
+        submodule_new: change.submodule.then(|| change.new_id.filter(|id| !id.is_null()).map(|id| id.to_string())).flatten(),
         old_size: blob_size(&repo, change.old_id) as u64,
         new_size: blob_size(&repo, change.new_id) as u64,
         ..Default::default()

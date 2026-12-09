@@ -44,10 +44,15 @@ templates: Array<string>,
  */
 risky: Array<InitRisky>, 
 /**
- * `home` · `root` · `system` · `inside-repo` · `many-files` · `sync-folder`
+ * `home` · `root` · `system` · `inside-repo` · `many-files` · `sync-folder` · `nested-repos`
  */
 warnings: Array<string>, 
 /**
  * Whether the first commit is suggested: no risky files, not too many, and something to commit.
  */
-firstCommit: boolean, };
+firstCommit: boolean, 
+/**
+ * Folders inside holding repositories of their own (relative paths). The new repository won't take their files;
+ * the dialog offers to add them to `.gitignore`.
+ */
+nested: Array<string>, };

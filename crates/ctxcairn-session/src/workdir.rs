@@ -22,6 +22,8 @@ pub(crate) struct Workdir<'a> {
     pub writing: &'a Mutex<()>,
     /// `None` in a plain folder: nothing is recorded there.
     pub oplog: Option<&'a OpLog>,
+    /// Repositories inside the folder, found once and kept.
+    pub nested: &'a crate::nested::Cache,
 }
 
 impl<'a> Workdir<'a> {

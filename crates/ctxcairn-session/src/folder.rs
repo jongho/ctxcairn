@@ -30,16 +30,27 @@ pub struct FolderSession {
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     /// Some folders were left out of the watch because there were too many.
     pub watch_limited: AtomicBool,
+    /// Repositories inside the folder (see `nested`).
+    pub(crate) nested: crate::nested::Cache,
 }
 
 impl FolderSession {
     pub(crate) fn new(id: u32, path: PathBuf) -> Self {
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        Self { id, path, name, writing: Mutex::new(()), open_file: Mutex::new(None), watcher: Mutex::new(None), watch_limited: AtomicBool::new(false) }
+        Self {
+            id,
+            path,
+            name,
+            writing: Mutex::new(()),
+            open_file: Mutex::new(None),
+            watcher: Mutex::new(None),
+            watch_limited: AtomicBool::new(false),
+            nested: Default::default(),
+        }
     }
 
     pub(crate) fn workdir(&self) -> Workdir<'_> {
-        Workdir { root: self.path.clone(), git: None, repo: None, writing: &self.writing, oplog: None }
+        Workdir { root: self.path.clone(), git: None, repo: None, writing: &self.writing, oplog: None, nested: &self.nested }
     }
 
     pub(crate) fn summary(&self) -> Summary {
