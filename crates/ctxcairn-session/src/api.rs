@@ -43,7 +43,7 @@ const MAX_LINE_BYTES: usize = 5000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
-    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree` · `unsafe-repository` · `no-repository`
+    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree` · `unsafe-repository` · `no-repository` · `nested-repository` · `submodule`
     pub code: &'static str,
     pub message: String,
 }
@@ -181,6 +181,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "stage" => crate::work::stage(s, args(input)?),
         "unstage" => crate::work::unstage(s, args(input)?),
         "discard" => crate::work::discard(s, args(input)?),
+        "ignore_nested" => crate::work::ignore_nested(s, args(input)?),
         "apply_lines" => crate::work::apply_lines(s, args(input)?),
         "commit" => crate::work::commit(s, args(input)?),
         "branches" => json(crate::remote::branch_list(s)?),

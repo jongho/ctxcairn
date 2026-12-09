@@ -172,6 +172,8 @@ export const api = {
   stageAll: (session: number) => rpc<WorkStatus>("stage", { session, all: true }),
   unstageAll: (session: number) => rpc<WorkStatus>("unstage", { session, all: true }),
   discard: (session: number, paths: string[]) => rpc<WorkStatus>("discard", { session, paths }),
+  /// Adds a repository of its own inside this one (an untracked `path/`) to the top `.gitignore`.
+  ignoreNested: (session: number, path: string) => rpc<WorkStatus>("ignore_nested", { session, path }),
   applyLines: (
     session: number,
     path: string,

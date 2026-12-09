@@ -403,6 +403,11 @@ pub struct WorkEntry {
     pub old_path: Option<String>,
     /// `A` added · `M` modified · `D` deleted · `R` renamed · `C` copied · `T` type changed · `?` untracked · `U` conflicted
     pub code: String,
+    /// For a submodule: `S` then `C` (points to another commit), `M` (tracked files inside changed), `U` (untracked
+    /// files inside), each `.` when not.
+    pub submodule: Option<String>,
+    /// An untracked folder that is a repository of its own (path ends in `/`). It can't be staged or discarded.
+    pub nested_repo: bool,
 }
 
 /// Whether the repository is in the middle of a merge or rebase.
