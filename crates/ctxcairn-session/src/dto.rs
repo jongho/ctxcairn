@@ -267,7 +267,7 @@ pub struct BinaryInfo {
 #[ts(export)]
 pub struct FileInfo {
     pub path: String,
-    /// `text` · `binary` · `image` · `pdf` · `lfs` · `too-large`
+    /// `text` · `binary` · `image` · `pdf` · `font` · `lfs` · `too-large`
     pub kind: String,
     #[ts(type = "number")]
     pub size: u64,
@@ -277,13 +277,62 @@ pub struct FileInfo {
     pub guessed: bool,
     pub had_errors: bool,
     pub language: Option<String>,
-    /// A `data:` URL for images and PDFs.
+    /// A `data:` URL for images, PDFs, and fonts.
     pub image: Option<String>,
     /// Real size the LFS pointer refers to.
     #[ts(type = "number | null")]
     pub lfs_size: Option<u64>,
     /// Format details for binary (and oversized) files.
     pub binary: Option<BinaryInfo>,
+    /// Names and coverage of a font file. Present even when the font is too large to preview.
+    pub font: Option<FontInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FontInfo {
+    pub format: String,
+    pub family: String,
+    /// The Korean family name, when the font has one that differs. Empty otherwise, like the other names.
+    pub family_ko: String,
+    pub style: String,
+    pub full_name: String,
+    pub version: String,
+    pub designer: String,
+    pub manufacturer: String,
+    pub copyright: String,
+    pub license: String,
+    pub license_url: String,
+    pub glyphs: u32,
+    /// Fonts in a collection; the preview shows the first.
+    pub fonts: u32,
+    /// `installable` · `restricted` · `preview` · `editable`, or empty.
+    pub embedding: String,
+    pub axes: Vec<FontAxis>,
+    pub coverage: Vec<FontCoverage>,
+    pub characters: u32,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FontAxis {
+    pub tag: String,
+    pub name: String,
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FontCoverage {
+    /// `latin` · `jamo` · `ksx1001` · `hangul` · `hanja`
+    pub set: String,
+    pub have: u32,
+    pub total: u32,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

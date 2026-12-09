@@ -2,6 +2,7 @@
 
 use ctxcairn_read::blob::{self, Kind, Source};
 use ctxcairn_read::diff::FileDiff;
+use ctxcairn_read::font;
 use ctxcairn_read::highlight::{self, Highlighter};
 use ctxcairn_read::inspect;
 use ctxcairn_read::text::{self, LineIndex};
@@ -20,6 +21,8 @@ pub struct OpenFile {
     pub had_errors: bool,
     pub highlighter: Option<Highlighter>,
     pub binary: Option<inspect::BinaryInfo>,
+    /// A font's names and coverage, and the MIME type `raw` is loaded as.
+    pub font: Option<(font::Info, &'static str)>,
 }
 
 impl OpenFile {
@@ -41,6 +44,7 @@ impl OpenFile {
             had_errors: false,
             highlighter: None,
             binary: None,
+            font: None,
         };
         match blob.kind {
             Kind::Text => {
@@ -77,6 +81,21 @@ impl OpenFile {
                 file.binary = Some(inspect::inspect(&blob.data));
                 if blob.data.len() <= blob::MAX_PDF_BYTES {
                     file.raw = blob.data;
+                }
+            }
+            // Like a PDF, the info card stays for the footer and for a font the webview refuses.
+            Kind::Font(format) => {
+                file.binary = Some(inspect::inspect(&blob.data));
+                if let Some(info) = font::info(format, &blob.data) {
+                    let loadable = (blob.data.len() <= font::MAX_FONT_BYTES).then(|| font::loadable(format, &blob.data)).flatten();
+                    let mime = match loadable {
+                        Some((bytes, mime)) => {
+                            file.raw = bytes;
+                            mime
+                        }
+                        None => "",
+                    };
+                    file.font = Some((info, mime));
                 }
             }
             Kind::TooLarge if !blob.data.is_empty() => {

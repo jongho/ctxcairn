@@ -28,6 +28,8 @@ pub enum Kind {
     Image { mime: &'static str },
     /// A PDF document, drawn page by page in the view.
     Pdf,
+    /// A font file, shown as type samples.
+    Font(crate::font::Format),
     /// Git LFS pointer. The real content is not in the repository.
     LfsPointer { size: u64 },
     TooLarge,
@@ -108,6 +110,7 @@ pub fn classify(path: &str, data: &[u8]) -> Kind {
     };
     match mime {
         Some(mime) => Kind::Image { mime },
+        None if let Some(format) = crate::font::format(&extension, data) => Kind::Font(format),
         // Known by its header, so a PDF saved under another extension (an Illustrator `.ai` file) is shown too.
         None if data.starts_with(b"%PDF-") => Kind::Pdf,
         None if crate::diff::is_binary(data) => Kind::Binary,
@@ -172,6 +175,9 @@ mod tests {
         assert_eq!(classify("doc.PDF", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), Kind::Pdf);
         assert_eq!(classify("art.ai", b"%PDF-1.5\n"), Kind::Pdf);
         assert_eq!(classify("fake.pdf", b"\x00\x01\x02"), Kind::Binary);
+        assert_eq!(classify("a.TTF", b"\x00\x01\x00\x00\x00\x0e"), Kind::Font(crate::font::Format::TrueType));
+        assert_eq!(classify("a.woff2", b"wOF2\x00\x01\x00\x00"), Kind::Font(crate::font::Format::Woff2));
+        assert_eq!(classify("a.bin", b"\x00\x01\x00\x00\x00\x0e"), Kind::Binary);
         let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12345\n";
         assert_eq!(classify("big.psd", pointer), Kind::LfsPointer { size: 12345 });
     }

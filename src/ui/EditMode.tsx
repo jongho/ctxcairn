@@ -785,8 +785,8 @@ export default function EditMode(props: Props) {
     (x.file?.reason === "binary" ||
     (viewText()?.path === x.path &&
       (viewText()!.data.reason === "binary" || (viewText()!.data.reason === "too-large" && !viewText()!.data.format))) ||
-      (fileKind()?.path === x.path && ["binary", "image", "pdf"].includes(fileKind()!.kind)));
-  /// The view is showing a binary file's info card (not an image or PDF preview). Gets a "Binary file" badge next to the path.
+      (fileKind()?.path === x.path && ["binary", "image", "pdf", "font"].includes(fileKind()!.kind)));
+  /// The view is showing a binary file's info card (not an image, PDF, or font preview). Gets a "Binary file" badge next to the path.
   const isBinaryFile = (x: Tab) => fileKind()?.path === x.path && fileKind()!.kind === "binary";
   const canEdit = (x: Tab) => !x.link && !isBinary(x) && !x.file?.reason && !(viewText()?.path === x.path && viewText()!.data.reason);
   const isEditingMode = (x: Tab) => canEdit(x) && x.mode !== "view";
