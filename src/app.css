@@ -5073,6 +5073,67 @@ kbd {
   font-size: 12px;
 }
 
+.dialog .init-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.dialog .init-field > input {
+  width: 100%;
+}
+
+.init-field input[type="text"],
+.init-field input:not([type]) {
+  font-family: var(--mono);
+}
+
+.init-field .segmented {
+  align-self: flex-start;
+}
+
+.init-path {
+  display: flex;
+  gap: 6px;
+}
+
+.init-path input {
+  flex: 1;
+  min-width: 0;
+}
+
+.init-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.init-chips .on {
+  color: var(--accent-fg, #fff);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.init-repo .notice {
+  margin: 0;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.init-remote summary {
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.init-remote input {
+  width: 100%;
+  margin-top: 4px;
+  font-family: var(--mono);
+}
+
 .worktree-start,
 .worktree-hint {
   margin: 0;

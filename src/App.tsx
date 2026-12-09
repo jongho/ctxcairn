@@ -3,7 +3,7 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { dayBefore, textDates, withoutTokens } from "./searchDates";
 import { latestRelease, newer, type Release } from "./updates";
-import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
+import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, formatBytes, formatNumber, type Language, languages, t } from "./i18n";
 import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type Mode, setSettings, settings, type Theme } from "./settings";
@@ -14,6 +14,8 @@ import DetailPanel from "./ui/DetailPanel";
 import CommitDiff from "./ui/CommitDiff";
 import DiffView from "./ui/DiffView";
 import NoRepo from "./ui/NoRepo";
+import InitRepo from "./ui/InitRepo";
+import NewFolder from "./ui/NewFolder";
 import EditMode, { type EditHandle, type FileInfo, fileFormat } from "./ui/EditMode";
 import FileView from "./ui/FileView";
 import GraphCanvas, { type GraphHandle } from "./ui/GraphCanvas";
@@ -167,6 +169,9 @@ export default function App() {
   const [ops, setOps] = createSignal<OpHistory>();
   const [showHistory, setShowHistory] = createSignal(false);
   const [showRepos, setShowRepos] = createSignal(false);
+  /// The folder the "Make a Git repository" dialog is open for.
+  const [initFor, setInitFor] = createSignal<string>();
+  const [newFolder, setNewFolder] = createSignal(false);
   const [showKeys, setShowKeys] = createSignal(false);
   const [showBranches, setShowBranches] = createSignal(false);
   // Time taken to open (switch to) the repository. Shown in the bottom bar.
@@ -569,6 +574,30 @@ export default function App() {
     } finally {
       reopening = false;
     }
+  }
+
+  /// A folder was made a repository: open it as one. With a first commit, Git mode shows it; without, the working
+  /// changes wait to be committed. A step that failed after `git init` is reported, the repository stays.
+  async function initDone(result: InitResult) {
+    setInitFor(undefined);
+    setSettings("repos", (r) => r.path === result.path, { kind: undefined, asFolder: undefined });
+    if (!(await open(result.path, { asFolder: false }))) return;
+    batch(() => {
+      setSettings("mode", "git");
+      setWorkMode(!result.committed);
+    });
+    if (result.committed) requestAnimationFrame(() => graph?.select(0, "center"));
+    if (result.failedStep) {
+      const key = `init.failedStep.${result.failedStep}` as MessageKey;
+      setError(`${t(key)}\n\n${result.message ?? ""}`);
+    }
+  }
+
+  async function folderMade(path: string, repo: boolean, parent: string) {
+    setNewFolder(false);
+    setSettings("lastParent", parent);
+    await open(path, { asFolder: false });
+    if (repo) setSettings("mode", "git");
   }
 
   /// Opens a repository-list entry, or a path remembered as last opened. A worktree that no longer opens (removed
@@ -1256,6 +1285,15 @@ export default function App() {
     { title: "cmd.zoomOut", icon: "zoomOut", run: zoomOut },
     { title: "cmd.zoomReset", icon: "zoomReset", run: zoomReset },
     {
+      title: "cmd.initRepo",
+      icon: "repo",
+      run: () => {
+        const s = summary();
+        if (s?.kind === "folder") setInitFor(s.path);
+      },
+    },
+    { title: "cmd.newFolder", icon: "repo", run: () => setNewFolder(true) },
+    {
       title: "cmd.openFolderOnly",
       icon: "repo",
       run: () => {
@@ -1625,7 +1663,7 @@ export default function App() {
         </Show>
         {/* In the branch button's place, at the same height, so the bar doesn't shift. */}
         <Show when={isFolder()}>
-          <button type="button" class="secondary branch-button no-git" title={t("folder.noGitTip")} onClick={() => setSettings("mode", "git")}>
+          <button type="button" class="secondary branch-button no-git" title={t("folder.noGitTip")} onClick={() => setInitFor(summary()!.path)}>
             <Icon name="branch" />
             <span class="branch-button-name">{t("folder.noGit")}</span>
           </button>
@@ -1757,6 +1795,9 @@ export default function App() {
               <p>
                 <button type="button" onClick={() => setShowRepos(true)}>
                   {t("welcome.open")}
+                </button>{" "}
+                <button type="button" class="secondary" onClick={() => setNewFolder(true)}>
+                  {t("welcome.newFolder")}
                 </button>
               </p>
               <h3 class="settings-section">{t("welcome.recent")}</h3>
@@ -1827,7 +1868,7 @@ export default function App() {
               />
             </div>
             <div class="mode-pane" classList={{ hidden: settings.mode !== "git" }}>
-            <Show when={!isFolder()} fallback={<NoRepo onOpenOther={() => setShowRepos(true)} />}>
+            <Show when={!isFolder()} fallback={<NoRepo onOpenOther={() => setShowRepos(true)} onInit={() => setInitFor(s().path)} />}>
             <div class="filterbar">
               <span class="field grow" classList={{ active: narrowing() }}>
                 <span class="field-icon" aria-hidden="true">
@@ -2065,38 +2106,53 @@ export default function App() {
                         </div>
                       )}
                     </Show>
-                    <GraphCanvas
-                      summary={s()}
-                      hits={hits()}
-                      // When the user picks a commit, leave the working-changes screen. Restoring a selection doesn't switch screens.
-                      onSelect={(row, restored) => batch(() => (setSelected(row), row && !restored && (setWorkMode(false), setBottomClosed(false))))}
-                      onDrawMs={setDrawMs}
-                      handle={(h) => (graph = h)}
-                      onContext={(row, event) =>
-                        openMenu(event, [
-                          // Switch straight to a branch on this commit.
-                          ...row.refs
-                            // Switching to the current branch, or the remote branch it tracks, changes nothing.
-                            .filter((r) => r.kind !== "tag" && !r.head && r.name !== work()?.upstream)
-                            .map((r) => {
-                              // Another worktree's HEAD, or a branch checked out there: go to that worktree instead.
-                              const elsewhere = r.worktree;
-                              return elsewhere && (r.kind === "worktree" || r.kind === "branch")
-                                ? { label: t("worktree.openNamed", { name: elsewhere.split(/[\\/]/).filter(Boolean).pop() ?? elsewhere }), run: (): void => void open(elsewhere) }
-                                : { label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches() || !work(), run: (): void => branchActions.switchTo(r.name) };
-                            }),
-                          { label: t("menu.newBranchHere"), disabled: !branches() || !work() || !settings.showSidebar, run: () => sidebar?.beginCreate() },
-                          {
-                            label: t("worktree.newHere"),
-                            disabled: !branches(),
-                            run: () => worktreeActions.create({ mode: "new", start: row.id, startLabel: row.id.slice(0, 8) }),
-                          },
-                          null,
-                          { label: t("menu.copyId"), run: () => copyText(row.id) },
-                          { label: t("menu.copySubject"), run: () => copyText(row.subject) },
-                        ])
+                    {/* A repository with no commits yet (just made with `git init`) has nothing to draw. */}
+                    <Show
+                      when={s().commits !== 0 || s().loading}
+                      fallback={
+                        <div class="empty">
+                          <p>{t("graph.noCommits")}</p>
+                          <p>
+                            <button type="button" class="secondary small-button" onClick={() => setWorkMode(true)}>
+                              {t("graph.noCommitsAction")}
+                            </button>
+                          </p>
+                        </div>
                       }
-                    />
+                    >
+                      <GraphCanvas
+                        summary={s()}
+                        hits={hits()}
+                        // When the user picks a commit, leave the working-changes screen. Restoring a selection doesn't switch screens.
+                        onSelect={(row, restored) => batch(() => (setSelected(row), row && !restored && (setWorkMode(false), setBottomClosed(false))))}
+                        onDrawMs={setDrawMs}
+                        handle={(h) => (graph = h)}
+                        onContext={(row, event) =>
+                          openMenu(event, [
+                            // Switch straight to a branch on this commit.
+                            ...row.refs
+                              // Switching to the current branch, or the remote branch it tracks, changes nothing.
+                              .filter((r) => r.kind !== "tag" && !r.head && r.name !== work()?.upstream)
+                              .map((r) => {
+                                // Another worktree's HEAD, or a branch checked out there: go to that worktree instead.
+                                const elsewhere = r.worktree;
+                                return elsewhere && (r.kind === "worktree" || r.kind === "branch")
+                                  ? { label: t("worktree.openNamed", { name: elsewhere.split(/[\\/]/).filter(Boolean).pop() ?? elsewhere }), run: (): void => void open(elsewhere) }
+                                  : { label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches() || !work(), run: (): void => branchActions.switchTo(r.name) };
+                              }),
+                            { label: t("menu.newBranchHere"), disabled: !branches() || !work() || !settings.showSidebar, run: () => sidebar?.beginCreate() },
+                            {
+                              label: t("worktree.newHere"),
+                              disabled: !branches(),
+                              run: () => worktreeActions.create({ mode: "new", start: row.id, startLabel: row.id.slice(0, 8) }),
+                            },
+                            null,
+                            { label: t("menu.copyId"), run: () => copyText(row.id) },
+                            { label: t("menu.copySubject"), run: () => copyText(row.subject) },
+                          ])
+                        }
+                      />
+                    </Show>
                   </div>
                   <Show when={settings.showDetail}>
                     <div class="splitter v" onPointerDown={drag("detailWidth", "x", -1, 240, 720)} />
@@ -2350,8 +2406,22 @@ export default function App() {
           onOpen={(p) => void openEntry(p)}
           onOpenWorktree={(p) => void open(p)}
           onNewWorktree={branches() ? () => (setShowRepos(false), worktreeActions.create({ mode: "new" })) : undefined}
+          onInit={(path) => (setShowRepos(false), setInitFor(path))}
+          onNewFolder={() => (setShowRepos(false), setNewFolder(true))}
           onClose={() => setShowRepos(false)}
           onError={fail}
+        />
+      </Show>
+      <Show when={initFor()}>
+        {(path) => <InitRepo path={path()} onDone={(r) => void initDone(r)} onError={fail} onClose={() => setInitFor(undefined)} />}
+      </Show>
+      <Show when={newFolder()}>
+        <NewFolder
+          parent={settings.lastParent || summary()?.path.replace(/[\\/][^\\/]+[\\/]?$/, "") || ""}
+          git={gitInfo()?.found !== false}
+          onCreated={(path, repo, parent) => void folderMade(path, repo, parent)}
+          onError={fail}
+          onClose={() => setNewFolder(false)}
         />
       </Show>
       <Show when={showHistory() && ops()}>

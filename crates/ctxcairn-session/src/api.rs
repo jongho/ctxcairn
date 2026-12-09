@@ -108,6 +108,16 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
     if command == "git_locate" {
         return json(git_locate(args(input)?));
     }
+    // Need no session: they work from a path, for folders that aren't open too.
+    if command == "init_preview" {
+        return crate::init::preview(args(input)?);
+    }
+    if command == "repo_init" {
+        return crate::init::init(manager, args(input)?);
+    }
+    if command == "folder_create" {
+        return crate::init::folder_create(args(input)?);
+    }
     if command == "draft_usage" {
         return crate::drafts::usage(manager);
     }
