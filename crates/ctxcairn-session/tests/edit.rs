@@ -924,3 +924,35 @@ fn only_existing_paths_inside_the_working_folder_get_a_local_path() {
     assert_eq!(r.call("local_path", json!({ "path": "../x.txt" })).unwrap_err().code, "bad-request");
     assert_eq!(r.call("local_path", json!({ "path": ".git/config" })).unwrap_err().code, "bad-request");
 }
+
+#[cfg(unix)]
+#[test]
+fn replacing_goes_on_past_a_file_it_cannot_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = open("e-replace-locked");
+    r.put("a.txt", b"apple\n");
+    r.put("locked/b.txt", b"apple\n");
+    r.put("c.txt", b"apple\n");
+    let locked = r.fixture.dir.join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let done = r.call("replace_in_files", json!({ "query": "apple", "replacement": "pear", "paths": ["a.txt", "locked/b.txt", "c.txt"] }));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let done = done.unwrap();
+    assert_eq!(done["total"], 2, "{done}");
+    assert_eq!(done["skipped"][0]["path"], "locked/b.txt");
+    assert_eq!((r.bytes("a.txt"), r.bytes("locked/b.txt"), r.bytes("c.txt")), (b"pear\n".to_vec(), b"apple\n".to_vec(), b"pear\n".to_vec()));
+    let history = r.call("op_history", json!({})).unwrap().to_string();
+    assert!(history.contains("file-replace"), "{history}");
+}
+
+#[cfg(unix)]
+#[test]
+fn renaming_never_replaces_a_link_that_points_nowhere() {
+    let r = open("e-rename-link");
+    r.put("draft.md", b"draft\n");
+    std::os::unix::fs::symlink("missing-target.md", r.fixture.dir.join("notes.md")).unwrap();
+    let err = r.call("file_rename", json!({ "from": "draft.md", "to": "notes.md" })).unwrap_err();
+    assert_eq!(err.code, "bad-request");
+    assert!(std::fs::symlink_metadata(r.fixture.dir.join("notes.md")).unwrap().file_type().is_symlink());
+    assert_eq!(r.bytes("draft.md"), b"draft\n");
+}

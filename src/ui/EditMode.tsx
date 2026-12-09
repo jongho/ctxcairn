@@ -1234,7 +1234,15 @@ export default function EditMode(props: Props) {
         body: t("edit.unsavedBody", { path: x.path }),
         ok: t("edit.discard"),
         run: () => closeTab(tabs.findIndex((y) => y.path === x.path), true),
-        alt: { label: t("edit.saveAndClose"), run: () => void save(x.path).then(() => closeTab(tabs.findIndex((y) => y.path === x.path), true)) },
+        // Closes only once saved: a failed save (changed on disk, unwritable characters) leaves the tab and its edits.
+        alt: {
+          label: t("edit.saveAndClose"),
+          run: () =>
+            void save(x.path).then(() => {
+              const now = tabs.findIndex((y) => y.path === x.path);
+              if (now >= 0 && !tabs[now].dirty) closeTab(now, true);
+            }),
+        },
       });
     }
     window.clearTimeout(timers.get(x.path));
@@ -1759,7 +1767,10 @@ export default function EditMode(props: Props) {
       run: async (name) => {
         if (name === entry.path) return;
         // Save any text being edited first. Otherwise it would be saved under the old name, leaving two files.
-        for (const x of tabs) if (x.dirty && (x.path === entry.path || x.path.startsWith(`${entry.path}/`))) await save(x.path);
+        const inside = (path: string) => path === entry.path || path.startsWith(`${entry.path}/`);
+        for (const x of tabs) if (x.dirty && inside(x.path)) await save(x.path);
+        // A save that failed has put up its own prompt; renaming now would reopen the tab from disk and lose the edits.
+        if (tabs.some((x) => x.dirty && inside(x.path))) return;
         await api.fileRename(props.session, entry.path, name);
         // An open tab follows to the new name.
         for (const x of [...tabs]) {

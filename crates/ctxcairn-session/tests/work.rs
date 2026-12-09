@@ -473,3 +473,21 @@ fn a_held_lock_is_reported_as_such() {
     assert_eq!(err.code, "lock-held", "{}", err.message);
     r.call("stage", json!({ "paths": ["locked.txt"] })).unwrap();
 }
+
+#[test]
+fn all_changes_are_staged_past_the_list_limit_and_a_long_command_line() {
+    let r = open("w-all");
+    let dir = r.fixture.dir.join("many-new-files-with-rather-long-names-to-fill-the-command-line");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..2500 {
+        std::fs::write(dir.join(format!("generated-output-file-number-{i:05}.txt")), "x\n").unwrap();
+    }
+    let before = r.call("status", json!({})).unwrap();
+    assert_eq!(before["untracked"].as_array().unwrap().len(), 2000, "the list stops at its limit");
+    let staged = r.call("stage", json!({ "all": true })).unwrap();
+    assert!(staged["stagedTotal"].as_u64().unwrap() >= 2500, "{}", staged["stagedTotal"]);
+    assert_eq!(staged["untrackedTotal"], 0);
+    let unstaged = r.call("unstage", json!({ "all": true })).unwrap();
+    assert_eq!(unstaged["stagedTotal"], 0);
+    assert!(r.call("stage", json!({ "paths": [] })).is_err());
+}

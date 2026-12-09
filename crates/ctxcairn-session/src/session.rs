@@ -233,14 +233,28 @@ impl Session {
         let hidden = self.hidden.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let known = self.known.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let loader = Loader::new(self.repo.to_thread_local(), &hidden, known)?;
-        {
+        let before = {
             let mut last = self.fingerprint.lock().unwrap_or_else(|e| e.into_inner());
             if *last == loader.fingerprint() {
                 return Ok(None); // a change unrelated to the graph, such as only the index changing
             }
-            *last = loader.fingerprint();
+            std::mem::replace(&mut *last, loader.fingerprint())
+        };
+        self.reload_or_forget(loader, None, before).map(Some)
+    }
+
+    /// Reloads; if that fails, puts the previous fingerprint back, so the next check sees the change again instead of
+    /// taking it as already shown.
+    fn reload_or_forget(&self, loader: Loader, filter: Option<Filter>, before: u64) -> Result<Arc<Snapshot>> {
+        let now = loader.fingerprint();
+        let result = self.reload(loader, filter);
+        if result.is_err() {
+            let mut last = self.fingerprint.lock().unwrap_or_else(|e| e.into_inner());
+            if *last == now {
+                *last = before;
+            }
         }
-        self.reload(loader, None).map(Some)
+        result
     }
 
     fn rebuild(&self, reload: bool, filter: Option<Filter>) -> Result<Arc<Snapshot>> {
@@ -248,8 +262,8 @@ impl Session {
             let hidden = self.hidden.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let known = self.known.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let loader = Loader::new(self.repo.to_thread_local(), &hidden, known)?;
-            *self.fingerprint.lock().unwrap_or_else(|e| e.into_inner()) = loader.fingerprint();
-            return self.reload(loader, filter);
+            let before = std::mem::replace(&mut *self.fingerprint.lock().unwrap_or_else(|e| e.into_inner()), loader.fingerprint());
+            return self.reload_or_forget(loader, filter, before);
         }
         let started = Instant::now();
         let _installing = self.installing.lock().unwrap_or_else(|e| e.into_inner());
@@ -423,6 +437,7 @@ impl Session {
         let others = worktrees_dir.clone();
         // A linked worktree's own git folder sits among the others but is this session's.
         let own = (own_dir != common_dir).then(|| own_dir.clone());
+        let objects = common_dir.join("objects");
         let handler = move |event: notify::Result<notify::Event>| {
             let Ok(event) = event else { return };
             // Reads are not changes. Checking refs after an event opens them, which would otherwise set off another check.
@@ -436,8 +451,9 @@ impl Session {
                     continue;
                 }
                 let s = p.to_string_lossy();
-                // Lock files and the object store are unrelated to the graph and noisy.
-                if s.ends_with(".lock") || s.contains("/objects/") || s.contains("\\objects\\") {
+                // Lock files and the object store are unrelated to the graph and noisy. Only the store itself: a branch or
+                // remote can be named `objects` too (`refs/heads/objects/…`).
+                if s.ends_with(".lock") || p.starts_with(&objects) {
                     continue;
                 }
                 let change = if p == &others {

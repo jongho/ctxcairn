@@ -168,6 +168,9 @@ export const api = {
     rpc<FileDiffDto>("text_diff", { session, ...input }),
   stage: (session: number, paths: string[]) => rpc<WorkStatus>("stage", { session, paths }),
   unstage: (session: number, paths: string[]) => rpc<WorkStatus>("unstage", { session, paths }),
+  /// Every change, including those past the list's limit (conflicts excepted).
+  stageAll: (session: number) => rpc<WorkStatus>("stage", { session, all: true }),
+  unstageAll: (session: number) => rpc<WorkStatus>("unstage", { session, all: true }),
   discard: (session: number, paths: string[]) => rpc<WorkStatus>("discard", { session, paths }),
   applyLines: (
     session: number,
