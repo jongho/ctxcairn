@@ -171,3 +171,25 @@ fn new_folders_are_checked_and_never_replace_one() {
         assert_eq!(error.code, "bad-request", "{name:?}");
     }
 }
+
+#[test]
+fn the_first_commit_leaves_repositories_inside_out() {
+    let plain = Plain::new("nested");
+    plain.put("notes.md", b"# Notes\n");
+    plain.put("clones/tool/readme.md", b"tool\n");
+    let tool = plain.dir.join("clones/tool");
+    let ok = std::process::Command::new("git").args(["init", "-q"]).current_dir(&tool).status().unwrap().success();
+    assert!(ok);
+    let manager = Manager::new(|_| {});
+    let made = dispatch(
+        &manager,
+        "repo_init",
+        json!({ "path": plain.dir, "branch": "main", "identity": HANA(), "firstCommit": { "message": "Start" } }),
+    )
+    .unwrap();
+    assert_eq!(made["committed"], true, "{made}");
+    let tracked = plain.git(&["ls-files", "-s"]);
+    assert!(tracked.contains("\tnotes.md"), "{tracked}");
+    assert!(!tracked.contains("clones/tool"), "no gitlink for the repository inside: {tracked}");
+    assert!(tool.join(".git").is_dir());
+}

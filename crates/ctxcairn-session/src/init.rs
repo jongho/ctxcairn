@@ -239,6 +239,18 @@ pub(crate) fn gitignore_text(existing: Option<&str>, templates: &[String], ignor
     Some(if crlf { text.replace("\r\n", "\n").replace('\n', "\r\n") } else { text })
 }
 
+/// Stages everything for the first commit except folders that hold repositories of their own. Plain `git add -A`
+/// would record each of those as a gitlink: an embedded repository nobody else can check out.
+fn stage_all(git: &Git) -> Result<ctxcairn_write::git::Output, ctxcairn_write::GitError> {
+    let nested: Vec<String> = ctxcairn_write::status::read(git)
+        .map(|s| s.untracked.into_iter().filter(|e| e.nested_repo).map(|e| e.path).collect())
+        .unwrap_or_default();
+    let excludes: Vec<String> = nested.iter().map(|p| format!(":(exclude,literal){}", p.trim_end_matches('/'))).collect();
+    let mut args = vec!["add", "-A", "--", "."];
+    args.extend(excludes.iter().map(String::as_str));
+    git.run(&args, None)
+}
+
 /// A `.gitignore` larger than this is left as it is rather than read and rewritten.
 const MAX_GITIGNORE_BYTES: u64 = 1024 * 1024;
 
@@ -306,7 +318,7 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
         && let Some(first) = &input.first_commit
     {
         let message = if first.message.trim().is_empty() { "Initial commit" } else { first.message.trim() };
-        match git.run(&["add", "-A"], None).and_then(|_| git.run(&["commit", "-q", "-m", message], None)) {
+        match stage_all(&git).and_then(|_| git.run(&["commit", "-q", "-m", message], None)) {
             Ok(_) => committed = true,
             Err(e) => failed = Some(("commit", e.to_string())),
         }

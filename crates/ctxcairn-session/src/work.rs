@@ -28,7 +28,13 @@ pub(crate) fn runner(session: &Session) -> Api<&Git> {
 fn entries(list: &[Entry]) -> Vec<WorkEntry> {
     list.iter()
         .take(MAX_ENTRIES)
-        .map(|e| WorkEntry { path: e.path.clone(), old_path: e.old_path.clone(), code: e.code.to_string() })
+        .map(|e| WorkEntry {
+            path: e.path.clone(),
+            old_path: e.old_path.clone(),
+            code: e.code.to_string(),
+            submodule: e.submodule.clone(),
+            nested_repo: e.nested_repo,
+        })
         .collect()
 }
 
@@ -294,6 +300,68 @@ fn checked(paths: &[String]) -> Api<()> {
     Ok(())
 }
 
+/// Refuses a path that is, or is inside, a folder holding a repository of its own that this repository doesn't track
+/// as a submodule. `git add` would record such a folder as a gitlink, an embedded repository nobody else can check
+/// out, and `git clean -f` silently leaves it be. The status is read only when a path passes a `.git` on its way.
+fn no_nested_repo(git: &Git, now: Option<&status::Status>, paths: &[String]) -> Api<()> {
+    let root = git.workdir();
+    // Per path, the depths (1 = first component) of folders on its way that hold a `.git`.
+    let hits: Vec<(&String, Vec<usize>)> = paths
+        .iter()
+        .map(|path| {
+            let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+            let depths = (1..=parts.len()).filter(|&d| root.join(parts[..d].join("/")).join(".git").exists()).collect();
+            (path, depths)
+        })
+        .collect();
+    if hits.iter().all(|(_, d)| d.is_empty()) {
+        return Ok(());
+    }
+    let read;
+    let now = match now {
+        Some(now) => now,
+        None => {
+            read = status::read(git).map_err(git_error)?;
+            &read
+        }
+    };
+    for (path, depths) in hits {
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        // A folder on the way with a `.git` of its own (inside a submodule too: its files are its repository's), or the
+        // path itself when it is such a folder but not one of our submodules.
+        let refused = depths.iter().any(|&d| d < parts.len() || !tracked_gitlink(git, now, &parts[..d].join("/")));
+        if refused {
+            return Err(ApiError::new(
+                "nested-repository",
+                format!("{path} is a separate git repository: open it on its own, add it as a submodule, or ignore it"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `rel` is a submodule: a gitlink in the index (or one the status lists as changed or staged).
+fn tracked_gitlink(git: &Git, now: &status::Status, rel: &str) -> bool {
+    if now.staged.iter().chain(&now.unstaged).any(|e| e.submodule.is_some() && e.path == rel) {
+        return true;
+    }
+    git.run(&["--literal-pathspecs", "ls-files", "-s", "--", rel], None)
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).lines().any(|l| l.starts_with("160000 ")))
+}
+
+/// Refuses a submodule. Taking one back to the commit recorded for it would change the submodule's own repository.
+fn no_submodule(git: &Git, now: &status::Status, paths: &[String]) -> Api<()> {
+    let root = git.workdir();
+    let submodule = |p: &String| {
+        let rel = p.trim_end_matches('/');
+        root.join(rel).join(".git").exists() && tracked_gitlink(git, now, rel)
+    };
+    if let Some(path) = paths.iter().find(|p| submodule(p)) {
+        return Err(ApiError::new("submodule", format!("{path} is a submodule: open it to discard changes inside it")));
+    }
+    Ok(())
+}
+
 /// The paths an "all" request means: every entry of the lists, with a rename's old path too.
 fn all_paths<'a>(lists: impl IntoIterator<Item = &'a Vec<status::Entry>>) -> Vec<String> {
     let mut paths: Vec<String> =
@@ -306,12 +374,16 @@ fn all_paths<'a>(lists: impl IntoIterator<Item = &'a Vec<status::Entry>>) -> Vec
 pub fn stage(session: &Session, mut input: PathsIn) -> Api<Value> {
     let git = runner(session)?;
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let mut now = None;
     if input.all {
-        // Conflicted files stay out: staging one marks it resolved.
-        let now = status::read(git).map_err(git_error)?;
-        input.paths = all_paths([&now.unstaged, &now.untracked]);
+        // Conflicted files stay out: staging one marks it resolved. So do repositories of their own (see `no_nested_repo`).
+        let read = status::read(git).map_err(git_error)?;
+        let untracked: Vec<status::Entry> = read.untracked.iter().filter(|e| !e.nested_repo).cloned().collect();
+        input.paths = all_paths([&read.unstaged, &untracked]);
+        now = Some(read);
     }
     checked(&input.paths)?;
+    no_nested_repo(git, now.as_ref(), &input.paths)?;
     let before = Before::take(git);
     // -A is needed so deletions of removed files are staged too.
     // Recorded even if a later run of a long list failed: the earlier runs changed the index, and undo must see that.
@@ -381,6 +453,8 @@ pub fn discard(session: &Session, input: PathsIn) -> Api<Value> {
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
     let before = Before::take(git);
     let all = status::read(git).map_err(git_error)?;
+    no_nested_repo(git, Some(&all), &input.paths)?;
+    no_submodule(git, &all, &input.paths)?;
     let (untracked, tracked): (Vec<String>, Vec<String>) =
         input.paths.iter().cloned().partition(|p| all.untracked.iter().any(|e| &e.path == p));
     let mut done = Ok(());
@@ -393,6 +467,57 @@ pub fn discard(session: &Session, input: PathsIn) -> Api<Value> {
     record(session, "discard", &input.paths, before, true, summarize(&input.paths));
     done?;
     status(session)
+}
+
+#[derive(Deserialize)]
+pub struct IgnoreIn {
+    path: String,
+}
+
+/// Adds a repository of its own inside this one to the top `.gitignore`, so it stops showing as an untracked change.
+/// Like saving a file in edit mode, this isn't an operation of the log.
+pub fn ignore_nested(session: &Session, input: IgnoreIn) -> Api<Value> {
+    let git = runner(session)?;
+    let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let now = status::read(git).map_err(git_error)?;
+    let rel = input.path.trim_end_matches('/');
+    if !now.untracked.iter().any(|e| e.nested_repo && e.path.trim_end_matches('/') == rel) {
+        return Err(ApiError::new("bad-request", format!("{} is not a repository inside this one", input.path)));
+    }
+    let file = git.workdir().join(".gitignore");
+    let meta = std::fs::symlink_metadata(&file).ok();
+    // A link or anything but a regular file is left alone: writing would go wherever it points.
+    if meta.as_ref().is_some_and(|m| !m.is_file()) {
+        return Err(ApiError::new("bad-request", ".gitignore is not a regular file"));
+    }
+    let mut text = match meta {
+        Some(_) => std::fs::read(&file).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| ApiError::new("io", e.to_string()))?,
+        None => String::new(),
+    };
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push_str(newline);
+    }
+    text.push_str(&ignore_line(rel));
+    text.push_str(newline);
+    crate::edit::write_atomic(&file, text.as_bytes()).map_err(|e| ApiError::new("io", e.to_string()))?;
+    status(session)
+}
+
+/// A `.gitignore` line matching exactly the folder `rel` (relative to the top): anchored with a leading `/` (which also
+/// keeps a leading `#` or `!` from meaning a comment or a negation), a trailing `/` for folders only, and the wildcard
+/// characters escaped.
+fn ignore_line(rel: &str) -> String {
+    let mut line = String::from("/");
+    for c in rel.chars() {
+        if matches!(c, '*' | '?' | '[' | '\\') {
+            line.push('\\');
+        }
+        line.push(c);
+    }
+    // Also keeps a name ending in spaces whole: trailing spaces are dropped only at the end of the line.
+    line.push('/');
+    line
 }
 
 #[derive(Deserialize)]

@@ -4,4 +4,13 @@ export type WorkEntry = { path: string, oldPath: string | null,
 /**
  * `A` added · `M` modified · `D` deleted · `R` renamed · `C` copied · `T` type changed · `?` untracked · `U` conflicted
  */
-code: string, };
+code: string, 
+/**
+ * For a submodule: `S` then `C` (points to another commit), `M` (tracked files inside changed), `U` (untracked
+ * files inside), each `.` when not.
+ */
+submodule: string | null, 
+/**
+ * An untracked folder that is a repository of its own (path ends in `/`). It can't be staged or discarded.
+ */
+nestedRepo: boolean, };

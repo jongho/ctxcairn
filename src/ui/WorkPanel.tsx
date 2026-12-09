@@ -26,7 +26,12 @@ interface Props {
   menu: (event: MouseEvent, items: (MenuItem | null)[]) => void;
   /** Opens this file in edit mode. */
   onOpenInEdit?: (path: string) => void;
+  /** Opens a repository inside this one (a submodule or one of its own), by its path relative to the top. */
+  onOpenNested?: (path: string) => void;
 }
+
+/// A submodule with changes in the working folder: discarding them would change the submodule's own repository.
+const lockedSubmodule = (e: WorkEntry) => !!e.submodule;
 
 export default function WorkPanel(props: Props) {
   const [message, setMessage] = createSignal("");
@@ -48,7 +53,9 @@ export default function WorkPanel(props: Props) {
 
   const pending = () => [...props.status.conflicted, ...props.status.unstaged, ...props.status.untracked];
   /// Staging a conflicted file means "resolved". It must be resolved in the conflict screen, so it isn't touched here.
-  const stageable = () => [...props.status.unstaged, ...props.status.untracked];
+  /// A repository of its own inside this one is never staged (it would go in as an embedded repository).
+  const stageable = () => [...props.status.unstaged, ...props.status.untracked.filter((e) => !e.nestedRepo)];
+  const nestedCount = () => props.status.untracked.filter((e) => e.nestedRepo).length;
   const pendingTotal = () => props.status.conflicted.length + props.status.unstagedTotal + props.status.untrackedTotal;
 
   /// Wraps calls that change the repository — one at a time, sending up the new status when done.
@@ -65,6 +72,11 @@ export default function WorkPanel(props: Props) {
   }
 
   const stage = (paths: string[]) => change(() => api.stage(props.session, paths));
+  async function stageAll() {
+    const skipped = nestedCount();
+    await change(() => api.stageAll(props.session));
+    if (skipped > 0) setDone(t("work.stageAllSkipped", { count: skipped }));
+  }
   const unstage = (paths: string[]) => change(() => api.unstage(props.session, paths));
 
   function discard(entries: WorkEntry[]) {
@@ -77,6 +89,8 @@ export default function WorkPanel(props: Props) {
       run: () => void change(() => api.discard(props.session, entries.map((e) => e.path))),
     });
   }
+
+  const ignoreNested = (path: string) => change(() => api.ignoreNested(props.session, path));
 
   async function toggleAmend(on: boolean) {
     setAmend(on);
@@ -110,14 +124,24 @@ export default function WorkPanel(props: Props) {
   /// Context menu for an entry. Conflicted files must be resolved in the conflict screen, so stage and discard aren't offered.
   function entryMenu(event: MouseEvent, entry: WorkEntry, staged: boolean) {
     const items: (MenuItem | null)[] = [{ label: t("menu.viewDiff"), run: () => props.onSelect({ path: entry.path, staged }) }];
-    // A deleted file isn't in the working folder, so there's nothing to open.
-    if (props.onOpenInEdit) items.push({ label: t("menu.openInEdit"), disabled: entry.code[0] === "D", run: () => props.onOpenInEdit?.(entry.path) });
+    const nested = entry.nestedRepo || !!entry.submodule;
+    // A deleted file isn't in the working folder, so there's nothing to open. A repository isn't a file to edit.
+    if (props.onOpenInEdit) {
+      items.push({ label: t("menu.openInEdit"), disabled: entry.code[0] === "D" || nested, run: () => props.onOpenInEdit?.(entry.path) });
+    }
+    if (nested && props.onOpenNested) items.push({ label: t("folder.openNested"), run: () => props.onOpenNested?.(entry.path.replace(/\/$/, "")) });
+    if (entry.nestedRepo) items.push({ label: t("work.ignoreNested"), disabled: busy(), run: () => void ignoreNested(entry.path) });
     if (entry.code !== "U") {
       items.push(null);
       if (staged) items.push({ label: t("work.unstage"), disabled: busy(), run: () => void unstage([entry.path]) });
       else {
-        items.push({ label: t("work.stage"), disabled: busy(), run: () => void stage([entry.path]) });
-        items.push({ label: t("work.discard"), disabled: busy(), danger: true, run: () => discard([entry]) });
+        items.push({ label: t("work.stage"), disabled: busy() || entry.nestedRepo, run: () => void stage([entry.path]) });
+        items.push({
+          label: t("work.discard"),
+          disabled: busy() || entry.nestedRepo || lockedSubmodule(entry),
+          danger: true,
+          run: () => discard([entry]),
+        });
       }
     }
     items.push(null, { label: t("menu.copyPath"), run: () => copyText(entry.path) });
@@ -139,15 +163,30 @@ export default function WorkPanel(props: Props) {
           {p.entry.code}
         </span>
         <span class="file-name">{p.entry.path}</span>
+        <Show when={p.entry.nestedRepo || p.entry.submodule}>
+          <span class="tree-worktree">{p.entry.nestedRepo ? t("work.nestedRepo") : t("work.submodule")}</span>
+        </Show>
       </button>
       <Show
         when={p.staged || p.entry.code === "U"}
         fallback={
           <>
-            <button class="icon" title={t("work.discard")} aria-label={t("work.discard")} disabled={busy()} onClick={() => discard([p.entry])}>
+            <button
+              class="icon"
+              title={p.entry.nestedRepo ? t("work.nestedRepoLocked") : lockedSubmodule(p.entry) ? t("work.submoduleLocked") : t("work.discard")}
+              aria-label={t("work.discard")}
+              disabled={busy() || p.entry.nestedRepo || lockedSubmodule(p.entry)}
+              onClick={() => discard([p.entry])}
+            >
               ↺
             </button>
-            <button class="icon" title={t("work.stage")} aria-label={t("work.stage")} disabled={busy()} onClick={() => stage([p.entry.path])}>
+            <button
+              class="icon"
+              title={p.entry.nestedRepo ? t("work.nestedRepoLocked") : t("work.stage")}
+              aria-label={t("work.stage")}
+              disabled={busy() || p.entry.nestedRepo}
+              onClick={() => stage([p.entry.path])}
+            >
               +
             </button>
           </>
@@ -167,7 +206,7 @@ export default function WorkPanel(props: Props) {
       <section class="files">
         <header>
           <h3>{t("work.unstaged", { count: formatNumber(pendingTotal()) })}</h3>
-          <button class="quiet" disabled={busy() || stageable().length === 0} onClick={() => change(() => api.stageAll(props.session))}>
+          <button class="quiet" disabled={busy() || stageable().length === 0} onClick={() => void stageAll()}>
             {t("work.stageAll")}
           </button>
         </header>

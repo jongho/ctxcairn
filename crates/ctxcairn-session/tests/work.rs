@@ -564,3 +564,68 @@ fn discarding_lines_of_an_untracked_file_is_rejected() {
     assert_eq!(err.code, "bad-request", "{}", err.message);
     assert_eq!(r.worktree("notes.txt"), "first\nsecond\nthird\n");
 }
+
+/// Makes `rel` (inside the fixture) a repository of its own with one commit, the way a cloned project would sit there.
+fn nested_repo(r: &Repo, rel: &str) {
+    let dir = r.fixture.dir.join(rel);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("inner.txt"), "inner\n").unwrap();
+    for args in [&["init", "-q"][..], &["add", "-A"], &["-c", "user.name=Hana Kim", "-c", "user.email=hana@example.test", "commit", "-q", "-m", "inner"]] {
+        let ok = Command::new("git").current_dir(&dir).env("GIT_CONFIG_GLOBAL", "/dev/null").args(args).status().unwrap().success();
+        assert!(ok, "git {args:?}");
+    }
+}
+
+#[test]
+fn a_repository_inside_is_listed_once_and_never_staged_or_discarded() {
+    let r = open("w-nested");
+    nested_repo(&r, "vendor/other");
+    r.write("new.txt", "new\n");
+    let status = r.call("status", json!({})).unwrap();
+    let untracked = status["untracked"].as_array().unwrap();
+    let nested: Vec<&str> = untracked.iter().filter(|e| e["nestedRepo"] == true).map(|e| e["path"].as_str().unwrap()).collect();
+    assert_eq!(nested, ["vendor/other/"]);
+    assert!(untracked.iter().any(|e| e["path"] == "new.txt" && e["nestedRepo"] == false));
+
+    for path in ["vendor/other/", "vendor/other", "vendor/other/inner.txt"] {
+        assert_eq!(r.call("stage", json!({ "paths": [path] })).unwrap_err().code, "nested-repository", "{path}");
+        assert_eq!(r.call("discard", json!({ "paths": [path] })).unwrap_err().code, "nested-repository", "{path}");
+    }
+    // Staging everything leaves the repository out.
+    r.call("stage", json!({ "all": true })).unwrap();
+    let staged = r.fixture.git_text(&["ls-files", "-s"]);
+    assert!(staged.contains("\tnew.txt"), "{staged}");
+    assert!(!staged.contains("vendor/other"), "no gitlink was recorded: {staged}");
+    assert!(r.fixture.dir.join("vendor/other/inner.txt").exists());
+}
+
+#[test]
+fn a_submodule_can_be_staged_but_not_discarded() {
+    let r = open("w-submodule");
+    nested_repo(&r, "libs/foo");
+    // Recorded as a gitlink the way `git submodule add` leaves it, without needing a remote to clone from.
+    let inner = r.fixture.dir.join("libs/foo");
+    let head = String::from_utf8(Command::new("git").current_dir(&inner).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap();
+    r.fixture.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},libs/foo", head.trim())]);
+    r.fixture.git(&["commit", "-q", "-m", "add submodule"]);
+    std::fs::write(inner.join("inner.txt"), "changed\n").unwrap();
+
+    let status = r.call("status", json!({})).unwrap();
+    let entry = status["unstaged"].as_array().unwrap().iter().find(|e| e["path"] == "libs/foo").cloned().unwrap();
+    assert_eq!(entry["submodule"], "S.M.");
+    assert_eq!(entry["nestedRepo"], false);
+    assert_eq!(r.call("discard", json!({ "paths": ["libs/foo"] })).unwrap_err().code, "submodule");
+    assert_eq!(r.call("stage", json!({ "paths": ["libs/foo/inner.txt"] })).unwrap_err().code, "nested-repository");
+    r.call("stage", json!({ "paths": ["libs/foo"] })).unwrap();
+}
+
+#[test]
+fn a_repository_inside_can_be_ignored() {
+    let r = open("w-nested-ignore");
+    nested_repo(&r, "clones/a[1]");
+    std::fs::write(r.fixture.dir.join(".gitignore"), "*.log").unwrap();
+    assert_eq!(r.call("ignore_nested", json!({ "path": "new.txt" })).unwrap_err().code, "bad-request");
+    let status = r.call("ignore_nested", json!({ "path": "clones/a[1]/" })).unwrap();
+    assert!(status["untracked"].as_array().unwrap().iter().all(|e| e["nestedRepo"] == false), "{status}");
+    assert_eq!(std::fs::read_to_string(r.fixture.dir.join(".gitignore")).unwrap(), "*.log\n/clones/a\\[1]/\n");
+}
