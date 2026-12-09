@@ -121,6 +121,17 @@ pub struct Session {
 }
 
 impl Session {
+    /// The working folder and what edit-mode commands need with it. A bare repository has none.
+    pub(crate) fn workdir(&self) -> crate::api::Api<crate::workdir::Workdir<'_>> {
+        Ok(crate::workdir::Workdir {
+            root: crate::edit::session_root(self)?,
+            git: self.git.as_ref(),
+            repo: Some(&self.repo),
+            writing: &self.writing,
+            oplog: Some(&self.oplog),
+        })
+    }
+
     fn open(id: u32, path: &str, broker: Option<&Broker>, helper: Option<PathBuf>, cache_dir: Option<PathBuf>, emit: Emit) -> Result<Arc<Self>> {
         let started = Instant::now();
         let repo = gix::discover(path)?;
@@ -737,7 +748,8 @@ impl Session {
         let (Some(watcher), Some(git)) = (slot.as_mut(), self.git.as_ref()) else { return true };
         // The same spelling as the nested worktrees', so the plan can tell which folders hold them.
         let root = crate::edit::real(git.workdir());
-        let next = work_watch_plan(&root, &crate::edit::nested_worktrees(self));
+        let nested = self.workdir().map(|w| crate::edit::nested_worktrees(&w)).unwrap_or_default();
+        let next = work_watch_plan(&root, &nested);
         // The plan lock is never held while (un)watching: the event handler takes it on notify's thread, which
         // `watch` itself may be waiting on.
         let old = {

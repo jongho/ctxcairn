@@ -17,7 +17,8 @@ use serde_json::Value;
 
 use crate::api::{Api, ApiError, json};
 use crate::dto::{Draft, DraftSaved, DraftUsage};
-use crate::session::{Manager, Session};
+use crate::session::Manager;
+use crate::workdir::Workdir;
 
 /// All drafts together. A draft is at most the largest editable file (5 MB), so one never fills it alone.
 const LIMIT: u64 = 100 * 1024 * 1024;
@@ -45,9 +46,8 @@ struct Head {
     saved_at: u64,
 }
 
-fn root_of(session: &Session) -> Api<String> {
-    let dir = crate::edit::workdir(session)?;
-    Ok(crate::edit::real(&dir).to_string_lossy().into_owned())
+fn root_of(w: &Workdir) -> Api<String> {
+    Ok(crate::edit::real(&w.root).to_string_lossy().into_owned())
 }
 
 /// FNV-1a. Stable across Rust versions and runs, unlike the standard hasher, so a draft's name never changes.
@@ -103,11 +103,11 @@ pub struct SaveIn {
 }
 
 /// Keeps (or replaces) the draft of one file. Written to a temporary file and renamed, so a crash never leaves half of one.
-pub fn save(manager: &Manager, session: &Session, input: SaveIn) -> Api<Value> {
+pub fn save(manager: &Manager, w: &Workdir, input: SaveIn) -> Api<Value> {
     let Some(dir) = manager.draft_dir() else { return json(DraftSaved::default()) };
     // The path must be one the editor could open. Drafts are never kept for anything outside the working folder.
-    crate::edit::inside(session, &input.path)?;
-    let root = root_of(session)?;
+    crate::edit::inside(w, &input.path)?;
+    let root = root_of(w)?;
     let _guard = DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::create_dir_all(&dir).map_err(io)?;
     let head = Head {
@@ -173,9 +173,9 @@ pub struct PathIn {
 }
 
 /// The draft of one file, if there is one.
-pub fn read(manager: &Manager, session: &Session, input: PathIn) -> Api<Value> {
+pub fn read(manager: &Manager, w: &Workdir, input: PathIn) -> Api<Value> {
     let Some(dir) = manager.draft_dir() else { return Ok(Value::Null) };
-    let root = root_of(session)?;
+    let root = root_of(w)?;
     let file = file_of(&dir, &root, &input.path);
     let Ok(bytes) = std::fs::read(&file) else { return Ok(Value::Null) };
     let Some(split) = bytes.iter().position(|&b| b == b'\n') else { return Ok(Value::Null) };
@@ -196,9 +196,9 @@ pub fn read(manager: &Manager, session: &Session, input: PathIn) -> Api<Value> {
 }
 
 /// Forgets the draft of one file — after saving it, or when the edits are thrown away.
-pub fn drop(manager: &Manager, session: &Session, input: PathIn) -> Api<Value> {
+pub fn drop(manager: &Manager, w: &Workdir, input: PathIn) -> Api<Value> {
     let Some(dir) = manager.draft_dir() else { return Ok(Value::Null) };
-    let root = root_of(session)?;
+    let root = root_of(w)?;
     let _guard = DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match std::fs::remove_file(file_of(&dir, &root, &input.path)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
@@ -207,9 +207,9 @@ pub fn drop(manager: &Manager, session: &Session, input: PathIn) -> Api<Value> {
 }
 
 /// Files in this working folder that have a draft, so they can be reopened even if their tabs weren't kept.
-pub fn paths(manager: &Manager, session: &Session) -> Api<Value> {
+pub fn paths(manager: &Manager, w: &Workdir) -> Api<Value> {
     let Some(dir) = manager.draft_dir() else { return json(Vec::<String>::new()) };
-    let root = root_of(session)?;
+    let root = root_of(w)?;
     let prefix = format!("{:016x}-", fnv(&root));
     let mut found: Vec<String> = all(&dir)
         .into_iter()
