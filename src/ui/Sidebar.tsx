@@ -396,24 +396,24 @@ export default function Sidebar(props: Props) {
                                 when={elsewhere(ref)}
                                 fallback={
                                   <Show when={!ref.head}>
-                                    <button class="icon" title={t("branch.switch")} disabled={props.busy} onClick={() => props.actions.switchTo(ref.name)}>
+                                    <button class="icon" title={t("branch.switch")} aria-label={t("branch.switch")} disabled={props.busy} onClick={() => props.actions.switchTo(ref.name)}>
                                       ⇄
                                     </button>
                                   </Show>
                                 }
                               >
                                 {(other) => (
-                                  <button class="icon" title={t("worktree.open")} onClick={() => props.worktreeActions.open(other())}>
+                                  <button class="icon" title={t("worktree.open")} aria-label={t("worktree.open")} onClick={() => props.worktreeActions.open(other())}>
                                     ⇄
                                   </button>
                                 )}
                               </Show>
                               <Show when={group.kind === "branch"}>
-                                <button class="icon" title={t("branch.rename")} disabled={props.busy} onClick={() => begin(ref.name)}>
+                                <button class="icon" title={t("branch.rename")} aria-label={t("branch.rename")} disabled={props.busy} onClick={() => begin(ref.name)}>
                                   ✎
                                 </button>
                                 <Show when={!ref.head && !elsewhere(ref)}>
-                                  <button class="icon" title={t("branch.delete")} disabled={props.busy} onClick={() => props.actions.remove(ref.name)}>
+                                  <button class="icon" title={t("branch.delete")} aria-label={t("branch.delete")} disabled={props.busy} onClick={() => props.actions.remove(ref.name)}>
                                     ✕
                                   </button>
                                 </Show>
@@ -436,7 +436,7 @@ export default function Sidebar(props: Props) {
                 {t("refs.worktrees")} <span class="dim">{worktreesShown().length}</span>
               </span>
               <Show when={props.branches}>
-                <button class="icon" title={t("worktree.new")} onClick={() => props.worktreeActions.create({ mode: "new" })}>
+                <button class="icon" title={t("worktree.new")} aria-label={t("worktree.new")} onClick={() => props.worktreeActions.create({ mode: "new" })}>
                   +
                 </button>
               </Show>

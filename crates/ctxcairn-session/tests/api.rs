@@ -1016,3 +1016,31 @@ fn worktrees_start_at_tags_and_follow_remote_branches() {
     assert_eq!(o.fixture.git_text(&["-C", remote, "branch", "--show-current"]).trim(), "rb");
     assert_eq!(o.fixture.git_text(&["-C", remote, "rev-parse", "--abbrev-ref", "@{upstream}"]).trim(), "origin/topic/b");
 }
+
+#[test]
+fn unshallowing_shows_the_history_that_was_cut_off() {
+    let source = support::Fixture::new("shallow-source");
+    let full: u64 = source.git_text(&["rev-list", "--count", "main"]).trim().parse().unwrap();
+    assert!(full > 2);
+    let dir = source.dir.with_file_name(format!("{}-clone", source.dir.file_name().unwrap().to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let url = format!("file://{}", source.dir.display());
+    source.git(&["clone", "-q", "--depth", "1", "--branch", "main", "--single-branch", "--no-tags", &url, dir.to_str().unwrap()]);
+
+    let manager = Manager::new(|_| {});
+    let s = dispatch(&manager, "open_repo", json!({ "path": dir })).unwrap();
+    assert_eq!(s["commits"], 1);
+    let out = std::process::Command::new("git").args(["-C", dir.to_str().unwrap(), "fetch", "-q", "--no-tags", "--unshallow"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // No ref moved; only `.git/shallow` went away. The watcher must still see the longer history.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = dispatch(&manager, "summary", json!({ "session": s["session"] })).unwrap();
+        if now["commits"] == full {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still {} commits after unshallowing, expected {full}", now["commits"]);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

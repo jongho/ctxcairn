@@ -102,11 +102,18 @@ pub struct SaveIn {
     keep: Vec<String>,
 }
 
+/// The largest draft kept.
+const MAX_DRAFT_BYTES: usize = 32 * 1024 * 1024;
+
 /// Keeps (or replaces) the draft of one file. Written to a temporary file and renamed, so a crash never leaves half of one.
 pub fn save(manager: &Manager, w: &Workdir, input: SaveIn) -> Api<Value> {
     let Some(dir) = manager.draft_dir() else { return json(DraftSaved::default()) };
     // The path must be one the editor could open. Drafts are never kept for anything outside the working folder.
     crate::edit::inside(w, &input.path)?;
+    // Far past what the editor opens (5 MB); a draft that size is more likely pasted by mistake than worth keeping.
+    if input.text.len() > MAX_DRAFT_BYTES {
+        return Err(ApiError::new("bad-request", "too large to keep as a draft"));
+    }
     let root = root_of(w)?;
     let _guard = DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::create_dir_all(&dir).map_err(io)?;
@@ -265,7 +272,12 @@ pub(crate) fn rebase(manager: &Manager, w: &Workdir) {
         out.extend_from_slice(&bytes[newline..]);
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let temp = dir.join(format!("rebase-{}-{seq}.tmp", std::process::id()));
-        if std::fs::write(&temp, &out).and_then(|()| std::fs::rename(&temp, &target)).is_ok() {
+        // On disk before the original goes, as `save` does: a power loss must not leave neither.
+        let written = std::fs::File::create(&temp).and_then(|mut f| {
+            f.write_all(&out)?;
+            f.sync_all()
+        });
+        if written.and_then(|()| std::fs::rename(&temp, &target)).is_ok() {
             let _ = std::fs::remove_file(&file);
         } else {
             let _ = std::fs::remove_file(&temp);

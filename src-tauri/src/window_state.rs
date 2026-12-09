@@ -68,7 +68,7 @@ fn on_some_monitor<R: Runtime>(window: &WebviewWindow<R>, bounds: &Bounds) -> bo
         let (left, top) = (monitor.position().x, monitor.position().y);
         let (right, bottom) = (left + monitor.size().width as i32, top + monitor.size().height as i32);
         // A point slightly in from the top-left corner (where the title bar can be grabbed) must be on screen.
-        let (grab_x, grab_y) = (bounds.x + 80, bounds.y + 10);
+        let (grab_x, grab_y) = (bounds.x.saturating_add(80), bounds.y.saturating_add(10));
         grab_x >= left && grab_x < right && grab_y >= top && grab_y < bottom
     })
 }
@@ -121,8 +121,11 @@ fn write<R: Runtime>(window: &Window<R>) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    // Written beside and renamed over, so a quit midway leaves the old file, not half of a new one.
+    let temp = path.with_extension("json.tmp");
     if let Ok(text) = serde_json::to_string(&bounds)
-        && std::fs::write(&path, text).is_ok()
+        && std::fs::write(&temp, text).is_ok()
+        && std::fs::rename(&temp, &path).is_ok()
     {
         *saved = Some(bounds);
     }

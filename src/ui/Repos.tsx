@@ -13,6 +13,7 @@ import { compareText, t } from "../i18n";
 import { copyText } from "./ContextMenu";
 import Icon from "./Icon";
 import { type RepoEntry, setSettings, settings } from "../settings";
+import { followCursor } from "./followCursor";
 
 /// Counts as a match if the characters appear in order in the name. Higher scores for adjacent and earlier characters.
 export function fuzzy(text: string, query: string): number {
@@ -108,6 +109,8 @@ export default function Repos(props: {
   const [copied, setCopied] = createSignal("");
   // -1 means no keyboard focus highlight until the user navigates with arrow keys or types a search query.
   const [at, setAt] = createSignal(-1);
+  let dialogBox: HTMLDivElement | undefined;
+  followCursor(at, () => dialogBox, ".at");
   const [adding, setAdding] = createSignal("");
   const [cloneUrl, setCloneUrl] = createSignal("");
   const [busy, setBusy] = createSignal("");
@@ -400,7 +403,7 @@ export default function Repos(props: {
 
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div class="dialog repos" role="dialog" aria-label={t("repos.title")} onClick={(e) => e.stopPropagation()}>
+      <div ref={dialogBox} class="dialog repos" role="dialog" aria-label={t("repos.title")} onClick={(e) => e.stopPropagation()}>
         <input
           ref={box}
           class="repos-search"

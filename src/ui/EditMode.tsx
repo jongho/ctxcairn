@@ -31,6 +31,7 @@ import { findFolded } from "../fold";
 import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./Repos";
+import { followCursor } from "./followCursor";
 
 const ROW_H = 22;
 const AUTOSAVE_MS = 1500;
@@ -1661,6 +1662,8 @@ export default function EditMode(props: Props) {
   const [quick, setQuick] = createSignal(false);
   const [quickText, setQuickText] = createSignal("");
   const [quickAt, setQuickAt] = createSignal(0);
+  let quickList: HTMLUListElement | undefined;
+  followCursor(quickAt, () => quickList);
   const quickHits = createMemo(() => {
     const q = quickText().trim();
     if (!quick()) return [];
@@ -2561,6 +2564,17 @@ export default function EditMode(props: Props) {
                     "drop-after": dropAt() === tabs.length && i() === tabs.length - 1,
                   }}
                   role="tab"
+                  aria-selected={at() === i()}
+                  // One stop for the tab row; the arrows move between tabs (the WAI-ARIA tabs pattern).
+                  tabIndex={at() === i() ? 0 : -1}
+                  onKeyDown={(e) => {
+                    const by = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                    if (!by || e.altKey || e.metaKey || e.ctrlKey) return;
+                    const next = Math.max(0, Math.min(tabs.length - 1, i() + by));
+                    setAt(next);
+                    queueMicrotask(() => tabsBox?.querySelectorAll<HTMLElement>(".edit-tab")[next]?.focus());
+                    e.preventDefault();
+                  }}
                   title={x.pinned ? x.path : `${x.path}\n${t("edit.previewHint")}`}
                   onPointerDown={(e) => dragTab(e, i())}
                   onClick={() => setAt(i())}
@@ -2570,7 +2584,7 @@ export default function EditMode(props: Props) {
                     <span class="unsaved-dot" title={t("edit.unsaved")} />
                   </Show>
                   <span class="edit-tab-name">{baseOf(x.path)}{x.link ? " ↗" : ""}</span>
-                  <button type="button" class="edit-tab-close" title={t("edit.closeTab")} onClick={(e) => (e.stopPropagation(), closeTab(i()))}>
+                  <button type="button" class="edit-tab-close" tabIndex={-1} title={t("edit.closeTab")} aria-label={t("edit.closeTab")} onClick={(e) => (e.stopPropagation(), closeTab(i()))}>
                     ×
                   </button>
                 </div>
@@ -2800,7 +2814,7 @@ export default function EditMode(props: Props) {
                       }
                     >
                       <Show when={mdFindOpen()}>
-                        <div class="view-find" role="search">
+                        <div class="view-find" role="search" onKeyDown={(e) => e.key === "Escape" && !composing(e) && e.target !== mdFindBox && closeMdFind()}>
                           <input
                             ref={mdFindBox}
                             type="text"
@@ -2827,7 +2841,7 @@ export default function EditMode(props: Props) {
                             <input type="checkbox" checked={mdCase()} onChange={(e) => (setMdCase(e.currentTarget.checked), runMdFind())} />
                             {t("viewFind.case")}
                           </label>
-                          <button type="button" class="view-find-close" title={t("settings.close")} onClick={closeMdFind}>
+                          <button type="button" class="view-find-close" title={t("settings.close")} aria-label={t("settings.close")} onClick={closeMdFind}>
                             ×
                           </button>
                         </div>
@@ -2843,7 +2857,11 @@ export default function EditMode(props: Props) {
                         }}
                         onClick={onDocClick}
                         onContextMenu={(e) => viewMenu(e, "md")}
-                        onKeyDown={(e) => (e.metaKey || e.ctrlKey) && shortcutKey(e) === "f" && (openMdFind(), e.preventDefault())}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === "f") (openMdFind(), e.preventDefault());
+                          // The find bar closes from the page too, not only from its box.
+                          else if (e.key === "Escape" && mdFindOpen() && !composing(e)) (closeMdFind(), e.preventDefault());
+                        }}
                         tabIndex={-1}
                       />
                     </Show>
@@ -2962,7 +2980,7 @@ export default function EditMode(props: Props) {
               }}
               spellcheck={false}
             />
-            <ul>
+            <ul ref={quickList}>
               <For each={quickHits()}>
                 {(path, i) => (
                   <li classList={{ on: quickAt() === i() }} onMouseEnter={() => setQuickAt(i())} onClick={() => (openTab(path), setQuick(false))}>

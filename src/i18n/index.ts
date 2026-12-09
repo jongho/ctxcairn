@@ -6,6 +6,8 @@
 // Plural forms: a string that changes with `{count}` can have variants named `<key>#<category>`, the categories
 // `Intl.PluralRules` gives for the language (`zero` · `one` · `two` · `few` · `many` · `other`). The plain key is the
 // `other` form, used when no variant fits.
+// A string with more than one number can also choose words inline, the ICU way:
+// `{files, plural, one {# file} other {# files}}`, where `#` is the formatted number. Branches hold plain text only.
 
 import { createEffect, createRoot } from "solid-js";
 import { settings } from "../settings";
@@ -78,10 +80,15 @@ export function t(key: MessageKey, values?: Record<string, string | number>): st
   const text: string = variant ?? messages[key] ?? en[key];
   if (!values) return text;
   // In one pass, so a value that itself reads `{name}` (a search for "{files}") stays as typed.
-  return text.replace(/\{(\w+)\}/g, (whole, name: string) => {
+  return text.replace(/\{(\w+)(?:, plural,((?:\s*\w+ \{[^{}]*\})+)\s*)?\}/g, (whole, name: string, branches?: string) => {
     if (!Object.prototype.hasOwnProperty.call(values, name)) return whole;
     const value = values[name];
-    return typeof value === "number" ? formatNumber(value) : value;
+    const shown = typeof value === "number" ? formatNumber(value) : value;
+    if (!branches) return shown;
+    const n = countOf(value);
+    const forms = new Map([...branches.matchAll(/(\w+) \{([^{}]*)\}/g)].map((m) => [m[1], m[2]]));
+    const form = (n === undefined ? undefined : forms.get(pluralOf(lang, n))) ?? forms.get("other") ?? "#";
+    return form.replace(/#/g, shown);
   });
 }
 

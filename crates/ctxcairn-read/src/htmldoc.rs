@@ -214,11 +214,15 @@ fn read_tag(s: &str) -> (Tag, usize) {
     (Tag { name, end, attrs }, i)
 }
 
-/// Where an ASCII-case-insensitive `</name` next appears in `s`.
+/// Where an ASCII-case-insensitive `</name` next appears in `s` as that end tag: followed by a space, `/`, `>`, or the
+/// end. `</scripture` doesn't end a `<script>`.
 fn find_end_tag(s: &str, name: &str) -> Option<usize> {
     let needle = format!("</{name}");
     let b = s.as_bytes();
-    (0..b.len().saturating_sub(needle.len() - 1)).find(|&i| b[i..i + needle.len()].eq_ignore_ascii_case(needle.as_bytes()))
+    (0..b.len().saturating_sub(needle.len() - 1)).find(|&i| {
+        b[i..i + needle.len()].eq_ignore_ascii_case(needle.as_bytes())
+            && b.get(i + needle.len()).is_none_or(|c| c.is_ascii_whitespace() || *c == b'/' || *c == b'>')
+    })
 }
 
 /// Converts an HTML file into the same kind of screen HTML [`crate::markdown::render`] makes.
@@ -294,6 +298,16 @@ pub fn render(source: &str) -> Rendered {
         pos += 1 + len;
         let name = tag.name.as_str();
 
+        if !tag.end && RAW.contains(&name) {
+            // Raw text ends only at its own end tag; nothing inside is markup — also inside a hidden element, where a
+            // script's `'</head>'` must not end the hiding early.
+            let body = &source[pos..];
+            pos += find_end_tag(body, name).map_or(body.len(), |n| n + 2 + name.len());
+            if let Some(gt) = source[pos..].find('>') {
+                pos += gt + 1;
+            }
+            continue;
+        }
         if let Some((hid, depth)) = &mut hidden {
             if name == hid.as_str() && !VOID.contains(&name) {
                 if !tag.end {
@@ -303,15 +317,6 @@ pub fn render(source: &str) -> Rendered {
                 } else {
                     *depth -= 1;
                 }
-            }
-            continue;
-        }
-        if !tag.end && RAW.contains(&name) {
-            // Raw text ends only at its own end tag; nothing inside is markup.
-            let body = &source[pos..];
-            pos += find_end_tag(body, name).map_or(body.len(), |n| n + 2 + name.len());
-            if let Some(gt) = source[pos..].find('>') {
-                pos += gt + 1;
             }
             continue;
         }
@@ -431,6 +436,14 @@ mod tests {
     /// The start of every tag in the output, through its name and attributes.
     fn tags(html: &str) -> Vec<&str> {
         html.split('<').skip(1).map(|t| t.split('>').next().unwrap_or_default()).collect()
+    }
+
+    #[test]
+    fn raw_text_ends_only_at_its_own_end_tag() {
+        // `</scripture` isn't `</script>`; a script inside `<head>` that writes `</head>` doesn't end the head.
+        let html = render("<head><script>document.write('</head><p>head-leak</p>')</script></head><script>x='</scripture><p>script-leak</p>'</script><p>shown</p>").html;
+        assert!(!html.contains("leak"), "{html}");
+        assert!(html.contains("shown"), "{html}");
     }
 
     #[test]

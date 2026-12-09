@@ -600,7 +600,7 @@ pub(crate) fn work_watch_plan(root: &std::path::Path, nested: &[PathBuf]) -> Vec
         let mut subdirs: Vec<PathBuf> = entries
             .flatten()
             // Links aren't followed (they could loop), and `.git` is the repository watcher's.
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name() != ".git")
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().eq_ignore_ascii_case(".git"))
             .map(|e| e.path())
             .collect();
         subdirs.sort();
@@ -690,7 +690,7 @@ impl Session {
                 return;
             }
             // Changes inside `.git` are handled separately by the repository watcher.
-            let outside_git = event.paths.iter().any(|p| !p.components().any(|c| c.as_os_str() == ".git"));
+            let outside_git = event.paths.iter().any(|p| !p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")));
             if !outside_git {
                 return;
             }
