@@ -577,6 +577,12 @@ button.link:active:not(:disabled),
   cursor: default;
 }
 
+.notice.opened-from {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .notice.warn {
   color: var(--fg);
   background: var(--warn-bg);
@@ -4518,6 +4524,12 @@ kbd {
 
 .welcome-box {
   width: min(520px, 100%);
+}
+
+.no-repo .welcome-box h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
 }
 
 .welcome-box h1 {

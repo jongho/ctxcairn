@@ -114,7 +114,10 @@ export const api = {
   /** Shows the file in the system's file manager. Only in the app; a browser can't. */
   reveal: (session: number, path: string) => invoke<void>("reveal", { session, path }),
   initialRepo: () => (isTauri ? invoke<string | null>("initial_repo") : Promise.resolve(null)),
-  openRepo: (path: string) => rpc<Summary>("open_repo", { path }),
+  /** Opens a repository, or a folder git doesn't manage (folder mode). `asFolder` opens the folder alone even inside a repository. */
+  openRepo: (path: string, asFolder = false) => rpc<Summary>("open_repo", { path, asFolder }),
+  /** For a folder session: whether `git init` has run in it since. */
+  checkRepo: (session: number) => rpc<boolean>("check_repo", { session }),
   repoBadges: (paths: string[]) => rpc<RepoBadge[]>("repo_badges", { paths }),
   repoScan: (dir: string) => rpc<string[]>("repo_scan", { dir }),
   repoClone: (url: string, dir: string) => rpc<string>("repo_clone", { url, dir }),
