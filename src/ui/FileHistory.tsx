@@ -8,6 +8,7 @@ import { formatTime, t } from "../i18n";
 import { copyText } from "./ContextMenu";
 import DiffView from "./DiffView";
 import FileView from "./FileView";
+import { modal } from "./dialogFocus";
 
 interface Props {
   session: number;
@@ -81,7 +82,7 @@ export default function FileHistory(props: Props) {
 
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div class="dialog file-history" role="dialog" aria-label={t("fh.title")} onClick={(e) => e.stopPropagation()}>
+      <div ref={modal} class="dialog file-history" role="dialog" aria-label={t("fh.title")} onClick={(e) => e.stopPropagation()}>
         <header class="fh-head">
           <h2>{t("fh.title")}</h2>
           <span class="fh-path" title={props.path}>
