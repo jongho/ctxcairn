@@ -346,10 +346,10 @@ export default function DiffView(props: Props) {
           <Show when={needle()}>
             <span class="dim">{found().length ? t("search.count", { current: hitAt() + 1, total: found().length }) : t("search.none")}</span>
             <span class="find">
-              <button class="quiet" title={t("search.prev")} disabled={found().length === 0} onClick={() => step(-1)}>
+              <button class="quiet" title={t("search.prev")} aria-label={t("search.prev")} disabled={found().length === 0} onClick={() => step(-1)}>
                 ↑
               </button>
-              <button class="quiet" title={t("search.next")} disabled={found().length === 0} onClick={() => step(1)}>
+              <button class="quiet" title={t("search.next")} aria-label={t("search.next")} disabled={found().length === 0} onClick={() => step(1)}>
                 ↓
               </button>
             </span>

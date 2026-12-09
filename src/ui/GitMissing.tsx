@@ -4,6 +4,7 @@ import { For, type JSX, Show } from "solid-js";
 import type { GitInfo } from "../api";
 import { type MessageKey, t } from "../i18n";
 import { copyText } from "./ContextMenu";
+import { holdFocus } from "./dialogFocus";
 
 /** One way to install git: a sentence, plus a command to type or a page to visit. */
 interface Step {
@@ -38,7 +39,7 @@ export function installSteps(os: string): Step[] {
 export default function GitMissing(props: { info: GitInfo; onRecheck: () => void; onSettings: () => void; onClose: () => void }): JSX.Element {
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div class="dialog git-missing" role="alertdialog" aria-label={t("git.missingTitle")} onClick={(e) => e.stopPropagation()}>
+      <div ref={holdFocus} class="dialog git-missing" role="alertdialog" aria-label={t("git.missingTitle")} onClick={(e) => e.stopPropagation()}>
         <h2>{t("git.missingTitle")}</h2>
         <p>{t("git.missingBody")}</p>
         <Show when={props.info.customError}>
