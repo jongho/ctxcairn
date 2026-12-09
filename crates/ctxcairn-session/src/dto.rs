@@ -1029,3 +1029,80 @@ pub struct DraftUsage {
     #[ts(type = "number")]
     pub limit: u64,
 }
+
+/// What making a folder a git repository would involve (`init_preview`).
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InitPreview {
+    pub path: String,
+    /// git can be run.
+    pub git: bool,
+    /// git takes `init -b` (2.28 and later).
+    pub git_supports_b: bool,
+    /// `init.defaultBranch`, or `main`.
+    pub default_branch: String,
+    /// Who commits will be by, as git is set up now.
+    pub identity: InitIdentity,
+    /// The working folder of a repository above this folder, if any.
+    pub inside_repo: Option<String>,
+    /// The folder is a repository already: there is nothing to make, only to open.
+    pub already_repo: bool,
+    /// Files a first commit would take (those `.gitignore` doesn't exclude already).
+    pub files: InitFiles,
+    pub gitignore_exists: bool,
+    /// `.gitignore` templates suggested for what the folder holds (`os` always).
+    pub templates: Vec<String>,
+    /// Files that are better kept out, not ignored yet.
+    pub risky: Vec<InitRisky>,
+    /// `home` · `root` · `system` · `inside-repo` · `many-files` · `sync-folder`
+    pub warnings: Vec<String>,
+    /// Whether the first commit is suggested: no risky files, not too many, and something to commit.
+    pub first_commit: bool,
+}
+
+/// Who commits are by. `global`: when given to `repo_init`, kept in the user's git settings for every repository.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InitIdentity {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    #[serde(default)]
+    pub global: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InitFiles {
+    pub count: u32,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// There were too many to count them all.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InitRisky {
+    pub path: String,
+    /// `secret` (keys, passwords, `.env`) · `large`
+    pub reason: String,
+    #[ts(type = "number")]
+    pub size: u64,
+}
+
+/// Result of `repo_init`. The repository exists even when a later step failed.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InitResult {
+    pub path: String,
+    /// The first commit was made.
+    pub committed: bool,
+    /// `gitignore` · `identity` · `remote` · `commit`
+    pub failed_step: Option<String>,
+    pub message: Option<String>,
+}
