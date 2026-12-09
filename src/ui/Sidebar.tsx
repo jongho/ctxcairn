@@ -1,6 +1,7 @@
 // Branch, remote, tag, and worktree lists. Clicking a name goes to that commit; checkboxes toggle it in the graph.
 // Branches are created, switched, renamed, and deleted here.
 
+import { holdsFolded } from "../fold";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { BranchInfo, BranchList, RefDto, Summary, WorktreeInfo } from "../api";
 import type { WorktreeCreateRequest } from "./WorktreeCreate";
@@ -66,9 +67,8 @@ export default function Sidebar(props: Props) {
   // The branch being dragged. Dropping it on the current branch merges.
   const [dragging, setDragging] = createSignal("");
   const [dropOver, setDropOver] = createSignal(false);
-  // Compared composed (NFC): a name written on macOS can be stored decomposed and look the same.
-  const fold = (text: string) => text.normalize("NFC").toLowerCase();
-  const hit = (text: string | null | undefined) => fold(text ?? "").includes(fold(pattern().trim()));
+  // Compared folded, as searches are: a name written on macOS can be stored decomposed and look the same.
+  const hit = (text: string | null | undefined) => !pattern().trim() || holdsFolded(text ?? "", pattern().trim());
   /// A worktree's ref is named after its folder, but its row in the list matches its branch too. "Show only" keeps the
   /// same worktrees the list shows.
   const matches = (r: RefDto) =>

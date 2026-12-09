@@ -78,8 +78,9 @@ pub fn loadable(format: Format, data: &[u8]) -> Option<(Vec<u8>, &'static str)> 
 pub struct Info {
     pub format: &'static str,
     pub family: String,
-    /// The family name in Korean, when the font has one that differs.
-    pub family_ko: String,
+    /// The family name in other languages the font names itself in, when it differs from `family`: language tag
+    /// (`ko`, `ja`, `zh-Hans`, `zh-Hant`, `fr`, `de`, `es`, `ru`) and name.
+    pub family_local: Vec<(&'static str, String)>,
     pub style: String,
     pub full_name: String,
     pub version: String,
@@ -97,6 +98,8 @@ pub struct Info {
     pub coverage: Vec<Coverage>,
     /// Characters the font maps to a glyph.
     pub characters: u32,
+    /// The code points it maps, as inclusive ranges in order — to tell whether it can show a given text.
+    pub ranges: Vec<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,8 +114,11 @@ pub struct Axis {
 /// How much of a character set the font covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coverage {
-    /// `latin`, `jamo`, `ksx1001`, `hangul`, `hanja`
+    /// `latin` · `latin1` · `latinExtA` · `punctuation` · `cyrillic` · `kana` · `jis1` · `jis2` · `gb2312` ·
+    /// `big5` · `big5Less` · `jamo` · `ksx1001` · `hangul` · `hanja`
     pub set: &'static str,
+    /// The languages that need it (language tags); empty for one every language needs.
+    pub langs: &'static [&'static str],
     pub have: u32,
     pub total: u32,
 }
@@ -126,15 +132,19 @@ pub fn info(format: Format, data: &[u8]) -> Option<Info> {
     };
     let names = tables.get(b"name").map(|t| names(t)).unwrap_or_default();
     let name = |id: u16| names.get(&id).map(|n| n.english.clone()).unwrap_or_default();
-    let korean = |id: u16| names.get(&id).map(|n| n.korean.clone()).unwrap_or_default();
+    let local = |id: u16, lang: &str| names.get(&id).and_then(|n| n.local.get(lang).cloned()).unwrap_or_default();
     // The typographic names (16, 17) group every weight under one family; the older ones (1, 2) are what's left.
     let family = Some(name(16)).filter(|n| !n.is_empty()).unwrap_or_else(|| name(1));
-    let family_ko = Some(korean(16)).filter(|n| !n.is_empty()).unwrap_or_else(|| korean(1));
+    let family_local = LOCAL_NAMES
+        .iter()
+        .map(|&(lang, _, _)| (lang, Some(local(16, lang)).filter(|n| !n.is_empty()).unwrap_or_else(|| local(1, lang))))
+        .filter(|(_, n)| !n.is_empty() && *n != family)
+        .collect();
     let style = Some(name(17)).filter(|n| !n.is_empty()).unwrap_or_else(|| name(2));
     let chars = tables.get(b"cmap").map(|t| cmap_ranges(t)).unwrap_or_default();
     Some(Info {
         format: format.name(),
-        family_ko: if family_ko != family { family_ko } else { String::new() },
+        family_local,
         family,
         style,
         full_name: name(4),
@@ -150,6 +160,7 @@ pub fn info(format: Format, data: &[u8]) -> Option<Info> {
         axes: tables.get(b"fvar").map(|t| axes(t, &names)).unwrap_or_default(),
         characters: chars.iter().map(|&(a, b)| b - a + 1).sum(),
         coverage: coverage(&chars),
+        ranges: chars,
     })
 }
 
@@ -354,15 +365,28 @@ fn read_255_u16(data: &[u8], at: &mut usize) -> Option<u16> {
 
 // --- Tables --------------------------------------------------------------------------------------------------------
 
-#[derive(Default, Clone)]
+/// Languages a font's names are shown in besides English: tag, Windows language IDs, Macintosh language IDs.
+const LOCAL_NAMES: [(&str, &[u16], &[u16]); 8] = [
+    ("ko", &[0x0412], &[23]),
+    ("ja", &[0x0411], &[11]),
+    ("zh-Hans", &[0x0804, 0x1004], &[33]),
+    ("zh-Hant", &[0x0404, 0x0C04, 0x1404], &[19]),
+    ("fr", &[0x040C, 0x080C, 0x0C0C, 0x100C], &[1]),
+    ("de", &[0x0407, 0x0807, 0x0C07], &[2]),
+    ("es", &[0x0C0A, 0x040A, 0x080A], &[6]),
+    ("ru", &[0x0419], &[32]),
+];
+
+#[derive(Default)]
 struct Name {
     english: String,
-    korean: String,
+    /// The same name in the languages of `LOCAL_NAMES`, by tag.
+    local: HashMap<&'static str, String>,
     /// How well `english` fits: Windows US English beats other English, which beats anything.
     rank: u8,
 }
 
-/// Name records by ID: the English (or best available) text and the Korean one.
+/// Name records by ID: the English (or best available) text, and the text in other languages.
 fn names(t: &[u8]) -> HashMap<u16, Name> {
     let mut out: HashMap<u16, Name> = HashMap::new();
     let (Some(count), Some(strings)) = (be16(t, 2), be16(t, 4)) else { return out };
@@ -380,7 +404,8 @@ fn names(t: &[u8]) -> HashMap<u16, Name> {
             (0, _) | (3, 1) | (3, 10) => {
                 String::from_utf16_lossy(&bytes.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect::<Vec<_>>())
             }
-            // Mac Roman: ASCII is the same; the rest is rare in names and shown as Latin-1.
+            // Mac Roman: ASCII is the same; the rest is rare in names and shown as Latin-1. Other Mac scripts (Japanese,
+            // Chinese, Korean) need their own legacy encodings and are skipped — fonts carry the Windows names too.
             (1, 0) => bytes.iter().map(|&b| b as char).collect(),
             _ => continue,
         };
@@ -389,26 +414,23 @@ fn names(t: &[u8]) -> HashMap<u16, Name> {
             continue;
         }
         let entry = out.entry(id).or_default();
-        let korean = (platform == 3 && language == 0x0412) || (platform == 1 && language == 23);
-        if korean && entry.korean.is_empty() {
-            entry.korean = text.clone();
+        let lang = LOCAL_NAMES
+            .iter()
+            .find(|(_, windows, mac)| (platform == 3 && windows.contains(&language)) || (platform == 1 && mac.contains(&language)))
+            .map(|&(tag, _, _)| tag);
+        if let Some(tag) = lang {
+            entry.local.entry(tag).or_insert_with(|| text.clone());
         }
         let rank = match (platform, language) {
             (3, 0x0409) => 3,
             (3, l) if l & 0xff == 0x09 => 2,
             (1, 0) | (0, _) => 2,
-            _ if korean => 0,
+            _ if lang.is_some() => 0,
             _ => 1,
         };
         if entry.english.is_empty() || rank > entry.rank {
             entry.english = text;
             entry.rank = rank;
-        }
-    }
-    // A Korean-only font is named in Korean.
-    for n in out.values_mut() {
-        if n.english.is_empty() {
-            n.english = n.korean.clone();
         }
     }
     out
@@ -534,32 +556,84 @@ fn count_in(ranges: &[(u32, u32)], lo: u32, hi: u32) -> u32 {
     ranges.iter().map(|&(a, b)| (b.min(hi) + 1).saturating_sub(a.max(lo))).sum()
 }
 
-/// Characters of KS X 1001 rows `first..=last` (94 to a row), through EUC-KR.
-fn ksx1001(first: u8, last: u8) -> impl Iterator<Item = u32> {
-    (first..=last).flat_map(|row| {
-        (0xa1..=0xfeu8).filter_map(move |col| {
-            let bytes = [row, col];
-            let (text, _, bad) = encoding_rs::EUC_KR.decode(&bytes);
-            if bad { None } else { text.chars().next().map(|c| c as u32) }
-        })
+/// Characters of a two-byte legacy encoding: lead bytes `leads`, trail bytes `trails`, decoded with `encoding`. Byte
+/// pairs it leaves unassigned, or maps to the Private Use Area, are not characters of the set.
+fn legacy(
+    encoding: &'static encoding_rs::Encoding,
+    leads: std::ops::RangeInclusive<u8>,
+    trails: &[std::ops::RangeInclusive<u8>],
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    for lead in leads {
+        for trail in trails.iter().cloned().flatten() {
+            let bytes = [lead, trail];
+            let (text, bad) = encoding.decode_without_bom_handling(&bytes);
+            let mut chars = text.chars();
+            if let (false, Some(c), None) = (bad, chars.next(), chars.next())
+                && !('\u{E000}'..='\u{F8FF}').contains(&c)
+            {
+                out.push(c as u32);
+            }
+        }
+    }
+    out
+}
+
+/// The sets, the languages that need them, and their characters (`None` for a plain range, counted from the ranges).
+fn sets() -> &'static [(&'static str, &'static [&'static str], Set)] {
+    use std::sync::OnceLock;
+    static SETS: OnceLock<Vec<(&'static str, &'static [&'static str], Set)>> = OnceLock::new();
+    const EUROPE: &[&str] = &["en", "fr", "de", "es"];
+    SETS.get_or_init(|| {
+        let euc = 0xa1..=0xfeu8;
+        // Big5 codes `from..=to`; trail bytes run 0x40–0x7E and 0xA1–0xFE.
+        let big5 = |from: u16, to: u16| -> Vec<u32> {
+            (from..=to)
+                .filter(|code| matches!(code & 0xff, 0x40..=0x7e | 0xa1..=0xfe))
+                .filter_map(|code| {
+                    let bytes = code.to_be_bytes();
+                    let (text, bad) = encoding_rs::BIG5.decode_without_bom_handling(&bytes);
+                    let c = text.chars().next()?;
+                    (!bad && text.chars().count() == 1 && !('\u{E000}'..='\u{F8FF}').contains(&c)).then_some(c as u32)
+                })
+                .collect()
+        };
+        vec![
+            ("latin", &[][..], Set::Range(0x20, 0x7e)),
+            ("latin1", EUROPE, Set::Range(0xa0, 0xff)),
+            ("latinExtA", EUROPE, Set::Range(0x100, 0x17f)),
+            ("punctuation", EUROPE, Set::Chars("€–—‘’“”«»„…".chars().map(|c| c as u32).collect())),
+            ("cyrillic", &["ru"][..], Set::Chars((0x410..=0x44f).chain([0x401, 0x451]).collect())),
+            ("kana", &["ja"][..], Set::Chars((0x3041..=0x3096).chain(0x30a1..=0x30fa).collect())),
+            ("jis1", &["ja"][..], Set::Chars(legacy(encoding_rs::EUC_JP, 0xb0..=0xcf, std::slice::from_ref(&euc)))),
+            ("jis2", &["ja"][..], Set::Chars(legacy(encoding_rs::EUC_JP, 0xd0..=0xf4, std::slice::from_ref(&euc)))),
+            ("gb2312", &["zh-Hans"][..], Set::Chars(legacy(encoding_rs::GBK, 0xb0..=0xf7, std::slice::from_ref(&euc)))),
+            ("big5", &["zh-Hant"][..], Set::Chars(big5(0xa440, 0xc67e))),
+            ("big5Less", &["zh-Hant"][..], Set::Chars(big5(0xc940, 0xf9d5))),
+            ("jamo", &["ko"][..], Set::Range(0x3131, 0x3163)),
+            ("ksx1001", &["ko"][..], Set::Chars(legacy(encoding_rs::EUC_KR, 0xb0..=0xc8, std::slice::from_ref(&euc)))),
+            ("hangul", &["ko"][..], Set::Range(0xac00, 0xd7a3)),
+            ("hanja", &["ko"][..], Set::Chars(legacy(encoding_rs::EUC_KR, 0xca..=0xfd, std::slice::from_ref(&euc)))),
+        ]
     })
 }
 
+enum Set {
+    Range(u32, u32),
+    Chars(Vec<u32>),
+}
+
 fn coverage(ranges: &[(u32, u32)]) -> Vec<Coverage> {
-    let set = |set, have, total| Coverage { set, have, total };
-    let ksx = |first, last| {
-        let all: Vec<u32> = ksx1001(first, last).collect();
-        (all.iter().filter(|&&c| covered(ranges, c)).count() as u32, all.len() as u32)
-    };
-    let (hangul_have, hangul_total) = ksx(0xb0, 0xc8);
-    let (hanja_have, hanja_total) = ksx(0xca, 0xfd);
-    vec![
-        set("latin", count_in(ranges, 0x20, 0x7e), 95),
-        set("jamo", count_in(ranges, 0x3131, 0x3163), 51),
-        set("ksx1001", hangul_have, hangul_total),
-        set("hangul", count_in(ranges, 0xac00, 0xd7a3), 11_172),
-        set("hanja", hanja_have, hanja_total),
-    ]
+    sets()
+        .iter()
+        .map(|(set, langs, chars)| {
+            let (have, total) = match chars {
+                Set::Range(lo, hi) => (count_in(ranges, *lo, *hi), hi - lo + 1),
+                Set::Chars(all) => (all.iter().filter(|&&c| covered(ranges, c)).count() as u32, all.len() as u32),
+            };
+            Coverage { set, langs, have, total }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -655,7 +729,7 @@ mod tests {
         ]);
         let info = info(Format::TrueType, &font).unwrap();
         assert_eq!(info.family, "Sample Sans");
-        assert_eq!(info.family_ko, "샘플 산스");
+        assert_eq!(info.family_local, [("ko", "샘플 산스".to_owned())]);
         assert_eq!(info.style, "Bold");
         assert_eq!(info.version, "1.020");
         assert_eq!(info.license, "SIL Open Font License 1.1");
@@ -670,6 +744,41 @@ mod tests {
         assert_eq!(of("ksx1001").1, 2350);
         assert!(of("ksx1001").0 > 0 && of("ksx1001").0 < 100);
         assert_eq!(of("hanja").1, 4888);
+        assert_eq!(info.ranges, [(0x20, 0x7e), (0x3131, 0x3163), (0xac00, 0xac00 + 99)]);
+    }
+
+    #[test]
+    fn character_sets_have_their_published_sizes() {
+        let total = |set: &str| coverage(&[]).into_iter().find(|c| c.set == set).unwrap().total;
+        assert_eq!(total("latin1"), 96);
+        assert_eq!(total("latinExtA"), 128);
+        assert_eq!(total("punctuation"), 11);
+        assert_eq!(total("cyrillic"), 66);
+        assert_eq!(total("kana"), 176);
+        assert_eq!(total("jis1"), 2965);
+        assert_eq!(total("jis2"), 3390);
+        assert_eq!(total("gb2312"), 6763);
+        assert_eq!(total("big5"), 5401);
+        assert_eq!(total("big5Less"), 7652);
+        assert_eq!(total("ksx1001"), 2350);
+    }
+
+    #[test]
+    fn names_in_each_language_are_kept() {
+        let font = sfnt(&[(
+            b"name",
+            name_table(&[
+                (3, 0x0409, 1, "Sample Gothic"),
+                (3, 0x0411, 1, "サンプルゴシック"),
+                (3, 0x0804, 1, "示例黑体"),
+                (3, 0x0404, 1, "示例黑體"),
+                (3, 0x0407, 1, "Sample Gothic"),
+            ]),
+        )]);
+        let info = info(Format::TrueType, &font).unwrap();
+        assert_eq!(info.family, "Sample Gothic");
+        let names: Vec<(&str, &str)> = info.family_local.iter().map(|(l, n)| (*l, n.as_str())).collect();
+        assert_eq!(names, [("ja", "サンプルゴシック"), ("zh-Hans", "示例黑体"), ("zh-Hant", "示例黑體")], "the same name as in English is left out");
     }
 
     #[test]
@@ -719,7 +828,10 @@ mod tests {
             let Some(format) = format(&ext, &data) else { continue };
             let info = info(format, &data).unwrap_or_else(|| panic!("{}: no info", path.display()));
             assert!(!info.family.is_empty() && info.glyphs > 0, "{}: {info:?}", path.display());
-            eprintln!("{}: {} / {} / {} glyphs / {:?}", path.display(), info.family, info.style, info.glyphs, info.coverage);
+            eprintln!("{}: {} / {:?} / {} / {} glyphs", path.display(), info.family, info.family_local, info.style, info.glyphs);
+            for c in &info.coverage {
+                eprintln!("  {:<12} {:>6} / {:<6} {:?}", c.set, c.have, c.total, c.langs);
+            }
         }
     }
 }

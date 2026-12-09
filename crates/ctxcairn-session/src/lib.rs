@@ -8,6 +8,7 @@ pub mod dto;
 mod drafts;
 mod edit;
 mod files;
+mod fold;
 mod folder;
 mod init;
 mod merge;

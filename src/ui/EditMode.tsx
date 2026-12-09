@@ -4,6 +4,7 @@
 // pointing to this one. Markdown opens rendered first; the editor appears only after pressing "Edit".
 // The core does the computing — reading folders, Markdown → HTML (sanitized), reading and saving, search. This only displays it.
 
+import { composing } from "../ime";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { foldGutter, foldKeymap, HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
@@ -26,7 +27,7 @@ import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
 import Icon, { iconElement } from "./Icon";
-import { keyOf, shortcutAttrs, withKey } from "../shortcuts";
+import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./Repos";
 
@@ -2334,7 +2335,7 @@ export default function EditMode(props: Props) {
         classList={{ hidden: !settings.showEditSide }}
         style={{ width: `${settings.editTreeWidth}px` }}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.isComposing && side() === "find") {
+          if (e.key === "Escape" && !composing(e) && side() === "find") {
             setSide("tree");
             queueMicrotask(() => treeBox.focus());
             e.preventDefault();
@@ -2432,7 +2433,7 @@ export default function EditMode(props: Props) {
                     value={replaceText()}
                     onInput={(e) => setReplaceText(e.currentTarget.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) void replaceIn(foundGroups().map(([p]) => p));
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !composing(e)) void replaceIn(foundGroups().map(([p]) => p));
                     }}
                     spellcheck={false}
                   />
@@ -2757,7 +2758,7 @@ export default function EditMode(props: Props) {
                             value={mdQuery()}
                             onInput={(e) => (setMdQuery(e.currentTarget.value), runMdFind())}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter" && !e.isComposing) moveMd(e.shiftKey ? -1 : 1);
+                              if (e.key === "Enter" && !composing(e)) moveMd(e.shiftKey ? -1 : 1);
                               else if (e.key === "Escape") closeMdFind();
                               else return;
                               e.preventDefault();
@@ -2791,7 +2792,7 @@ export default function EditMode(props: Props) {
                         }}
                         onClick={onDocClick}
                         onContextMenu={(e) => viewMenu(e, "md")}
-                        onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (openMdFind(), e.preventDefault())}
+                        onKeyDown={(e) => (e.metaKey || e.ctrlKey) && shortcutKey(e) === "f" && (openMdFind(), e.preventDefault())}
                         tabIndex={-1}
                       />
                     </Show>
@@ -2897,7 +2898,7 @@ export default function EditMode(props: Props) {
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown") setQuickAt((i) => Math.min(quickHits().length - 1, i + 1));
                 else if (e.key === "ArrowUp") setQuickAt((i) => Math.max(0, i - 1));
-                else if (e.key === "Enter" && !e.isComposing) {
+                else if (e.key === "Enter" && !composing(e)) {
                   const pick = quickHits()[quickAt()];
                   if (pick) {
                     openTab(pick);
@@ -2946,7 +2947,7 @@ export default function EditMode(props: Props) {
               aria-label={request().title}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
-                if (e.key === "Escape" && !e.isComposing) {
+                if (e.key === "Escape" && !composing(e)) {
                   e.preventDefault();
                   setNaming(undefined);
                 }

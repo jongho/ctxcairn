@@ -333,6 +333,17 @@ fn names_and_search_agree_with_git() {
     // Given a folder, searches only under it.
     let scoped = r.call("find_in_files", json!({ "query": "five", "dir": "new" })).unwrap();
     assert_eq!(scoped["hits"].as_array().unwrap().len(), 1);
+
+    // Beyond `git grep -i`: accents, widths, and full case folding are ignored unless case-sensitive.
+    r.put("new/words.txt", "Un café crème\nDie STRASSE\nＡＢＣ\n".as_bytes());
+    let lines = |query: &str, case_sensitive: bool| -> Vec<u64> {
+        let found = r.call("find_in_files", json!({ "query": query, "caseSensitive": case_sensitive, "dir": "new" })).unwrap();
+        found["hits"].as_array().unwrap().iter().filter(|h| h["path"] == "new/words.txt").map(|h| h["line"].as_u64().unwrap()).collect()
+    };
+    assert_eq!(lines("CAFE CREME", false), [1]);
+    assert_eq!(lines("straße", false), [2]);
+    assert_eq!(lines("abc", false), [3]);
+    assert!(lines("cafe", true).is_empty());
 }
 
 #[test]

@@ -156,6 +156,8 @@ fn text_is_read_written_and_viewed_in_a_folder() {
     // CP949 text stays CP949 when saved.
     plain.put("old.txt", &[0xc7, 0xd1, 0xb1, 0xdb, b'\r', b'\n']);
     let manager = Manager::new(|_| {});
+    // Two characters are too few to tell the encoding without knowing the user reads Korean.
+    dispatch(&manager, "set_languages", json!({ "tags": ["ko-KR"] })).unwrap();
     let summary = open(&manager, &plain.dir, false).unwrap();
     let file = call(&manager, &summary, "text_read", json!({ "path": "old.txt" })).unwrap();
     assert_eq!(file["text"], "한글\n", "{file}");

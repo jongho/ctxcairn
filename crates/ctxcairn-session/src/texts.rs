@@ -7,14 +7,7 @@
 use std::sync::Arc;
 
 use ctxcairn_graph::History;
-use unicode_normalization::UnicodeNormalization;
-
-/// The form text is compared in: composed (NFC) and lowercased. The same letters can be stored composed or decomposed
-/// — Hangul syllables or accented letters written on macOS often come decomposed (NFD) — and look the same on screen.
-/// Folding both the index and the query keeps them matching.
-pub fn fold(text: &str) -> String {
-    text.nfc().collect::<String>().to_lowercase()
-}
+pub use crate::fold::fold;
 
 pub struct Texts {
     /// Author name, folded (see [`fold`]).

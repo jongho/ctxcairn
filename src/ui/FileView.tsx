@@ -2,10 +2,12 @@
 //
 // Lines and syntax highlighting are fetched by page for the visible range only. Lines are drawn first and colors follow.
 
+import { shortcutKey } from "../shortcuts";
+import { findFolded } from "../fold";
 import { batch, createEffect, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, createMemo } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { api, type BinaryInfo, type FileInfo, type FileKey, type LineMark } from "../api";
-import { formatBytes, formatNumber, type MessageKey, t } from "../i18n";
+import { encodingChoices, formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
 import FontView from "./FontView";
 import PdfView, { type PdfHandle } from "./PdfView";
@@ -13,8 +15,6 @@ import { stableKey } from "./stableKey";
 import { nextZoomStep, ZOOM_STEPS } from "./zoom";
 
 const PAGE = 200;
-// Only common ones. Encodings not listed are left to auto-detection.
-const ENCODINGS = ["UTF-8", "EUC-KR", "Shift_JIS", "GBK", "Big5", "windows-1252", "UTF-16LE"];
 
 interface Props {
   session: number;
@@ -143,18 +143,14 @@ export default function FileView(props: Props) {
   const hitSet = () => new Set(hits());
   const currentHit = () => hits()[hitAt()];
   /// Position of the search term. Only the first in a line is highlighted.
-  const markOf = (text: string): [number, number] | undefined => {
-    const q = query().toLowerCase();
-    const at = q ? text.toLowerCase().indexOf(q) : -1;
-    return at >= 0 ? [at, at + q.length] : undefined;
-  };
+  const markOf = (text: string): [number, number] | undefined => findFolded(text, query());
 
   return (
     <div
       class="viewer"
       onContextMenu={(e) => props.onContextMenu?.(e)}
       onKeyDown={(e) => {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === "f") {
           openFind();
           e.preventDefault();
         }
@@ -208,7 +204,7 @@ export default function FileView(props: Props) {
               {t("file.encoding")}{" "}
               <select value={encoding() ?? ""} onChange={(e) => setEncoding(e.currentTarget.value || null)}>
                 <option value="">{t("file.encodingAuto")}</option>
-                <For each={ENCODINGS}>{(name) => <option value={name}>{name}</option>}</For>
+                <For each={encodingChoices()}>{(name) => <option value={name}>{name}</option>}</For>
               </select>
             </label>
           </Show>
