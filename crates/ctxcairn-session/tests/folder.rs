@@ -225,3 +225,27 @@ fn drafts_follow_a_folder_into_its_repository_and_back() {
     assert_eq!(call(&manager, &again, "draft_paths", json!({})).unwrap(), json!(["note.txt"]));
     let _ = std::fs::remove_dir_all(&drafts);
 }
+
+#[test]
+fn drafts_of_a_repository_inside_another_stay_with_it() {
+    let fixture = support::Fixture::new("folder-drafts-nested");
+    // A repository of its own inside the outer one, like a worktree kept inside its main one.
+    std::fs::create_dir_all(fixture.dir.join("inner")).unwrap();
+    std::fs::write(fixture.dir.join("inner/note.txt"), "one\n").unwrap();
+    let out = std::process::Command::new("git").args(["init", "-q"]).current_dir(fixture.dir.join("inner")).output().unwrap();
+    assert!(out.status.success());
+    let drafts = std::env::temp_dir().join(format!("ctxcairn-folder-drafts-nested-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&drafts);
+    let manager = Manager::new(|_| {});
+    manager.set_draft_dir(drafts.clone());
+
+    let inner = open(&manager, &fixture.dir.join("inner"), false).unwrap();
+    let file = call(&manager, &inner, "text_read", json!({ "path": "note.txt" })).unwrap();
+    let draft = json!({ "path": "note.txt", "text": "edited\n", "base": file["token"], "encoding": file["encoding"], "eol": file["eol"], "bom": false });
+    call(&manager, &inner, "draft_save", draft).unwrap();
+
+    let outer = open(&manager, &fixture.dir, false).unwrap();
+    assert_eq!(call(&manager, &outer, "draft_paths", json!({})).unwrap(), json!([]));
+    assert_eq!(call(&manager, &inner, "draft_paths", json!({})).unwrap(), json!(["note.txt"]));
+    let _ = std::fs::remove_dir_all(&drafts);
+}

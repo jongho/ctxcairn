@@ -254,7 +254,7 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
     let version = git.version().map_err(|e| ApiError::new("git", e.to_string()))?;
     crate::remote::valid_name(&git, &input.branch)?;
     if let Some(url) = &input.remote
-        && (url.trim().is_empty() || url.starts_with('-'))
+        && (url.trim().is_empty() || url.trim().starts_with('-'))
     {
         return Err(bad(format!("not a valid remote: {url}")));
     }
