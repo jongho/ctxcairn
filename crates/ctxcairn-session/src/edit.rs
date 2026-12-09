@@ -917,7 +917,7 @@ pub struct WriteIn {
 }
 
 /// Writes a temp file in the same folder and renames it over. A crash midway leaves only the temp file; the original is intact.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().ok_or_else(|| std::io::Error::other("no parent folder"))?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let temp = dir.join(format!(".{name}.ctxcairn-{}.tmp", std::process::id()));

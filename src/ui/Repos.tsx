@@ -94,6 +94,9 @@ export default function Repos(props: {
   onOpen: (path: string) => void;
   onOpenWorktree: (path: string) => void;
   onNewWorktree?: () => void;
+  /** Offers to make a listed folder (not a repository) one. */
+  onInit: (path: string) => void;
+  onNewFolder: () => void;
   onClose: () => void;
   onError: (e: unknown) => void;
 }) {
@@ -560,7 +563,24 @@ export default function Repos(props: {
                                       </Switch>
                                     }
                                   >
-                                    <Show when={!b().folder} fallback={<span class="dim">{t("folder.badge")}</span>}>
+                                    <Show
+                                      when={!b().folder}
+                                      fallback={
+                                        <>
+                                          <span class="dim">{t("folder.badge")}</span>
+                                          <button
+                                            type="button"
+                                            class="repo-group"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              props.onInit(repo.path);
+                                            }}
+                                          >
+                                            {t("norepo.init")}
+                                          </button>
+                                        </>
+                                      }
+                                    >
                                       <span class="repo-branch">{b().branch || b().head}</span>
                                     </Show>
                                     <Show when={b().bare}>
@@ -682,6 +702,9 @@ export default function Repos(props: {
           </button>
           <button type="button" class="secondary" disabled={!!busy() || !adding().trim()} title={t("repos.scanHint")} onClick={() => void scan(adding())}>
             {t("repos.scan")}
+          </button>
+          <button type="button" class="secondary" onClick={() => props.onNewFolder()}>
+            {t("newFolder.title")}
           </button>
         </div>
         <div class="repos-add">
