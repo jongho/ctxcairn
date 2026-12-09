@@ -193,10 +193,11 @@ impl Broker {
         lock(&self.inner.one_shot).clear();
     }
 
-    /// Forgets entries whose URL starts with `prefix` (`https://host`). Used to switch accounts for that host.
-    pub fn forget_prefix(&self, prefix: &str) {
-        lock(&self.inner.memory).retain(|key, _| !key.1.starts_with(prefix));
-        lock(&self.inner.one_shot).retain(|target, _| !target.starts_with(prefix));
+    /// Forgets entries for the site `site` (`https://host` or `https://host:port`): its URLs, not other hosts whose name
+    /// merely starts the same (`https://host.example`). Used to switch accounts for that host.
+    pub fn forget_site(&self, site: &str) {
+        lock(&self.inner.memory).retain(|key, _| !of_site(site, &key.1));
+        lock(&self.inner.one_shot).retain(|target, _| !of_site(site, target));
     }
 
     /// Called when a remote operation starts.
@@ -212,6 +213,11 @@ impl Broker {
             memory.remove(&key);
         }
     }
+}
+
+/// Whether `url` is on `site`: the site itself, or followed by a path or a port.
+fn of_site(site: &str, url: &str) -> bool {
+    url.strip_prefix(site).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':']))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -420,6 +426,15 @@ mod tests {
             assert_eq!(unescape(&escape(text)), text);
             assert!(!escape(text).contains('\n'));
         }
+    }
+
+    #[test]
+    fn a_site_is_matched_whole() {
+        assert!(of_site("https://git.example.test", "https://git.example.test"));
+        assert!(of_site("https://git.example.test", "https://git.example.test/hana/notes.git"));
+        assert!(of_site("https://git.example.test", "https://git.example.test:8443/x"));
+        assert!(!of_site("https://git.example.test", "https://git.example.testing.example/x"));
+        assert!(!of_site("https://git.example", "https://git.example.test"));
     }
 
     #[test]

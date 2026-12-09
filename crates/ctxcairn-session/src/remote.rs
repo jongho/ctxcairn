@@ -572,7 +572,7 @@ pub fn auth_reset_remote(session: &Session, input: RemoteIn) -> Api<Value> {
     let authority = rest.split('/').next().unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or(authority);
     if let Some(broker) = &session.broker {
-        broker.forget_prefix(&format!("{protocol}://{host}"));
+        broker.forget_site(&format!("{protocol}://{host}"));
     }
     // Telling git "this credential is wrong" makes the helper erase it. Without a helper nothing happens.
     let input = format!("protocol={protocol}\nhost={host}\n\n");

@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 
 const ADDRESS: &str = "127.0.0.1:1430";
 const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:1420", "http://127.0.0.1:1420"];
-const MAX_BODY: usize = 1024 * 1024;
+/// Edit mode sends whole files of up to 5 MB (saving, keeping drafts); JSON escaping can grow that several times.
+const MAX_BODY: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINE: usize = 16 * 1024;
 const MAX_HEADERS: usize = 100;
 

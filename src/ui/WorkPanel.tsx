@@ -155,7 +155,7 @@ export default function WorkPanel(props: Props) {
       <section class="files">
         <header>
           <h3>{t("work.unstaged", { count: formatNumber(pendingTotal()) })}</h3>
-          <button class="quiet" disabled={busy() || stageable().length === 0} onClick={() => stage(stageable().map((e) => e.path))}>
+          <button class="quiet" disabled={busy() || stageable().length === 0} onClick={() => change(() => api.stageAll(props.session))}>
             {t("work.stageAll")}
           </button>
         </header>
@@ -172,7 +172,7 @@ export default function WorkPanel(props: Props) {
           <button
             class="quiet"
             disabled={busy() || props.status.staged.length === 0}
-            onClick={() => unstage(props.status.staged.map((e) => e.path))}
+            onClick={() => change(() => api.unstageAll(props.session))}
           >
             {t("work.unstageAll")}
           </button>
