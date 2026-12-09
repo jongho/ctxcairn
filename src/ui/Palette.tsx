@@ -50,7 +50,7 @@ export default function Palette(props: { commands: Command[]; onClose: () => voi
           onKeyDown={(e) => {
             if (e.key === "Escape") props.onClose();
             else if (e.key === "Enter") run(found()[at()]);
-            else if (e.key === "ArrowDown") setAt((i) => Math.min(found().length - 1, i + 1));
+            else if (e.key === "ArrowDown") setAt((i) => Math.max(0, Math.min(found().length - 1, i + 1)));
             else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
             else return;
             e.preventDefault();

@@ -99,7 +99,7 @@ export default function WorktreeCreate(props: {
   }
 
   return (
-    <div class="overlay" onClick={props.onClose}>
+    <div class="overlay" onClick={() => !busy() && props.onClose()}>
       <form
         class="dialog worktree-create"
         role="dialog"
@@ -109,7 +109,7 @@ export default function WorktreeCreate(props: {
           e.preventDefault();
           void create();
         }}
-        onKeyDown={(e) => e.key === "Escape" && props.onClose()}
+        onKeyDown={(e) => e.key === "Escape" && !busy() && props.onClose()}
       >
         <h2>{t("worktree.createTitle")}</h2>
         <div class="segmented" role="group">

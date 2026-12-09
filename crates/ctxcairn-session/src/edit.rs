@@ -30,6 +30,8 @@ use crate::workdir::Workdir;
 const MAX_DIR_ENTRIES: usize = 5000;
 /// Files larger than this can't be edited (view only), because the editor must hold all of it at once.
 const MAX_EDIT_BYTES: u64 = 5 * 1024 * 1024;
+/// The largest file a folded (case-insensitive) search reads.
+const MAX_GREP_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum size of Markdown rendered for preview.
 const MAX_MD_BYTES: u64 = 8 * 1024 * 1024;
 /// How much of a file too large to view whole is looked at for its encoding and line endings.
@@ -523,13 +525,20 @@ fn token(bytes: &[u8]) -> String {
 
 /// An empty stamp if the file doesn't exist — meaning "a file that doesn't exist yet".
 fn token_of(path: &Path) -> String {
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return String::new();
+    }
     std::fs::read(path).map(|bytes| token(&bytes)).unwrap_or_default()
 }
 
 /// Converts Markdown, or an HTML file, into HTML for preview.
 pub fn md_render(w: &Workdir, input: PathIn) -> Api<Value> {
     let (_, path) = follow(w, &input.path, inside(w, &input.path)?)?;
-    let size = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?.len();
+    let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
+    if !meta.is_file() {
+        return Err(bad("not a regular file"));
+    }
+    let size = meta.len();
     if size > MAX_MD_BYTES {
         return Err(ApiError::new("too-large", format!("too large to preview ({size} bytes)")));
     }
@@ -595,6 +604,10 @@ pub fn text_view(w: &Workdir, input: ViewIn) -> Api<Value> {
     if meta.is_dir() {
         return Err(bad("is a folder"));
     }
+    // A named pipe or device would block the read forever, waiting for a writer.
+    if !meta.is_file() {
+        return Err(bad("not a regular file"));
+    }
     let kind = pretty::Kind::for_path(&rel);
     let mut out = TextView { kind: kind.map(|k| k.name().to_owned()).unwrap_or_default(), ..Default::default() };
     if meta.len() > MAX_EDIT_BYTES {
@@ -654,6 +667,10 @@ fn read_text(path: &Path, rel: &str) -> Api<TextFile> {
     let meta = std::fs::metadata(path).map_err(|e| io(rel, e))?;
     if meta.is_dir() {
         return Err(bad("is a folder"));
+    }
+    // A named pipe or device would block the read forever, waiting for a writer.
+    if !meta.is_file() {
+        return Err(bad("not a regular file"));
     }
     let mut out = TextFile { size: meta.len(), ..Default::default() };
     if meta.len() > MAX_EDIT_BYTES {
@@ -873,6 +890,9 @@ fn restore_eols(text: &str, eol: &str, original: Option<&str>, fallback: impl Fn
 
 /// The file on disk, decoded the way it was opened. `None` if it can't be read.
 fn read_decoded(path: &Path, encoding: &str) -> Option<String> {
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let bytes = std::fs::read(path).ok()?;
     let forced = (!encoding.is_empty()).then_some(encoding);
     Some(text::decode(&bytes, forced).text)
@@ -1020,7 +1040,9 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
         paths.sort_unstable();
         paths.dedup();
         // No size limit, as `git grep` has none.
-        let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: u64::MAX, max_hits: MAX_HITS };
+        // Folding reads each file whole, on several threads at once: very large files (data dumps, minified bundles)
+        // are left out, as in a plain folder.
+        let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: MAX_GREP_BYTES, max_hits: MAX_HITS };
         return Ok(crate::walk::grep_paths(&w.root, &paths, patterns, &options));
     }
     let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F"];
@@ -1235,7 +1257,7 @@ pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {
         Some(text) => text,
         None => {
             let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
-            if meta.len() > MAX_EDIT_BYTES {
+            if !meta.is_file() || meta.len() > MAX_EDIT_BYTES {
                 return json(LineMarks { state: "too-large".to_owned(), marks: Vec::new() });
             }
             let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
@@ -1321,9 +1343,13 @@ pub fn file_history(session: &Session, input: HistoryIn) -> Api<Value> {
     let git = w.runner()?;
     // `--skip` combined with `--follow` starts from the wrong commit (it skips before filtering).
     // So everything is fetched from the start and skipped here. Asking for one extra tells whether more follow.
-    let count = format!("--max-count={}", input.skip + HISTORY_PAGE + 1);
+    let count = format!("--max-count={}", input.skip.saturating_add(HISTORY_PAGE + 1));
     // A commit header starts with `\x1e` and fields are separated by `\x1f`. Splits correctly whatever characters subjects or names have.
     let args = [
+        // Paths as they are (`문서/메모.md`), not quoted with octal escapes — they are passed back to git as given.
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
         "log",
         "--follow",
         "-M",

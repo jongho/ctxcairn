@@ -24,6 +24,8 @@ const ENV_TOKEN: &str = "CTXCAIRN_ASKPASS_TOKEN";
 /// Set for git commands that run without the user watching (Auto Pull). The helper then gets only remembered answers
 /// and never opens a dialog — a password window popping up on its own would be confusing.
 const ENV_QUIET: &str = "CTXCAIRN_ASKPASS_QUIET";
+/// Which operation a git command belongs to (see [`Broker::begin`]). Absent means operation 0.
+const ENV_OP: &str = "CTXCAIRN_ASKPASS_OP";
 /// Longest time to wait for an answer with the dialog open. Past it, treated as cancelled.
 const WAIT: Duration = Duration::from_secs(600);
 /// How long a password collected with the username is held for the password question that follows right after.
@@ -85,16 +87,28 @@ pub struct Remembered {
 
 type Key = (Kind, String, Option<String>);
 
+/// One remote operation (a fetch, pull, push, clone). Several can run at once in different repositories, each with its
+/// own dialogs, its own password typed for the next question, and its own list of what it used.
+pub type Op = u64;
+
+/// Where an open question's answer goes, with the operation that asked.
+type Waiting = HashMap<u32, (Op, mpsc::Sender<Option<Answer>>)>;
+/// A password typed with a username, per operation, target, and user, with when it was typed.
+type OneShot = HashMap<(Op, String, Option<String>), (String, Instant)>;
+
 struct Inner {
     port: u16,
     token: String,
     next: AtomicU32,
-    waiting: Mutex<HashMap<u32, mpsc::Sender<Option<Answer>>>>,
+    next_op: std::sync::atomic::AtomicU64,
+    waiting: Mutex<Waiting>,
     memory: Mutex<HashMap<Key, String>>,
-    one_shot: Mutex<HashMap<String, (String, Instant)>>,
-    /// Credentials used in this operation — ones auto-answered from memory and ones just collected and remembered.
+    /// The password typed with a username, for git's next question in the same operation. Keyed by operation, target,
+    /// and user, so it never answers another operation or another account on the same host.
+    one_shot: Mutex<OneShot>,
+    /// Credentials used in each operation — ones auto-answered from memory and ones just collected and remembered.
     /// If authentication fails they were wrong, so these are forgotten.
-    used: Mutex<Vec<Key>>,
+    used: Mutex<HashMap<Op, Vec<Key>>>,
     on_prompt: Box<dyn Fn(Prompt) + Send + Sync>,
 }
 
@@ -117,10 +131,11 @@ impl Broker {
             port: listener.local_addr()?.port(),
             token: random_token(),
             next: AtomicU32::new(1),
+            next_op: std::sync::atomic::AtomicU64::new(1),
             waiting: Mutex::new(HashMap::new()),
             memory: Mutex::new(HashMap::new()),
             one_shot: Mutex::new(HashMap::new()),
-            used: Mutex::new(Vec::new()),
+            used: Mutex::new(HashMap::new()),
             on_prompt: Box::new(on_prompt),
         });
         let serving = inner.clone();
@@ -154,6 +169,11 @@ impl Broker {
         (ENV_QUIET.to_owned(), "1".to_owned())
     }
 
+    /// The extra environment variable that ties a git command's questions to operation `op`.
+    pub fn op_env(op: Op) -> (String, String) {
+        (ENV_OP.to_owned(), op.to_string())
+    }
+
     pub fn answer(&self, id: u32, answer: Answer) -> bool {
         self.finish(id, Some(answer))
     }
@@ -164,17 +184,19 @@ impl Broker {
 
     fn finish(&self, id: u32, answer: Option<Answer>) -> bool {
         match lock(&self.inner.waiting).remove(&id) {
-            Some(sender) => sender.send(answer).is_ok(),
+            Some((_, sender)) => sender.send(answer).is_ok(),
             None => false,
         }
     }
 
-    /// Cancels all pending questions, so no dialog is left behind when an operation is cancelled.
-    pub fn cancel_all(&self) -> Vec<u32> {
-        let ids: Vec<u32> = lock(&self.inner.waiting).keys().copied().collect();
+    /// Operation `op` ended: cancels its questions still open, so no dialog is left behind, and drops a password typed
+    /// for it that git never asked for. Other operations' dialogs stay.
+    pub fn cancel_all(&self, op: Op) -> Vec<u32> {
+        let ids: Vec<u32> = lock(&self.inner.waiting).iter().filter(|(_, (o, _))| *o == op).map(|(id, _)| *id).collect();
         for id in &ids {
             self.cancel(*id);
         }
+        lock(&self.inner.one_shot).retain(|(o, _, _), _| *o != op);
         ids
     }
 
@@ -197,21 +219,29 @@ impl Broker {
     /// merely starts the same (`https://host.example`). Used to switch accounts for that host.
     pub fn forget_site(&self, site: &str) {
         lock(&self.inner.memory).retain(|key, _| !of_site(site, &key.1));
-        lock(&self.inner.one_shot).retain(|target, _| !of_site(site, target));
+        lock(&self.inner.one_shot).retain(|(_, target, _), _| !of_site(site, target));
     }
 
-    /// Called when a remote operation starts.
-    pub fn begin(&self) {
-        lock(&self.inner.used).clear();
+    /// Called when a remote operation starts. Its git commands carry [`op_env`](Self::op_env) with the number returned;
+    /// end it with [`end`](Self::end).
+    pub fn begin(&self) -> Op {
+        let op = self.inner.next_op.fetch_add(1, Ordering::SeqCst);
+        lock(&self.inner.used).insert(op, Vec::new());
+        op
     }
 
-    /// Authentication failed. Credentials used in this operation were wrong, so forget them — ask again next time.
-    pub fn forget_used(&self) {
-        let used = std::mem::take(&mut *lock(&self.inner.used));
+    /// Authentication failed. Credentials used in operation `op` were wrong, so forget them — ask again next time.
+    pub fn forget_used(&self, op: Op) {
+        let used = lock(&self.inner.used).remove(&op).unwrap_or_default();
         let mut memory = lock(&self.inner.memory);
         for key in used {
             memory.remove(&key);
         }
+    }
+
+    /// Operation `op` is over: what it used is no longer tracked. Call after [`forget_used`](Self::forget_used), if at all.
+    pub fn end(&self, op: Op) {
+        lock(&self.inner.used).remove(&op);
     }
 }
 
@@ -268,11 +298,16 @@ pub fn classify(text: &str) -> (Kind, String, Option<String>) {
 }
 
 /// Handles one question. Answers from memory if possible, otherwise asks the UI and waits.
-fn resolve(inner: &Inner, text: &str, quiet: bool) -> Option<String> {
+fn resolve(inner: &Inner, op: Op, text: &str, quiet: bool) -> Option<String> {
     let (kind, target, user) = classify(text);
     let key: Key = (kind, target.clone(), user.clone());
+    let used = |key: Key| {
+        if let Some(list) = lock(&inner.used).get_mut(&op) {
+            list.push(key);
+        }
+    };
     if kind == Kind::Password
-        && let Some((password, at)) = lock(&inner.one_shot).remove(&target)
+        && let Some((password, at)) = lock(&inner.one_shot).remove(&(op, target.clone(), user.clone()))
         && at.elapsed() < ONE_SHOT
     {
         return Some(password);
@@ -280,7 +315,7 @@ fn resolve(inner: &Inner, text: &str, quiet: bool) -> Option<String> {
     if matches!(kind, Kind::Username | Kind::Password | Kind::Passphrase)
         && let Some(saved) = lock(&inner.memory).get(&key).cloned()
     {
-        lock(&inner.used).push(key);
+        used(key);
         return Some(saved);
     }
     if quiet {
@@ -289,7 +324,7 @@ fn resolve(inner: &Inner, text: &str, quiet: bool) -> Option<String> {
 
     let id = inner.next.fetch_add(1, Ordering::SeqCst);
     let (sender, receiver) = mpsc::channel();
-    lock(&inner.waiting).insert(id, sender);
+    lock(&inner.waiting).insert(id, (op, sender));
     (inner.on_prompt)(Prompt { id, kind, text: text.to_owned(), target: target.clone(), user: user.clone() });
     let answer = receiver.recv_timeout(WAIT).ok().flatten();
     lock(&inner.waiting).remove(&id);
@@ -299,17 +334,17 @@ fn resolve(inner: &Inner, text: &str, quiet: bool) -> Option<String> {
         && let Some(password) = &answer.password
     {
         // git asks for the password separately after the username. Use the password collected in the same dialog.
-        lock(&inner.one_shot).insert(target.clone(), (password.clone(), Instant::now()));
+        lock(&inner.one_shot).insert((op, target.clone(), Some(answer.value.clone())), (password.clone(), Instant::now()));
         if answer.remember {
             let password_key: Key = (Kind::Password, target.clone(), Some(answer.value.clone()));
             lock(&inner.memory).insert(password_key.clone(), password.clone());
-            lock(&inner.used).push(password_key);
+            used(password_key);
         }
     }
     if answer.remember && matches!(kind, Kind::Username | Kind::Password | Kind::Passphrase) {
         lock(&inner.memory).insert(key.clone(), answer.value.clone());
         // What was just collected also counts as used in this operation. If wrong, it isn't kept in memory.
-        lock(&inner.used).push(key);
+        used(key);
     }
     Some(answer.value)
 }
@@ -351,12 +386,17 @@ fn serve(inner: &Inner, stream: TcpStream) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(stream.try_clone()?);
     let line = read_bounded_line(&mut reader, MAX_LINE)?;
-    // "<token>" or "<token> quiet". The token is hex, so a space can only be the separator.
-    let line = line.trim_end();
-    let (token, quiet) = match line.split_once(' ') {
-        Some((token, flag)) => (token, flag == "quiet"),
-        None => (line, false),
-    };
+    // "<token>", then flags: `quiet`, `op=<n>`. The token is hex, so a space can only be the separator.
+    let mut words = line.split_whitespace();
+    let token = words.next().unwrap_or_default();
+    let (mut quiet, mut op) = (false, 0);
+    for word in words {
+        if word == "quiet" {
+            quiet = true;
+        } else if let Some(n) = word.strip_prefix("op=") {
+            op = n.parse().unwrap_or(0);
+        }
+    }
     let prompt = read_bounded_line(&mut reader, MAX_LINE)?;
     let mut stream = stream;
     // Compare only when lengths match, and scan to the end so timing doesn't reveal where a mismatch is.
@@ -366,7 +406,7 @@ fn serve(inner: &Inner, stream: TcpStream) -> std::io::Result<()> {
     if !same {
         return stream.write_all(b"cancel\n");
     }
-    match resolve(inner, &unescape(prompt.trim_end_matches(['\n', '\r'])), quiet) {
+    match resolve(inner, op, &unescape(prompt.trim_end_matches(['\n', '\r'])), quiet) {
         Some(value) => stream.write_all(format!("ok {}\n", escape(&value)).as_bytes()),
         None => stream.write_all(b"cancel\n"),
     }
@@ -381,7 +421,8 @@ pub fn maybe_run_helper() {
     // If the app was launched rather than the helper, there's no question in the arguments (the environment variable was inherited).
     let Some(prompt) = std::env::args().nth(1) else { return };
     let quiet = std::env::var_os(ENV_QUIET).is_some();
-    let code = match ask(&port, &token, &prompt, quiet) {
+    let op: Op = std::env::var(ENV_OP).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let code = match ask(&port, &token, &prompt, quiet, op) {
         Some(answer) => {
             println!("{answer}");
             0
@@ -391,10 +432,10 @@ pub fn maybe_run_helper() {
     std::process::exit(code);
 }
 
-fn ask(port: &str, token: &str, prompt: &str, quiet: bool) -> Option<String> {
+fn ask(port: &str, token: &str, prompt: &str, quiet: bool, op: Op) -> Option<String> {
     let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).ok()?;
     let flag = if quiet { " quiet" } else { "" };
-    stream.write_all(format!("{token}{flag}\n{}\n", escape(prompt)).as_bytes()).ok()?;
+    stream.write_all(format!("{token} op={op}{flag}\n{}\n", escape(prompt)).as_bytes()).ok()?;
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply).ok()?;
     reply.trim_end_matches(['\n', '\r']).strip_prefix("ok ").map(unescape)

@@ -210,7 +210,6 @@ createRoot(() => {
     } catch {
       // Failing to save doesn't stop this run.
     }
-    document.documentElement.lang = settings.language;
     // Fonts override the CSS variables. The default fonts are appended after the chosen one so characters missing from that
     // font (Hangul, etc.) still render, as they do on PCs without the font installed.
     const root = document.documentElement.style;

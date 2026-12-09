@@ -101,10 +101,11 @@ fn a_failed_login_drops_what_was_answered_from_memory() {
 
     // In the next operation the remembered answer was rejected by the server — it's wrong, so forget it.
     // (Something just collected and remembered within the same operation is forgotten too. That's covered by the session tests.)
-    b.begin();
-    fill(&git, "wrong.example.test").unwrap();
+    let op = b.begin();
+    let (key, value) = Broker::op_env(op);
+    fill(&git.clone().with_env(key, value), "wrong.example.test").unwrap();
     assert_eq!(seen.lock().unwrap().len(), 1, "answered from memory without asking");
-    b.forget_used();
+    b.forget_used(op);
     assert!(b.remembered().is_empty());
     fill(&git, "wrong.example.test").unwrap();
     assert_eq!(seen.lock().unwrap().len(), 2, "after forgetting, it asks again");

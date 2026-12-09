@@ -31,17 +31,21 @@ export function newer(a: string, b: string): boolean {
     const d = (x[i] ?? 0) - (y[i] ?? 0);
     if (d) return d > 0;
   }
-  return false;
+  // Same numbers: a release is later than its own prerelease (`0.4.0` after `0.4.0-rc.1`).
+  const pre = (v: string) => /^[^+]*-/.test(v.replace(/^v/i, ""));
+  return pre(b) && !pre(a);
 }
 
 /** The latest published release, or undefined when it can't be read (offline, rate limited). */
 export async function latestRelease(): Promise<Release | undefined> {
   try {
-    const response = await fetch(LATEST, { headers: { Accept: "application/vnd.github+json" } });
+    // A stalled connection mustn't hold the check open: it is retried tomorrow anyway.
+    const response = await fetch(LATEST, { headers: { Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(15_000) });
     if (!response.ok) return undefined;
     const body = (await response.json()) as { tag_name?: string; html_url?: string; draft?: boolean; prerelease?: boolean };
     if (!body.tag_name || body.draft || body.prerelease) return undefined;
-    const url = body.html_url?.startsWith("https://github.com/") ? body.html_url : RELEASES;
+    // Only this project's release pages are linked to.
+    const url = body.html_url?.startsWith(`${RELEASES}/`) ? body.html_url : RELEASES;
     return { version: body.tag_name.replace(/^v/i, ""), url };
   } catch {
     return undefined;

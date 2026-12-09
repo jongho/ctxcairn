@@ -77,17 +77,39 @@ impl OpLog {
         std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?.write_all(line.as_bytes())
     }
 
-    /// Oldest first. Unreadable lines are skipped.
+    /// Oldest first. An unreadable line keeps its place as an `unreadable` entry: undo and redo point at entries by
+    /// position, so dropping it would make every later one point at its neighbour.
     pub fn read(&self) -> Vec<Operation> {
         std::fs::read_to_string(&self.path)
-            .map(|text| text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+            .map(|text| {
+                text.lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| serde_json::from_str(l).unwrap_or_else(|_| Operation { kind: UNREADABLE.to_owned(), ..Default::default() }))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
 
+/// The kind of an entry whose line couldn't be read.
+pub const UNREADABLE: &str = "unreadable";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_line_keeps_its_place() {
+        let dir = std::env::temp_dir().join(format!("ctxcairn-oplog-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("oplog.jsonl");
+        let line = |kind: &str| serde_json::to_string(&Operation { kind: kind.to_owned(), ..Default::default() }).unwrap();
+        std::fs::write(&path, format!("{}\nnot json\n{}\n", line("commit"), line("undo"))).unwrap();
+        let ops = OpLog { path }.read();
+        assert_eq!(ops.iter().map(|o| o.kind.as_str()).collect::<Vec<_>>(), ["commit", UNREADABLE, "undo"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn appends_and_reads_back_in_order() {

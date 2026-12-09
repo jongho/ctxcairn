@@ -7,6 +7,7 @@
 // `Intl.PluralRules` gives for the language (`zero` · `one` · `two` · `few` · `many` · `other`). The plain key is the
 // `other` form, used when no variant fits.
 
+import { createEffect, createRoot } from "solid-js";
 import { settings } from "../settings";
 import { en } from "./en";
 import { ko, type MessageKey } from "./ko";
@@ -28,15 +29,28 @@ export const FALLBACK: Language = "en";
 
 /// The current language. English if the value in settings is an unsupported language.
 export function currentLanguage(): Language {
-  return settings.language in languages ? settings.language : FALLBACK;
+  // Own keys only: a stored value such as `toString` must not find something on the object's prototype.
+  return Object.prototype.hasOwnProperty.call(languages, settings.language) ? settings.language : FALLBACK;
 }
 
 /// The locale numbers, sizes, dates, and sorting follow: the system's own (say `en-GB`) when it is in the app's
 /// language, so its regional conventions apply; otherwise just the app's language.
 export function formatLocale(): string {
   const lang = currentLanguage();
-  const system = (typeof navigator !== "undefined" ? (navigator.languages?.[0] ?? navigator.language) : "") || "";
-  return system.split("-")[0].toLowerCase() === lang ? system : lang;
+  const system = systemLocale();
+  return system && system.split("-")[0].toLowerCase() === lang ? system : lang;
+}
+
+/// The system's first language as a valid BCP 47 tag. Some Linux webviews pass on the POSIX form (`en_GB.UTF-8`),
+/// which `Intl` rejects with an error — that would take every number and date down with it.
+function systemLocale(): string | undefined {
+  const raw = (typeof navigator !== "undefined" ? (navigator.languages?.[0] ?? navigator.language) : "") || "";
+  const tag = raw.split(/[.@]/)[0].replace(/_/g, "-");
+  try {
+    return Intl.getCanonicalLocales(tag)[0];
+  } catch {
+    return undefined;
+  }
 }
 
 const pluralRules = new Map<string, Intl.PluralRules>();
@@ -61,13 +75,14 @@ export function t(key: MessageKey, values?: Record<string, string | number>): st
   const messages = languages[lang].messages;
   const count = countOf(values?.count);
   const variant = count === undefined ? undefined : messages[`${key}#${pluralOf(lang, count)}`];
-  let text: string = variant ?? messages[key] ?? en[key];
-  if (values) {
-    for (const [name, value] of Object.entries(values)) {
-      text = text.split(`{${name}}`).join(typeof value === "number" ? formatNumber(value) : value);
-    }
-  }
-  return text;
+  const text: string = variant ?? messages[key] ?? en[key];
+  if (!values) return text;
+  // In one pass, so a value that itself reads `{name}` (a search for "{files}") stays as typed.
+  return text.replace(/\{(\w+)\}/g, (whole, name: string) => {
+    if (!Object.prototype.hasOwnProperty.call(values, name)) return whole;
+    const value = values[name];
+    return typeof value === "number" ? formatNumber(value) : value;
+  });
 }
 
 const numberFormats = new Map<string, Intl.NumberFormat>();
@@ -100,17 +115,26 @@ export function formatBytes(n: number): string {
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+/// Made once per locale and style: the graph formats a date for every row it draws.
+function dateFormat(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${formatLocale()}|${JSON.stringify(options)}`;
+  let format = dateFormats.get(key);
+  if (!format) dateFormats.set(key, (format = new Intl.DateTimeFormat(formatLocale(), options)));
+  return format;
+}
+
 /// A date and time. ISO (`2026-12-09 14:05`) unless the language's own format is chosen in settings.
 export function formatTime(seconds: number): string {
   const d = new Date(seconds * 1000);
-  if (settings.dateFormat === "locale") return new Intl.DateTimeFormat(formatLocale(), { dateStyle: "medium", timeStyle: "short" }).format(d);
+  if (settings.dateFormat === "locale") return dateFormat({ dateStyle: "medium", timeStyle: "short" }).format(d);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /// A time of day alone (`14:05:09`), in the chosen format.
 export function formatClock(ms: number): string {
   const d = new Date(ms);
-  if (settings.dateFormat === "locale") return new Intl.DateTimeFormat(formatLocale(), { timeStyle: "medium" }).format(d);
+  if (settings.dateFormat === "locale") return dateFormat({ timeStyle: "medium" }).format(d);
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
@@ -128,11 +152,12 @@ export function compareText(a: string, b: string): number {
 export function contentLang(): string | undefined {
   if (settings.hanLang !== "auto") return settings.hanLang;
   const han = (tag: string) => {
-    const [lang, ...rest] = tag.split("-");
+    // `zh_TW.UTF-8`, `ZH-hant`, `zh-Latn-TW`: case, separator, and extra subtags vary.
+    const [lang, ...rest] = tag.split(/[.@]/)[0].toLowerCase().split(/[-_]/);
     if (lang === "ko" || lang === "ja") return lang;
     if (lang !== "zh") return undefined;
-    const sub = rest.join("-").toLowerCase();
-    return sub.includes("hant") || ["tw", "hk", "mo"].includes(sub) ? "zh-Hant" : "zh-Hans";
+    if (rest.includes("hans")) return "zh-Hans";
+    return rest.some((sub) => sub === "hant" || ["tw", "hk", "mo"].includes(sub)) ? "zh-Hant" : "zh-Hans";
   };
   return han(currentLanguage()) ?? han(typeof navigator !== "undefined" ? (navigator.language ?? "") : "");
 }
@@ -163,4 +188,10 @@ export function encodingChoices(): string[] {
   for (const group of ENCODING_GROUPS) order.push(...group.encodings);
   order.push("UTF-16LE", "UTF-16BE");
   return [...new Set(order)];
+}
+
+// The page's language is the one the app is shown in, not the stored value: an unsupported one falls back to English,
+// and screen readers and `:lang()` fonts must follow what is on screen.
+if (typeof document !== "undefined") {
+  createRoot(() => createEffect(() => (document.documentElement.lang = currentLanguage())));
 }

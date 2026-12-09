@@ -19,7 +19,8 @@ export const en: Messages = {
   "filter.lockedSince": "Set by {words} in the search. Edit the search, or × to remove it",
   "filter.lockedUntil": "Set by {words} in the search (up to the day before). Edit the search, or × to remove it",
   "filter.dropWords": "Remove {words} from the search",
-  "filter.total": "{commits} commits",
+  "filter.total": "{count} commits",
+  "filter.total#one": "{count} commit",
   "filter.since": "From",
   "filter.until": "To",
   "filter.clear": "Clear filter",
@@ -295,7 +296,8 @@ export const en: Messages = {
   "file.tooLarge": "Too large to open. ({size})",
   "file.search": "Find",
   "file.goto": "Line",
-  "file.cut": "… {bytes} more bytes",
+  "file.cut": "… {count} more bytes",
+  "file.cut#one": "… {count} more byte",
   "file.backToDiff": "Back to diff",
   "file.atCommit": "at {id}",
 
@@ -975,6 +977,7 @@ export const en: Messages = {
   "menu.combine": "Merge into current branch…",
 
   "conflict.title": "{count} conflicts · {chosen} chosen",
+  "conflict.title#one": "{count} conflict · {chosen} chosen",
   "conflict.oursMerge": "Current Change (current branch)",
   "conflict.theirsMerge": "Incoming Change (branch being merged)",
   "conflict.oursRebase": "Destination",

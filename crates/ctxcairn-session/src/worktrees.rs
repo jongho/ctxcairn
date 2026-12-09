@@ -235,8 +235,10 @@ pub fn remove_preview(session: &Session, input: PathIn) -> Api<Value> {
     let wt = find(session, &input.path)?;
     let git = runner(session);
     let branch = wt.head_ref.as_deref().and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned);
+    // A prunable worktree (its `.git` file gone) has no status of its own: `git status` there would list the
+    // changes of the repository around it, which removing this worktree doesn't touch.
     let (changes, total) = match status::read(&Git::new(&wt.path)) {
-        Ok(s) if wt.path.is_dir() => {
+        Ok(s) if wt.path.is_dir() && !wt.prunable => {
             let all: Vec<String> =
                 s.conflicted.iter().chain(&s.staged).chain(&s.unstaged).chain(&s.untracked).map(|e| e.path.clone()).collect();
             let total = all.len() as u32;
@@ -326,18 +328,22 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
     let path = wt.path.display().to_string();
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
     let open = manager.find(&wt.path);
+    // Held until the removal is done, so no change in those sessions can start after the check.
+    let mut held = Vec::new();
     for target in &open {
         if target.job.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return Err(ApiError::new("busy", "a remote operation is running in that worktree"));
         }
         // Only tried, never waited for: two sessions removing each other's worktrees would otherwise each hold their
         // own lock and wait for the other's.
-        if matches!(target.writing.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
-            return Err(ApiError::new("busy", "that worktree is being changed right now"));
+        match target.writing.try_lock() {
+            Ok(guard) => held.push(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => held.push(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(ApiError::new("busy", "that worktree is being changed right now")),
         }
     }
     // Closed, and their watchers dropped with them, before git deletes the folder they watch.
-    for target in open {
+    for target in &open {
         manager.close(target.id);
     }
     let before = Before::take(&git);
@@ -348,7 +354,10 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
     args.extend(["--", path.as_str()]);
     git.run(&args, None).map_err(classify)?;
     record_with(session, "worktree-remove", &[], before, input.force, path.clone(), Extra { branch: branch.clone(), ..Default::default() });
-    if let Some(name) = doomed {
+    drop(held);
+    // Only if it still points where it did when checked for commits found nowhere else.
+    let checked = wt.head.map(|h| h.to_string());
+    if let Some(name) = doomed.filter(|name| tip_of(&git, name) == checked) {
         // Recorded like any branch deletion, so undo can bring it back.
         let before = Before::take(&git);
         let tip = tip_of(&git, &name);
