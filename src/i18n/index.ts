@@ -88,7 +88,7 @@ export function t(key: MessageKey, values?: Record<string, string | number>): st
     const n = countOf(value);
     const forms = new Map([...branches.matchAll(/(\w+) \{([^{}]*)\}/g)].map((m) => [m[1], m[2]]));
     const form = (n === undefined ? undefined : forms.get(pluralOf(lang, n))) ?? forms.get("other") ?? "#";
-    return form.replace(/#/g, shown);
+    return form.replace(/#/g, () => shown);
   });
 }
 

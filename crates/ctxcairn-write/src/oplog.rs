@@ -83,10 +83,11 @@ impl OpLog {
         // Read as bytes: a stray invalid byte (a disk error, an editor) makes its own line unreadable, not the whole log.
         std::fs::read(&self.path)
             .map(|bytes| {
-                String::from_utf8_lossy(&bytes)
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .map(|l| serde_json::from_str(l).unwrap_or_else(|_| Operation { kind: UNREADABLE.to_owned(), ..Default::default() }))
+                bytes
+                    .split(|&b| b == b'\n')
+                    .filter(|l| !l.trim_ascii().is_empty())
+                    // Strict per line: an invalid byte inside a path must not pass as a replacement character.
+                    .map(|l| serde_json::from_slice(l).unwrap_or_else(|_| Operation { kind: UNREADABLE.to_owned(), ..Default::default() }))
                     .collect()
             })
             .unwrap_or_default()
@@ -110,6 +111,21 @@ mod tests {
         std::fs::write(&path, format!("{}\nnot json\n{}\n", line("commit"), line("undo"))).unwrap();
         let ops = OpLog { path }.read();
         assert_eq!(ops.iter().map(|o| o.kind.as_str()).collect::<Vec<_>>(), ["commit", UNREADABLE, "undo"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_invalid_byte_inside_a_value_makes_the_line_unreadable() {
+        let dir = std::env::temp_dir().join(format!("ctxcairn-oplog-byte-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("oplog.jsonl");
+        let mut bytes = br#"{"kind":"commit","branch":"ma"#.to_vec();
+        bytes.extend([0xff, b'"', b'}', b'\n']);
+        bytes.extend(serde_json::to_string(&Operation { kind: "stage".to_owned(), ..Default::default() }).unwrap().into_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let ops = OpLog { path }.read();
+        assert_eq!(ops.iter().map(|o| o.kind.as_str()).collect::<Vec<_>>(), [UNREADABLE, "stage"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

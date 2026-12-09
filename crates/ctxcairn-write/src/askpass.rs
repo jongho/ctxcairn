@@ -275,8 +275,8 @@ fn percent_decode(s: &str) -> Option<String> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' {
-            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
+            let hex = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit))?;
+            out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
             i += 3;
         } else {
             out.push(b[i]);
@@ -339,9 +339,16 @@ fn resolve(inner: &Inner, op: Op, text: &str, quiet: bool) -> Option<String> {
         return Some(password);
     }
     if matches!(kind, Kind::Username | Kind::Password | Kind::Passphrase)
-        && let Some(saved) = lock(&inner.memory).get(&key).cloned()
+        && let Some((found, saved)) = {
+            // Remembered under the name as typed; the prompt may carry it percent-encoded, as above.
+            let memory = lock(&inner.memory);
+            let decoded = user.as_deref().and_then(percent_decode).filter(|d| Some(d.as_str()) != user.as_deref());
+            std::iter::once(key.clone())
+                .chain(decoded.map(|d| (kind, target.clone(), Some(d))))
+                .find_map(|k| memory.get(&k).cloned().map(|v| (k, v)))
+        }
     {
-        used(key);
+        used(found);
         return Some(saved);
     }
     if quiet {
