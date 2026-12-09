@@ -56,25 +56,30 @@ pub fn read(repo: &gix::Repository, source: &Source, path: &str) -> Result<Blob>
             }
             entry.object()?.detach().data
         }
-        Source::Worktree => {
-            let root = repo.workdir().ok_or("the repository has no working tree")?;
-            let full = root.join(safe_relative(path)?);
-            let real_root = root.canonicalize()?;
-            let real = full.canonicalize()?;
-            if !real.starts_with(&real_root) {
-                return Err(format!("{path}: leaves the working tree through a symbolic link").into());
-            }
-            let size = std::fs::metadata(&real)?.len();
-            if size > MAX_BYTES {
-                // Read a small header sample so large binaries can still be identified without loading the whole file.
-                let mut sample = Vec::new();
-                if let Ok(file) = std::fs::File::open(&real) {
-                    let _ = std::io::Read::take(file, 65_536).read_to_end(&mut sample);
-                }
-                return Ok(Blob { kind: Kind::TooLarge, size, data: sample });
-            }
-            std::fs::read(&real)?
+        Source::Worktree => return read_worktree(repo.workdir().ok_or("the repository has no working tree")?, path),
+    };
+    Ok(Blob { kind: classify(path, &data), size: data.len() as u64, data })
+}
+
+/// Reads a file of a working folder as it is now — a repository's, or a plain folder's that git doesn't manage.
+pub fn read_worktree(root: &Path, path: &str) -> Result<Blob> {
+    let data = {
+        let full = root.join(safe_relative(path)?);
+        let real_root = root.canonicalize()?;
+        let real = full.canonicalize()?;
+        if !real.starts_with(&real_root) {
+            return Err(format!("{path}: leaves the working tree through a symbolic link").into());
         }
+        let size = std::fs::metadata(&real)?.len();
+        if size > MAX_BYTES {
+            // Read a small header sample so large binaries can still be identified without loading the whole file.
+            let mut sample = Vec::new();
+            if let Ok(file) = std::fs::File::open(&real) {
+                let _ = std::io::Read::take(file, 65_536).read_to_end(&mut sample);
+            }
+            return Ok(Blob { kind: Kind::TooLarge, size, data: sample });
+        }
+        std::fs::read(&real)?
     };
     Ok(Blob { kind: classify(path, &data), size: data.len() as u64, data })
 }

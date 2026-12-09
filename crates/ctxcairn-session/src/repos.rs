@@ -26,6 +26,9 @@ fn badge(path: &str) -> RepoBadge {
     if !dir.is_dir() {
         return RepoBadge { path: path.to_owned(), name, problem: Some("missing".into()), ..Default::default() };
     }
+    if crate::folder::no_repository(dir) {
+        return RepoBadge { path: path.to_owned(), name, ok: true, folder: true, ..Default::default() };
+    }
     match status::read(&Git::new(dir)) {
         Ok(s) => RepoBadge {
             path: path.to_owned(),

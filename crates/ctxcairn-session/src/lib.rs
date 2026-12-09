@@ -8,6 +8,7 @@ pub mod dto;
 mod drafts;
 mod edit;
 mod files;
+mod folder;
 mod merge;
 mod query;
 mod remote;
@@ -15,11 +16,13 @@ mod repos;
 mod session;
 mod texts;
 mod undo;
+mod walk;
 mod work;
+mod workdir;
 mod worktrees;
 
 pub use api::{ApiError, dispatch};
-pub use session::{Event, MAX_SESSIONS, Manager};
+pub use session::{Event, MAX_SESSIONS, Manager, Opened};
 
 /// Unpacks the syntax set for highlighting ahead of time, so the first diff appears that much sooner.
 pub fn warm_up() {

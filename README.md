@@ -63,6 +63,8 @@ Shown in light or dark to match your GitHub theme.
 - Editing with an editor (CodeMirror 6), find and replace
 - Unsaved edits kept across restarts — files change only when you save
 - Per-file change history
+- Folders Git doesn't manage open too, for editing and searching (`.gitignore` rules still apply). A folder inside
+  a repository opens that repository, with a choice to open just the folder
 
 **Common**
 

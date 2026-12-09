@@ -1,0 +1,200 @@
+//! Walking and searching a folder without git: what edit mode uses in a folder git doesn't manage.
+//!
+//! The same files are left out as git would leave out: `.gitignore` files at every level (with `!` rules), the global
+//! excludes file, and `.ignore`. `.git` folders are never entered, and neither is a folder holding its own repository,
+//! the way `git grep` and `git ls-files` don't look inside one.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::{WalkBuilder, WalkState};
+
+use crate::dto::{GrepHit, GrepResult};
+
+/// A walker over `dir` (inside `root`) that skips what `.gitignore` excludes.
+pub(crate) fn walker(root: &Path, dir: &Path) -> WalkBuilder {
+    let root = root.to_owned();
+    let mut builder = WalkBuilder::new(dir);
+    builder
+        .hidden(false)
+        .git_ignore(true)
+        .git_exclude(false)
+        .git_global(true)
+        // Without this, `.gitignore` is only read inside a git repository, which a plain folder is not.
+        .require_git(false)
+        .ignore(true)
+        .parents(true)
+        .follow_links(false)
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(move |entry| {
+            if entry.file_name() == ".git" {
+                return false;
+            }
+            // A folder below the top that holds a repository of its own belongs to that repository.
+            let nested = entry.depth() > 0
+                && entry.file_type().is_some_and(|t| t.is_dir())
+                && entry.path() != root
+                && entry.path().join(".git").exists();
+            !nested
+        });
+    builder
+}
+
+/// Which of `rels` (working-folder paths, `/`-separated) the `.gitignore` files above them exclude.
+pub(crate) fn ignored(root: &Path, rels: &[String]) -> HashSet<String> {
+    let mut cache: HashMap<PathBuf, Option<Gitignore>> = HashMap::new();
+    let global = Gitignore::global().0;
+    let mut out = HashSet::new();
+    for rel in rels {
+        let full = root.join(rel);
+        let is_dir = full.is_dir();
+        // The folders from the top down to the one holding this entry; the deepest `.gitignore` that has a say wins.
+        let mut levels = vec![root.to_owned()];
+        let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+        for k in 1..parts.len() {
+            levels.push(root.join(parts[..k].join("/")));
+        }
+        let mut verdict = None;
+        for level in levels.iter().rev() {
+            let rules = cache.entry(level.clone()).or_insert_with(|| {
+                let file = level.join(".gitignore");
+                file.is_file().then(|| {
+                    let mut builder = GitignoreBuilder::new(level);
+                    builder.add(&file);
+                    builder.build().ok()
+                })?
+            });
+            let Some(rules) = rules else { continue };
+            let found = rules.matched_path_or_any_parents(&full, is_dir);
+            if found.is_ignore() {
+                verdict = Some(true);
+                break;
+            }
+            if found.is_whitelist() {
+                verdict = Some(false);
+                break;
+            }
+        }
+        let ignored = verdict.unwrap_or_else(|| global.matched_path_or_any_parents(&full, is_dir).is_ignore());
+        if ignored {
+            out.insert(rel.clone());
+        }
+    }
+    out
+}
+
+/// `path` relative to `root`, `/`-separated.
+fn rel_of(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    Some(parts.join("/"))
+}
+
+/// Every file `.gitignore` doesn't exclude, sorted. Stops at `max` names or after `budget`; the flag says so.
+pub(crate) fn names(root: &Path, max: usize, budget: Duration) -> (Vec<String>, bool) {
+    let started = Instant::now();
+    let mut names = Vec::new();
+    let mut truncated = false;
+    for entry in walker(root, root).build().flatten() {
+        if !entry.file_type().is_some_and(|t| t.is_file() || t.is_symlink()) {
+            continue;
+        }
+        if names.len() >= max || started.elapsed() > budget {
+            truncated = true;
+            break;
+        }
+        if let Some(rel) = rel_of(root, entry.path()) {
+            names.push(rel);
+        }
+    }
+    names.sort_unstable();
+    (names, truncated)
+}
+
+/// Folders `.gitignore` doesn't exclude, top first, for the watcher. At most `max`; the flag says some were left out.
+pub(crate) fn folders(root: &Path, max: usize) -> (Vec<PathBuf>, bool) {
+    let mut out = Vec::new();
+    for entry in walker(root, root).build().flatten() {
+        if entry.file_type().is_some_and(|t| t.is_dir()) {
+            if out.len() >= max {
+                return (out, true);
+            }
+            out.push(entry.into_path());
+        }
+    }
+    (out, false)
+}
+
+pub(crate) struct GrepOptions<'a> {
+    pub case_sensitive: bool,
+    /// Search only under this folder (relative to the root, already checked); the whole tree if empty.
+    pub dir: &'a str,
+    /// Only files with these extensions (lowercase, without the dot); every file if empty.
+    pub extensions: &'a [String],
+    /// Files larger than this are skipped.
+    pub max_bytes: u64,
+    pub max_hits: usize,
+}
+
+/// Lines holding any of `patterns` (literal, not regex), sorted by path and line, like `git grep -n -I -F --untracked`.
+pub(crate) fn grep(root: &Path, patterns: &[&str], options: &GrepOptions) -> GrepResult {
+    let start = if options.dir.is_empty() { root.to_owned() } else { root.join(options.dir) };
+    let hits = Mutex::new(Vec::new());
+    let full = AtomicBool::new(false);
+    walker(root, &start).build_parallel().run(|| {
+        let hits = &hits;
+        let full = &full;
+        Box::new(move |entry| {
+            if full.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            let Ok(entry) = entry else { return WalkState::Continue };
+            if !entry.file_type().is_some_and(|t| t.is_file()) {
+                return WalkState::Continue;
+            }
+            let path = entry.path();
+            if !options.extensions.is_empty() {
+                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if !options.extensions.contains(&ext) {
+                    return WalkState::Continue;
+                }
+            }
+            if entry.metadata().map(|m| m.len()).unwrap_or(u64::MAX) > options.max_bytes {
+                return WalkState::Continue;
+            }
+            let Ok(bytes) = std::fs::read(path) else { return WalkState::Continue };
+            // A NUL near the start marks a binary file, as `git grep -I` treats it.
+            if bytes[..bytes.len().min(8000)].contains(&0) {
+                return WalkState::Continue;
+            }
+            let Some(rel) = rel_of(root, path) else { return WalkState::Continue };
+            let text = ctxcairn_read::text::decode(&bytes, None).text;
+            let mut found = Vec::new();
+            for (k, line) in text.lines().enumerate() {
+                if patterns.iter().any(|p| !crate::edit::find_matches(line, p, options.case_sensitive).is_empty()) {
+                    // Cut so files with very long lines (minified JS) don't flood the screen.
+                    found.push(GrepHit { path: rel.clone(), line: k as u32 + 1, text: line.chars().take(300).collect() });
+                }
+            }
+            if !found.is_empty() {
+                let mut all = hits.lock().unwrap_or_else(|e| e.into_inner());
+                all.extend(found);
+                if all.len() >= options.max_hits {
+                    full.store(true, Ordering::Relaxed);
+                    return WalkState::Quit;
+                }
+            }
+            WalkState::Continue
+        })
+    });
+    let mut hits = hits.into_inner().unwrap_or_else(|e| e.into_inner());
+    // The walk runs on several threads, so results come in any order.
+    hits.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+    let truncated = hits.len() > options.max_hits || full.into_inner();
+    hits.truncate(options.max_hits);
+    GrepResult { hits, truncated }
+}

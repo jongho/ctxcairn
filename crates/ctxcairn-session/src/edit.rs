@@ -23,7 +23,8 @@ use crate::dto::{
 };
 use crate::remote::classify;
 use crate::session::Session;
-use crate::work::{Before, Extra, record_with, runner};
+use crate::work::{Before, Extra, record_in};
+use crate::workdir::Workdir;
 
 /// Number of entries shown per folder. Beyond it, only the first ones are returned with a note saying so.
 const MAX_DIR_ENTRIES: usize = 5000;
@@ -45,7 +46,7 @@ fn io(path: &str, e: std::io::Error) -> ApiError {
     ApiError::new(code, format!("{path}: {e}"))
 }
 
-pub(crate) fn workdir(session: &Session) -> Api<PathBuf> {
+pub(crate) fn session_root(session: &Session) -> Api<PathBuf> {
     session
         .repo
         .to_thread_local()
@@ -54,12 +55,16 @@ pub(crate) fn workdir(session: &Session) -> Api<PathBuf> {
         .ok_or_else(|| ApiError::new("no-worktree", "the repository has no working tree"))
 }
 
+fn workdir(w: &Workdir) -> Api<PathBuf> {
+    Ok(w.root.clone())
+}
+
 /// Checks that the path is inside the working folder and returns the real path. An empty path is the working folder itself.
 ///
 /// Not just a string check — the deepest existing ancestor is resolved to its real path (`canonicalize`) and checked to be
 /// inside the working folder. This also catches a folder along the way being a symbolic link that points outside.
-pub(crate) fn inside(session: &Session, rel: &str) -> Api<PathBuf> {
-    let root = workdir(session)?;
+pub(crate) fn inside(w: &Workdir, rel: &str) -> Api<PathBuf> {
+    let root = workdir(w)?;
     let root = dunce::canonicalize(&root).map_err(|e| io("", e))?;
     let rel_path = Path::new(rel);
     for part in rel_path.components() {
@@ -91,13 +96,13 @@ pub(crate) fn inside(session: &Session, rel: &str) -> Api<PathBuf> {
 /// Windows can't follow (see `ctxcairn_write::links`): the path the links lead to, so they open as they do on Linux —
 /// a linked file shows its target, a linked folder lists the folder it points to. Each link's target is the one git
 /// recorded, used only while the link's size still matches it. Any other path comes back as it is.
-pub(crate) fn follow(session: &Session, rel: &str, path: PathBuf) -> Api<(String, PathBuf)> {
+pub(crate) fn follow(w: &Workdir, rel: &str, path: PathBuf) -> Api<(String, PathBuf)> {
     let rel = rel.trim_matches('/');
     // Only such links make a path in the working folder impossible to open; anything that opens is left alone.
     if !cfg!(windows) || std::fs::metadata(&path).is_ok() {
         return Ok((rel.to_owned(), path));
     }
-    let root = workdir(session)?;
+    let root = workdir(w)?;
     let mut rest: std::collections::VecDeque<String> = rel.split('/').filter(|p| !p.is_empty()).map(str::to_owned).collect();
     let mut done: Vec<String> = Vec::new();
     let mut hops = 0;
@@ -110,7 +115,7 @@ pub(crate) fn follow(session: &Session, rel: &str, path: PathBuf) -> Api<(String
         if hops > 8 {
             return Err(bad(format!("too many symbolic links: {rel}")));
         }
-        let target = session
+        let target = w
             .git
             .as_ref()
             .and_then(|git| ctxcairn_write::links::recorded_target(git, &here))
@@ -124,21 +129,21 @@ pub(crate) fn follow(session: &Session, rel: &str, path: PathBuf) -> Api<(String
         return Ok((rel.to_owned(), path));
     }
     let followed = done.join("/");
-    let path = inside(session, &followed)?;
+    let path = inside(w, &followed)?;
     Ok((followed, path))
 }
 
 /// Resolves only the parent folder of `rel` when it passes through a symbolic link Windows can't follow, leaving the
 /// leaf entry itself unresolved so callers can tell whether the target being saved is itself a link.
-fn follow_parent(session: &Session, rel: &str, path: PathBuf) -> Api<(String, PathBuf)> {
+fn follow_parent(w: &Workdir, rel: &str, path: PathBuf) -> Api<(String, PathBuf)> {
     let rel = rel.trim_matches('/');
     let Some((parent, name)) = rel.rsplit_once('/') else {
         return Ok((rel.to_owned(), path));
     };
     let parent = parent.trim_matches('/');
-    let (parent_rel, _) = follow(session, parent, inside(session, parent)?)?;
+    let (parent_rel, _) = follow(w, parent, inside(w, parent)?)?;
     let full_rel = if parent_rel.is_empty() { name.to_owned() } else { format!("{parent_rel}/{name}") };
-    let full_path = inside(session, &full_rel)?;
+    let full_path = inside(w, &full_rel)?;
     Ok((full_rel, full_path))
 }
 
@@ -196,11 +201,11 @@ pub struct PathIn {
 }
 
 /// Sorts out paths git ignores. Runs git only once.
-fn ignored(session: &Session, paths: &[String]) -> HashSet<String> {
-    let Some(git) = session.git.as_ref() else { return HashSet::new() };
+fn ignored(w: &Workdir, paths: &[String]) -> HashSet<String> {
     if paths.is_empty() {
         return HashSet::new();
     }
+    let Some(git) = w.git else { return crate::walk::ignored(&w.root, paths) };
     let input = paths.join("\0");
     // `--no-index` is essential. Without it git scans the index for each path, which is very slow in large
     // repositories. The catch: tracked files matching ignore rules also come out as ignored — they're only dimmed,
@@ -215,10 +220,10 @@ fn ignored(session: &Session, paths: &[String]) -> HashSet<String> {
 }
 
 /// Reads one level of a folder. Folders first, then by name.
-pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
-    let (dir_rel, dir) = follow(session, &input.path, inside(session, &input.path)?)?;
+pub fn dir_list(w: &Workdir, input: PathIn) -> Api<Value> {
+    let (dir_rel, dir) = follow(w, &input.path, inside(w, &input.path)?)?;
     let prefix = input.path.trim_matches('/');
-    let nested = nested_worktrees(session);
+    let nested = nested_worktrees(w);
     struct RawEntry {
         name: String,
         path: String,
@@ -256,7 +261,7 @@ pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
     let targets = if link_rels.is_empty() {
         std::collections::HashMap::new()
     } else {
-        session.git.as_ref().map(|git| ctxcairn_write::links::recorded_targets(git, &link_rels)).unwrap_or_default()
+        w.git.map(|git| ctxcairn_write::links::recorded_targets(git, &link_rels)).unwrap_or_default()
     };
     let mut entries = Vec::with_capacity(raw.len());
     for item in raw {
@@ -270,25 +275,26 @@ pub fn dir_list(session: &Session, input: PathIn) -> Api<Value> {
                 .get(git_rel)
                 .filter(|t| t.len() as u64 == size)
                 .and_then(|target| link_destination(git_rel, target))
-                .and_then(|dest| inside(session, &dest).ok().map(|p| (dest, p)))
+                .and_then(|dest| inside(w, &dest).ok().map(|p| (dest, p)))
                 .is_some_and(|(dest, dest_path)| {
                     if std::fs::metadata(&dest_path).is_ok() {
                         dest_path.is_dir()
                     } else {
-                        follow(session, &dest, dest_path).is_ok_and(|(_, p)| p.is_dir())
+                        follow(w, &dest, dest_path).is_ok_and(|(_, p)| p.is_dir())
                     }
                 })
         } else {
             false
         };
         let worktree = if is_dir { nested.iter().find(|w| w.as_path() == item.entry_path).map(|w| w.display().to_string()) } else { None };
-        entries.push(DirEntryDto { name: item.name, path: item.path, dir: is_dir, symlink: item.symlink, ignored: false, worktree });
+        let repo = is_dir && worktree.is_none() && item.entry_path.join(".git").exists();
+        entries.push(DirEntryDto { name: item.name, path: item.path, dir: is_dir, symlink: item.symlink, ignored: false, worktree, repo });
     }
     // Asked without a trailing `/`: git still finds out a folder is one and applies folder-only rules, while a blank
     // line in a CRLF `.gitignore` (the usual checkout on Windows) becomes an empty rule that matches every path asked
     // with a trailing `/`.
     let asked: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
-    let skip = ignored(session, &asked);
+    let skip = ignored(w, &asked);
     for entry in &mut entries {
         entry.ignored = skip.contains(&entry.path);
     }
@@ -315,22 +321,22 @@ fn validate_rel_components(rel: &str) -> Api<String> {
 }
 
 /// Resolves any symlinked parent folders of `rel` without following the leaf entry itself.
-fn resolve_leaf(session: &Session, root: &Path, rel: &str) -> Api<(String, PathBuf)> {
+fn resolve_leaf(w: &Workdir, root: &Path, rel: &str) -> Api<(String, PathBuf)> {
     let clean = validate_rel_components(rel)?;
     let Some((parent, name)) = clean.rsplit_once('/') else {
         return Ok((clean.clone(), if clean.is_empty() { root.to_path_buf() } else { root.join(&clean) }));
     };
-    let (parent_rel, parent_path) = follow(session, parent, inside(session, parent)?)?;
+    let (parent_rel, parent_path) = follow(w, parent, inside(w, parent)?)?;
     let full_rel = if parent_rel.is_empty() { name.to_owned() } else { format!("{parent_rel}/{name}") };
     Ok((full_rel, parent_path.join(name)))
 }
 
-fn read_link_target(session: &Session, leaf_rel: &str, leaf_path: &Path) -> Option<String> {
+fn read_link_target(w: &Workdir, leaf_rel: &str, leaf_path: &Path) -> Option<String> {
     if let Ok(target) = std::fs::read_link(leaf_path) {
         return Some(target.to_string_lossy().into_owned());
     }
     let size = ctxcairn_write::links::unfollowable(leaf_path)?;
-    session
+    w
         .git
         .as_ref()
         .and_then(|git| ctxcairn_write::links::recorded_target(git, leaf_rel))
@@ -405,13 +411,13 @@ fn link_error(target: Option<String>, resolved: Option<String>, reason: &str) ->
 }
 
 /// Returns target details if `input.path` is a symbolic link (or unfollowable WSL link), or `null` for ordinary entries.
-pub fn link_info(session: &Session, input: PathIn) -> Api<Value> {
+pub fn link_info(w: &Workdir, input: PathIn) -> Api<Value> {
     let rel = input.path.trim_matches('/');
     if rel.is_empty() {
         return json(None::<LinkInfo>);
     }
-    let root = dunce::canonicalize(workdir(session)?).map_err(|e| io("", e))?;
-    let (leaf_rel, leaf_path) = resolve_leaf(session, &root, rel)?;
+    let root = dunce::canonicalize(workdir(w)?).map_err(|e| io("", e))?;
+    let (leaf_rel, leaf_path) = resolve_leaf(w, &root, rel)?;
     // A file that is gone is not a link: the caller's own read reports the missing file the way it always has.
     let meta = match std::fs::symlink_metadata(&leaf_path) {
         Ok(meta) => meta,
@@ -422,7 +428,7 @@ pub fn link_info(session: &Session, input: PathIn) -> Api<Value> {
     if !is_link {
         return json(None::<LinkInfo>);
     }
-    let Some(raw_target) = read_link_target(session, &leaf_rel, &leaf_path) else {
+    let Some(raw_target) = read_link_target(w, &leaf_rel, &leaf_path) else {
         return link_error(None, None, "unreadable-link");
     };
 
@@ -443,7 +449,7 @@ pub fn link_info(session: &Session, input: PathIn) -> Api<Value> {
                 reason: String::new(),
             }));
         }
-        let (next_full_rel, next_path) = match resolve_leaf(session, &root, &next_rel) {
+        let (next_full_rel, next_path) = match resolve_leaf(w, &root, &next_rel) {
             Ok(pair) => pair,
             Err(e) => {
                 let reason = if e.code == "unreadable-link" {
@@ -464,7 +470,7 @@ pub fn link_info(session: &Session, input: PathIn) -> Api<Value> {
             if hops >= 8 {
                 return link_error(Some(raw_target), None, "loop");
             }
-            let Some(hop_target) = read_link_target(session, &next_full_rel, &next_path) else {
+            let Some(hop_target) = read_link_target(w, &next_full_rel, &next_path) else {
                 return link_error(Some(raw_target), Some(next_full_rel), "unreadable-link");
             };
             cur_rel = next_full_rel;
@@ -488,9 +494,10 @@ pub fn link_info(session: &Session, input: PathIn) -> Api<Value> {
 }
 
 /// Other worktrees of the repository whose folder is inside this working folder, as real paths (see `real`).
-pub(crate) fn nested_worktrees(session: &Session) -> Vec<PathBuf> {
-    let Ok(root) = workdir(session).map(|r| real(&r)) else { return Vec::new() };
-    ctxcairn_graph::worktrees::list(&session.repo.to_thread_local())
+pub(crate) fn nested_worktrees(w: &Workdir) -> Vec<PathBuf> {
+    let Ok(root) = workdir(w).map(|r| real(&r)) else { return Vec::new() };
+    let Some(repo) = w.repo else { return Vec::new() };
+    ctxcairn_graph::worktrees::list(&repo.to_thread_local())
         .into_iter()
         .filter(|w| !w.current && !w.bare)
         .map(|w| real(&w.path))
@@ -516,8 +523,8 @@ fn token_of(path: &Path) -> String {
 }
 
 /// Converts Markdown, or an HTML file, into HTML for preview.
-pub fn md_render(session: &Session, input: PathIn) -> Api<Value> {
-    let (_, path) = follow(session, &input.path, inside(session, &input.path)?)?;
+pub fn md_render(w: &Workdir, input: PathIn) -> Api<Value> {
+    let (_, path) = follow(w, &input.path, inside(w, &input.path)?)?;
     let size = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?.len();
     if size > MAX_MD_BYTES {
         return Err(ApiError::new("too-large", format!("too large to preview ({size} bytes)")));
@@ -567,8 +574,8 @@ fn format_text_view(kind: Option<pretty::Kind>, pretty: bool, raw: String, out: 
 ///
 /// The normal view (file viewer) fetches only visible lines and so opens even 100 MB files. This command returns
 /// the whole text at once, so size is limited. Past the limit only the reason is returned and the screen stays in the normal view.
-pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
-    let checked = inside(session, &input.path)?;
+pub fn text_view(w: &Workdir, input: ViewIn) -> Api<Value> {
+    let checked = inside(w, &input.path)?;
     if let Some(raw) = input.text {
         let kind = pretty::Kind::for_path(&input.path);
         let mut out = TextView { kind: kind.map(|k| k.name().to_owned()).unwrap_or_default(), ..Default::default() };
@@ -579,7 +586,7 @@ pub fn text_view(session: &Session, input: ViewIn) -> Api<Value> {
         format_text_view(kind, input.pretty, normalize_eol(&raw), &mut out);
         return json(out);
     }
-    let (rel, path) = follow(session, &input.path, checked)?;
+    let (rel, path) = follow(w, &input.path, checked)?;
     let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
     if meta.is_dir() {
         return Err(bad("is a folder"));
@@ -628,11 +635,11 @@ pub fn md_preview(input: TextIn) -> Api<Value> {
 const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 /// Reads a text file for editing. If it can't be edited, the reason comes along (viewing still works).
-pub fn text_read(session: &Session, input: PathIn) -> Api<Value> {
-    let (rel, path) = follow(session, &input.path, inside(session, &input.path)?)?;
+pub fn text_read(w: &Workdir, input: PathIn) -> Api<Value> {
+    let (rel, path) = follow(w, &input.path, inside(w, &input.path)?)?;
     let mut file = read_text(&path, &rel)?;
     if file.reason.is_empty() {
-        fill_eol(session, &path, &rel, &mut file);
+        fill_eol(w, &path, &rel, &mut file);
     }
     json(file)
 }
@@ -764,7 +771,7 @@ fn eol_chars(eol: &str) -> &'static str {
 
 /// Line ending for a file that has no line break yet: the first of `.editorconfig` (`end_of_line`), `.gitattributes`
 /// (`eol`), and git's `core.autocrlf` / `core.eol` that applies, else LF. Returns the line ending and where it came from.
-fn default_eol(session: &Session, path: &Path, rel: &str) -> (&'static str, &'static str) {
+fn default_eol(w: &Workdir, path: &Path, rel: &str) -> (&'static str, &'static str) {
     use ec4rs::property::EndOfLine;
     if let Ok(props) = ec4rs::properties_of(path) {
         match props.get::<EndOfLine>() {
@@ -774,7 +781,7 @@ fn default_eol(session: &Session, path: &Path, rel: &str) -> (&'static str, &'st
             Err(_) => {}
         }
     }
-    let Ok(git) = runner(session) else { return ("lf", "default") };
+    let Ok(git) = w.runner() else { return ("lf", "default") };
     // `<path>: text: set` · `<path>: eol: crlf`, one line per attribute.
     let mut text_attr = String::new();
     if let Ok(out) = git.run(&["check-attr", "text", "eol", "--", rel], None) {
@@ -804,9 +811,9 @@ fn default_eol(session: &Session, path: &Path, rel: &str) -> (&'static str, &'st
 }
 
 /// Settles the line ending of a file that has none yet (`eol` empty after `read_text`).
-fn fill_eol(session: &Session, path: &Path, rel: &str, file: &mut TextFile) {
+fn fill_eol(w: &Workdir, path: &Path, rel: &str, file: &mut TextFile) {
     if file.eol.is_empty() {
-        let (eol, source) = default_eol(session, path, rel);
+        let (eol, source) = default_eol(w, path, rel);
         file.eol = eol.to_owned();
         file.eol_source = source.to_owned();
     }
@@ -933,11 +940,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Saves text, keeping the encoding, line endings, and BOM it was opened with.
-pub fn text_write(session: &Session, input: WriteIn) -> Api<Value> {
-    let path = inside(session, &input.path)?;
+pub fn text_write(w: &Workdir, input: WriteIn) -> Api<Value> {
+    let path = inside(w, &input.path)?;
     // A file inside a linked folder Windows can't follow is saved where the folder link leads, without following a
     // file link at the leaf.
-    let (rel, path) = follow_parent(session, &input.path, path)?;
+    let (rel, path) = follow_parent(w, &input.path, path)?;
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) || ctxcairn_write::links::unfollowable(&path).is_some() {
         // Overwriting a link turns it into a regular file. Editing the file it points to would be surprising too.
         return Err(bad("symbolic links are not edited"));
@@ -945,21 +952,24 @@ pub fn text_write(session: &Session, input: WriteIn) -> Api<Value> {
     if path.is_dir() {
         return Err(bad("is a folder"));
     }
-    let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let _writing = w.writing.lock().unwrap_or_else(|e| e.into_inner());
     let current = token_of(&path);
     if !input.force && current != input.token {
         return Err(ApiError::new("changed-on-disk", "the file changed on disk after it was opened; it was not overwritten"));
     }
     let original = (input.eol == "mixed").then(|| read_decoded(&path, &input.encoding)).flatten();
-    let body = restore_eols(&input.text, &input.eol, original.as_deref(), || default_eol(session, &path, &rel).0);
+    let body = restore_eols(&input.text, &input.eol, original.as_deref(), || default_eol(w, &path, &rel).0);
     let bytes = encode_text(&body, &input.encoding, input.bom)?;
     write_atomic(&path, &bytes).map_err(|e| io(&input.path, e))?;
     json(serde_json::json!({ "token": token(&bytes), "size": bytes.len() }))
 }
 
 /// File names for quick open — tracked and untracked. Ignored ones are left out.
-pub fn file_names(session: &Session) -> Api<Value> {
-    let git = runner(session)?;
+pub fn file_names(w: &Workdir) -> Api<Value> {
+    let Some(git) = w.git else {
+        let (names, truncated) = crate::walk::names(&w.root, MAX_NAMES, std::time::Duration::from_secs(2));
+        return json(serde_json::json!({ "names": names, "truncated": truncated }));
+    };
     let out = git.run(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"], None).map_err(classify)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut names: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();
@@ -982,11 +992,16 @@ pub struct GrepIn {
     dir: String,
 }
 
-fn grep(session: &Session, patterns: &[&str], case_sensitive: bool, dir: &str, pathspecs: &[&str]) -> Api<GrepResult> {
-    let git = runner(session)?;
+fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspecs: &[&str]) -> Api<GrepResult> {
     if !dir.is_empty() {
-        inside(session, dir)?;
+        inside(w, dir)?;
     }
+    let Some(git) = w.git else {
+        // Without git, the only pathspecs used here (`:(icase)*.md` and the like) become an extension filter.
+        let extensions: Vec<String> = pathspecs.iter().filter_map(|p| p.strip_prefix(":(icase)*.")).map(str::to_lowercase).collect();
+        let options = crate::walk::GrepOptions { case_sensitive, dir: dir.trim_matches('/'), extensions: &extensions, max_bytes: MAX_EDIT_BYTES, max_hits: MAX_HITS };
+        return Ok(crate::walk::grep(&w.root, patterns, &options));
+    };
     let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F"];
     if !case_sensitive {
         args.push("-i");
@@ -1024,11 +1039,11 @@ fn grep(session: &Session, patterns: &[&str], case_sensitive: bool, dir: &str, p
 }
 
 /// Searches text in the working folder. Literal match (not a regex).
-pub fn find(session: &Session, input: GrepIn) -> Api<Value> {
+pub fn find(w: &Workdir, input: GrepIn) -> Api<Value> {
     if input.query.is_empty() {
         return json(GrepResult::default());
     }
-    json(grep(session, &[&input.query], input.case_sensitive, &input.dir, &[])?)
+    json(grep(w, &[&input.query], input.case_sensitive, &input.dir, &[])?)
 }
 
 /// Places (byte ranges) where `query` occurs in the text. Literal match — not a regex.
@@ -1085,16 +1100,16 @@ pub struct ReplaceIn {
 ///
 /// Files that can't be edited (binary, too large, mixed line endings, etc.) are skipped with the reason returned. If one file fails,
 /// files already changed are not rolled back — each file is saved separately, and the result lists everything changed.
-pub fn replace_in_files(session: &Session, input: ReplaceIn) -> Api<Value> {
+pub fn replace_in_files(w: &Workdir, input: ReplaceIn) -> Api<Value> {
     if input.query.is_empty() {
         return Err(bad("the search text is empty"));
     }
-    let _writing = (!input.dry_run).then(|| session.writing.lock().unwrap_or_else(|e| e.into_inner()));
+    let _writing = (!input.dry_run).then(|| w.writing.lock().unwrap_or_else(|e| e.into_inner()));
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     let mut total = 0usize;
     for rel in &input.paths {
-        let path = inside(session, rel)?;
+        let path = inside(w, rel)?;
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
             skipped.push(ReplaceSkip { path: rel.clone(), reason: "symlink".to_owned() });
             continue;
@@ -1123,9 +1138,9 @@ pub fn replace_in_files(session: &Session, input: ReplaceIn) -> Api<Value> {
                 last = *end;
             }
             changed.push_str(&file.text[last..]);
-            fill_eol(session, &path, rel, &mut file);
+            fill_eol(w, &path, rel, &mut file);
             let original = (file.eol == "mixed").then(|| read_decoded(&path, &file.encoding)).flatten();
-            let body = restore_eols(&changed, &file.eol, original.as_deref(), || default_eol(session, &path, rel).0);
+            let body = restore_eols(&changed, &file.eol, original.as_deref(), || default_eol(w, &path, rel).0);
             let bytes = match encode_text(&body, &file.encoding, file.bom) {
                 Ok(bytes) => bytes,
                 Err(e) => {
@@ -1142,7 +1157,7 @@ pub fn replace_in_files(session: &Session, input: ReplaceIn) -> Api<Value> {
     if !input.dry_run && !files.is_empty() {
         let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
         let summary = format!("{} → {} ({} in {} files)", input.query, input.replacement, total, files.len());
-        log(session, "file-replace", &paths, summary);
+        log(w, "file-replace", &paths, summary);
     }
     json(ReplaceResult { files, skipped, total: total as u32 })
 }
@@ -1177,7 +1192,7 @@ pub struct TextDiffIn {
 /// `line_marks`, so the diff shows exactly the lines marked beside the editor, unsaved edits included.
 /// Line endings are compared as `\n` on both sides, the way the editor holds text.
 pub fn text_diff(session: &Session, input: TextDiffIn) -> Api<Value> {
-    inside(session, &input.path)?;
+    inside(&session.workdir()?, &input.path)?;
     let repo = session.repo.to_thread_local();
     let base = repo
         .head_id()
@@ -1209,8 +1224,8 @@ pub struct LocalPathIn {
 
 /// Where a file of the working folder is on this computer — for showing it in the system's file manager.
 /// Only paths inside the working folder that exist, so the app shell is never handed anything else to open.
-pub fn local_path(session: &Session, input: LocalPathIn) -> Api<Value> {
-    let full = inside(session, &input.path)?;
+pub fn local_path(w: &Workdir, input: LocalPathIn) -> Api<Value> {
+    let full = inside(w, &input.path)?;
     std::fs::symlink_metadata(&full).map_err(|e| io(&input.path, e))?;
     json(full.to_string_lossy())
 }
@@ -1218,7 +1233,7 @@ pub fn local_path(session: &Session, input: LocalPathIn) -> Api<Value> {
 /// Uncommitted lines — compared with the last commit (HEAD), returns added lines, modified lines, and deletion spots.
 /// Old content is not returned — marking only. Compared with HEAD regardless of staging.
 pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {
-    let path = inside(session, &input.path)?;
+    let path = inside(&session.workdir()?, &input.path)?;
     let normalize = |bytes: &[u8]| {
         let forced = (!input.encoding.is_empty()).then_some(input.encoding.as_str());
         normalize_eol(&text::decode(bytes, forced).text)
@@ -1270,15 +1285,15 @@ pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {
 }
 
 /// Documents that point to this document — finds `[[name]]` and `(…file name)`.
-pub fn backlinks(session: &Session, input: PathIn) -> Api<Value> {
-    inside(session, &input.path)?;
+pub fn backlinks(w: &Workdir, input: PathIn) -> Api<Value> {
+    inside(w, &input.path)?;
     let file = Path::new(&input.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let stem = Path::new(&input.path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if stem.is_empty() {
         return json(GrepResult::default());
     }
     let wiki = format!("[[{stem}");
-    let mut found = grep(session, &[&wiki, &file], false, "", &[":(icase)*.md", ":(icase)*.markdown", ":(icase)*.mdx", ":(icase)*.mkd"])?;
+    let mut found = grep(w, &[&wiki, &file], false, "", &[":(icase)*.md", ":(icase)*.markdown", ":(icase)*.mdx", ":(icase)*.mkd"])?;
     // Exclude itself and lines where the name merely appears (not links).
     let link = format!("{file})");
     found.hits.retain(|hit| {
@@ -1308,8 +1323,9 @@ pub struct HistoryIn {
 /// Uses `git log --follow`. git already does rename following, so it is left to git.
 /// Each commit comes with its path at that time — older commits may have used another file name, so the diff is requested with that path.
 pub fn file_history(session: &Session, input: HistoryIn) -> Api<Value> {
-    inside(session, &input.path)?;
-    let git = runner(session)?;
+    inside(&session.workdir()?, &input.path)?;
+    let w = session.workdir()?;
+    let git = w.runner()?;
     // `--skip` combined with `--follow` starts from the wrong commit (it skips before filtering).
     // So everything is fetched from the start and skipped here. Asking for one extra tells whether more follow.
     let count = format!("--max-count={}", input.skip + HISTORY_PAGE + 1);
@@ -1358,9 +1374,9 @@ pub fn file_history(session: &Session, input: HistoryIn) -> Api<Value> {
     json(FileHistory { commits, more })
 }
 
-fn log(session: &Session, kind: &str, paths: &[String], summary: String) {
-    let before = session.git.as_ref().map(Before::take).unwrap_or_default();
-    record_with(session, kind, paths, before, false, summary, Extra::default());
+fn log(w: &Workdir, kind: &str, paths: &[String], summary: String) {
+    let before = w.git.map(Before::take).unwrap_or_default();
+    record_in(w, kind, paths, before, false, summary, Extra::default());
 }
 
 #[derive(Deserialize)]
@@ -1371,8 +1387,8 @@ pub struct CreateIn {
     dir: bool,
 }
 
-pub fn file_create(session: &Session, input: CreateIn) -> Api<Value> {
-    let path = inside(session, &input.path)?;
+pub fn file_create(w: &Workdir, input: CreateIn) -> Api<Value> {
+    let path = inside(w, &input.path)?;
     if input.path.trim_matches('/').is_empty() {
         return Err(bad("the name is empty"));
     }
@@ -1388,7 +1404,7 @@ pub fn file_create(session: &Session, input: CreateIn) -> Api<Value> {
         // If someone created it in the meantime, don't overwrite.
         std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| io(&input.path, e))?;
     }
-    log(session, "file-create", std::slice::from_ref(&input.path), input.path.clone());
+    log(w, "file-create", std::slice::from_ref(&input.path), input.path.clone());
     Ok(Value::Null)
 }
 
@@ -1400,8 +1416,8 @@ pub struct RenameIn {
 
 /// Refuses a path that is another worktree, or a folder holding one. Trashing or renaming it here would leave git
 /// pointing at a missing folder, without the worktree dialog's checks and without closing that worktree's session.
-fn no_worktree_inside(session: &Session, full: &Path, rel: &str) -> Api<()> {
-    match nested_worktrees(session).iter().find(|w| w.starts_with(full)) {
+fn no_worktree_inside(w: &Workdir, full: &Path, rel: &str) -> Api<()> {
+    match nested_worktrees(w).iter().find(|w| w.starts_with(full)) {
         Some(w) => Err(ApiError::new(
             "holds-worktree",
             format!("{rel} holds the worktree {}; remove that worktree from the worktree list first", w.display()),
@@ -1411,13 +1427,13 @@ fn no_worktree_inside(session: &Session, full: &Path, rel: &str) -> Api<()> {
 }
 
 /// Renames or moves to another folder. Never overwrites something that exists.
-pub fn file_rename(session: &Session, input: RenameIn) -> Api<Value> {
-    let from = inside(session, &input.from)?;
-    let to = inside(session, &input.to)?;
+pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
+    let from = inside(w, &input.from)?;
+    let to = inside(w, &input.to)?;
     if input.from.trim_matches('/').is_empty() || input.to.trim_matches('/').is_empty() {
         return Err(bad("the name is empty"));
     }
-    no_worktree_inside(session, &from, &input.from)?;
+    no_worktree_inside(w, &from, &input.from)?;
     if std::fs::symlink_metadata(&from).is_err() {
         return Err(ApiError::new("not-found", format!("no such file: {}", input.from)));
     }
@@ -1433,22 +1449,22 @@ pub fn file_rename(session: &Session, input: RenameIn) -> Api<Value> {
         std::fs::create_dir_all(parent).map_err(|e| io(&input.to, e))?;
     }
     std::fs::rename(&from, &to).map_err(|e| io(&input.from, e))?;
-    log(session, "file-rename", &[input.from.clone(), input.to.clone()], format!("{} → {}", input.from, input.to));
+    log(w, "file-rename", &[input.from.clone(), input.to.clone()], format!("{} → {}", input.from, input.to));
     Ok(Value::Null)
 }
 
 /// Moves to the trash. Never deletes outright — leaves a way to restore.
-pub fn file_delete(session: &Session, input: PathIn) -> Api<Value> {
-    let path = inside(session, &input.path)?;
+pub fn file_delete(w: &Workdir, input: PathIn) -> Api<Value> {
+    let path = inside(w, &input.path)?;
     if input.path.trim_matches('/').is_empty() {
         return Err(bad("the working tree itself is not deleted"));
     }
-    no_worktree_inside(session, &path, &input.path)?;
+    no_worktree_inside(w, &path, &input.path)?;
     if std::fs::symlink_metadata(&path).is_err() {
         return Err(ApiError::new("not-found", format!("no such file: {}", input.path)));
     }
     to_trash(&path).map_err(|e| ApiError::new("io", format!("could not move to the trash: {e}")))?;
-    log(session, "file-delete", std::slice::from_ref(&input.path), input.path.clone());
+    log(w, "file-delete", std::slice::from_ref(&input.path), input.path.clone());
     Ok(Value::Null)
 }
 
@@ -1595,38 +1611,38 @@ mod tests {
         let mgr = Manager::new(|_| {});
         let session = mgr.open(repo_dir.to_str().unwrap()).unwrap();
 
-        assert!(link_info(&session, PathIn { path: "real.txt".into() }).unwrap().is_null());
-        assert!(link_info(&session, PathIn { path: "gone.txt".into() }).unwrap().is_null());
-        assert!(link_info(&session, PathIn { path: "gone/deeper.md".into() }).unwrap().is_null());
+        assert!(link_info(&session.workdir().unwrap(), PathIn { path: "real.txt".into() }).unwrap().is_null());
+        assert!(link_info(&session.workdir().unwrap(), PathIn { path: "gone.txt".into() }).unwrap().is_null());
+        assert!(link_info(&session.workdir().unwrap(), PathIn { path: "gone/deeper.md".into() }).unwrap().is_null());
 
-        let direct = link_info(&session, PathIn { path: "link.txt".into() }).unwrap();
+        let direct = link_info(&session.workdir().unwrap(), PathIn { path: "link.txt".into() }).unwrap();
         assert_eq!((direct["resolved"].as_str(), direct["exists"].as_bool(), direct["dir"].as_bool(), direct["size"].as_u64(), direct["reason"].as_str()), (Some("real.txt"), Some(true), Some(false), Some(5), Some("")));
 
-        let dir_link = link_info(&session, PathIn { path: "link-dir".into() }).unwrap();
+        let dir_link = link_info(&session.workdir().unwrap(), PathIn { path: "link-dir".into() }).unwrap();
         assert_eq!((dir_link["resolved"].as_str(), dir_link["exists"].as_bool(), dir_link["dir"].as_bool(), dir_link["size"].is_null(), dir_link["reason"].as_str()), (Some("sub"), Some(true), Some(true), true, Some("")));
 
-        let chained = link_info(&session, PathIn { path: "sub/chain.md".into() }).unwrap();
+        let chained = link_info(&session.workdir().unwrap(), PathIn { path: "sub/chain.md".into() }).unwrap();
         assert_eq!((chained["resolved"].as_str(), chained["exists"].as_bool(), chained["reason"].as_str()), (Some("real.txt"), Some(true), Some("")));
 
-        let broken = link_info(&session, PathIn { path: "broken.txt".into() }).unwrap();
+        let broken = link_info(&session.workdir().unwrap(), PathIn { path: "broken.txt".into() }).unwrap();
         assert_eq!((broken["resolved"].as_str(), broken["exists"].as_bool(), broken["reason"].as_str()), (Some("missing.txt"), Some(false), Some("missing")));
 
         // Every way a link can lead nowhere is reported as "missing", never as an error.
         for (path, resolved) in [("broken-deep.md", "nodir/x.md"), ("broken-dir", "gone-dir"), ("chain-broken.txt", "missing.txt")] {
-            let info = link_info(&session, PathIn { path: path.into() }).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+            let info = link_info(&session.workdir().unwrap(), PathIn { path: path.into() }).unwrap_or_else(|e| panic!("{path}: {e:?}"));
             assert_eq!((info["resolved"].as_str(), info["exists"].as_bool(), info["reason"].as_str()), (Some(resolved), Some(false), Some("missing")), "{path}");
         }
         // The folder listing keeps broken links as link entries instead of failing.
-        let listed = super::dir_list(&session, PathIn { path: String::new() }).unwrap();
+        let listed = super::dir_list(&session.workdir().unwrap(), PathIn { path: String::new() }).unwrap();
         for name in ["broken.txt", "broken-deep.md", "broken-dir", "chain-broken.txt"] {
             let entry = listed["entries"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name} not listed"));
             assert_eq!((entry["symlink"].as_bool(), entry["dir"].as_bool()), (Some(true), Some(false)), "{name}");
         }
 
-        let out = link_info(&session, PathIn { path: "out.txt".into() }).unwrap();
+        let out = link_info(&session.workdir().unwrap(), PathIn { path: "out.txt".into() }).unwrap();
         assert_eq!((out["resolved"].as_str(), out["exists"].as_bool(), out["reason"].as_str()), (None, Some(false), Some("outside")));
 
-        let looped = link_info(&session, PathIn { path: "loop-a".into() }).unwrap();
+        let looped = link_info(&session.workdir().unwrap(), PathIn { path: "loop-a".into() }).unwrap();
         assert_eq!((looped["exists"].as_bool(), looped["reason"].as_str()), (Some(false), Some("loop")));
     }
 }
