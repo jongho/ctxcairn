@@ -135,11 +135,13 @@ export default function GraphCanvas(props: Props) {
     if (pages.has(page) || pending.has(page)) return;
     pending.add(page);
     const { session, generation } = props.summary;
+    // Generations are counted per repository (each starts at 1), so both must still match.
+    const current = () => session === props.summary.session && generation === props.summary.generation;
     api
       .graphRows(session, generation, page * PAGE, PAGE)
       .then((result) => {
-        // If the graph changed in the meantime, these are old-generation rows. Discard.
-        if (generation !== props.summary.generation) return;
+        // If the graph changed in the meantime (or another repository is shown), these rows are old. Discard.
+        if (!current()) return;
         pages.set(page, result.rows);
         stale.delete(page);
         while (pages.size > MAX_PAGES) pages.delete(pages.keys().next().value!);
@@ -152,7 +154,8 @@ export default function GraphCanvas(props: Props) {
       .catch((e) => {
         if (!isStale(e)) console.error("graph_rows", e);
       })
-      .finally(() => pending.delete(page));
+      // A late answer must not clear the same page's request for the graph shown now.
+      .finally(() => current() && pending.delete(page));
   }
 
   function schedule() {
@@ -484,8 +487,11 @@ export default function GraphCanvas(props: Props) {
         wasLoading = props.summary.loading;
         stale = growing ? new Map([...stale, ...pages]) : new Map();
         while (stale.size > MAX_PAGES) stale.delete(stale.keys().next().value!);
-        pages.clear();
-        pending.clear();
+        // The first run finds only what the first draw asked for this very graph; dropping it would ask again.
+        if (before) {
+          pages.clear();
+          pending.clear();
+        }
         announce = -1;
         // If the repository changed, start from the top. For the same repository the parent restores the position.
         if (!before || now[0] !== before[0]) {

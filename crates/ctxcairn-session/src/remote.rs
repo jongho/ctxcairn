@@ -352,9 +352,9 @@ fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> 
     let result = match result {
         // A pull that stopped on conflicts has merged (or is rebasing): the same state a merge leaves, recorded the
         // same way — partial, so "abort" is the undo — and the screens are refreshed to show the conflicts.
-        Err(e) if kind == "pull" && crate::merge::stopped_on_conflict(&e) => {
-            let partial = crate::merge::repo_state(session).kind != "none";
-            record_with(session, kind, &[], before, false, redact(&args.join(" ")), Extra { partial, ..Default::default() });
+        // Only when a merge or rebase is in fact under way: the word alone can come from elsewhere (a hook's output).
+        Err(e) if kind == "pull" && crate::merge::stopped_on_conflict(&e) && crate::merge::repo_state(session).kind != "none" => {
+            record_with(session, kind, &[], before, false, redact(&args.join(" ")), Extra { partial: true, ..Default::default() });
             return finish(session, e.to_string());
         }
         other => other,

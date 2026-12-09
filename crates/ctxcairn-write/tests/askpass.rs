@@ -63,6 +63,17 @@ fn git_asks_the_app_and_gets_username_and_password_from_one_window() {
 }
 
 #[test]
+fn a_username_with_at_signs_and_spaces_still_takes_the_password_from_the_same_window() {
+    for user in ["hana@example.test", "Hana Kim+ci:x"] {
+        let (b, seen) = broker(move |p| (p.kind == Kind::Username).then(|| Answer { value: user.into(), password: Some("pw".into()), remember: false }));
+        let filled = fill(&git_with(&b), "auth.example.test").unwrap();
+        assert!(filled.contains("password=pw\n"), "{user}: {filled}");
+        let kinds: Vec<Kind> = seen.lock().unwrap().iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [Kind::Username], "{user}: asked again for the password");
+    }
+}
+
+#[test]
 fn without_remember_it_asks_every_time_and_with_remember_only_once() {
     let (b, seen) = broker(|p| {
         (p.kind == Kind::Username).then(|| Answer {

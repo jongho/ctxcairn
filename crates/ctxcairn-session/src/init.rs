@@ -239,6 +239,9 @@ pub(crate) fn gitignore_text(existing: Option<&str>, templates: &[String], ignor
     Some(if crlf { text.replace("\r\n", "\n").replace('\n', "\r\n") } else { text })
 }
 
+/// A `.gitignore` larger than this is left as it is rather than read and rewritten.
+const MAX_GITIGNORE_BYTES: u64 = 1024 * 1024;
+
 /// Makes the folder a repository. Once `git init` has run, later steps failing doesn't undo it: the result says which
 /// step failed, and the folder opens as the repository it now is.
 pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
@@ -270,8 +273,10 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
     let gitignore = real.join(".gitignore");
     // A link in its place is left alone (git keeps it as a link): rewriting it would read whatever it points to —
     // anywhere — into a plain file in the first commit.
-    let linked = std::fs::symlink_metadata(&gitignore).is_ok_and(|m| m.file_type().is_symlink());
-    let existing = std::fs::read(&gitignore).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+    // Likewise anything but a regular file of a sensible size (a pipe would block the read): it isn't touched.
+    let meta = std::fs::symlink_metadata(&gitignore).ok();
+    let linked = meta.as_ref().is_some_and(|m| !m.is_file() || m.len() > MAX_GITIGNORE_BYTES);
+    let existing = if linked || meta.is_none() { None } else { std::fs::read(&gitignore).ok().map(|b| String::from_utf8_lossy(&b).into_owned()) };
     if !linked
         && let Some(text) = gitignore_text(existing.as_deref(), &input.templates, &input.ignore)
         && let Err(e) = crate::edit::write_atomic(&gitignore, text.as_bytes())

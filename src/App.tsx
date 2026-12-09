@@ -308,10 +308,11 @@ export default function App() {
       const s = summary();
       if (!s) return setOps(undefined);
       try {
-        setOps(await api.opHistory(s.session));
+        const ops = await api.opHistory(s.session);
+        if (summary()?.session === s.session) setOps(ops);
       } catch {
         // Failing to read history doesn't affect anything else. Only the undo button is disabled.
-        setOps(undefined);
+        if (summary()?.session === s.session) setOps(undefined);
       }
     });
   }
@@ -377,7 +378,8 @@ export default function App() {
     flashTimer = window.setTimeout(() => setFlash(""), 4000);
   }
 
-  const sameWork = (a: WorkStatus | undefined, b: WorkStatus) => !!a && JSON.stringify(a) === JSON.stringify(b);
+  /// Same status, apart from how long it took to read (`readMs` differs every time).
+  const sameWork = (a: WorkStatus | undefined, b: WorkStatus) => !!a && JSON.stringify({ ...a, readMs: 0 }) === JSON.stringify({ ...b, readMs: 0 });
 
   /// Updates the working-folder status. If the selected file disappeared from the list, the selection is cleared.
   function adoptWork(next: WorkStatus) {
@@ -424,16 +426,23 @@ export default function App() {
       if (await api.checkRepo(s.session).catch(() => false)) void becameRepo(s.path);
       return;
     }
+    // Answers that come after another repository was opened belong to the one left; they change nothing now.
+    const here = () => summary()?.session === s.session;
     try {
-      adoptWork(await api.status(s.session));
-      setBranches(await api.branches(s.session));
+      const status = await api.status(s.session);
+      if (!here()) return;
+      adoptWork(status);
+      const branches = await api.branches(s.session);
+      if (here()) setBranches(branches);
     } catch (e) {
+      if (!here()) return;
       // A repository without a working folder (bare) has no staging screen at all. Its branches are still read:
       // creating and removing worktrees needs them, and a bare repository is the usual base of worktrees.
       setWork(undefined);
-      if (summary()?.session === s.session) setWorkPending(false);
+      setWorkPending(false);
       const bare = e instanceof Error && "code" in e && e.code === "no-worktree";
-      setBranches(bare ? await api.branches(s.session).catch(() => undefined) : undefined);
+      const branches = bare ? await api.branches(s.session).catch(() => undefined) : undefined;
+      if (here()) setBranches(branches);
       if (!bare) console.error("status", e);
     }
   }
@@ -484,11 +493,14 @@ export default function App() {
   /// The folder asked for when a repository above it opened instead, until dismissed.
   const [openedFrom, setOpenedFrom] = createSignal<{ target: string; rel: string } | undefined>();
 
+  /// Saves (or keeps as drafts) what is being edited. False if something couldn't be: the edit screen has said why.
+  const flushEdits = async () => (edit ? await edit.flush().catch((e) => (fail(e), false)) : true);
+
   /// Opens a repository, worktree, or a folder git doesn't manage. Returns whether it opened.
   async function open(target: string, opts: { asFolder?: boolean } = {}): Promise<boolean> {
     if (!target.trim()) return false;
     // Save the text being edited before leaving. Going to another repository closes edit-mode tabs.
-    await edit?.flush().catch(fail);
+    if (!(await flushEdits())) return false;
     setBusy(true);
     setError("");
     const started = performance.now();
@@ -559,6 +571,7 @@ export default function App() {
         requestAnimationFrame(async () => {
           if (summary()?.session !== next.session) return;
           const located = view.selectedId ? await api.locate(next.session, [view.selectedId]).catch(() => undefined) : undefined;
+          if (summary()?.session !== next.session || summary()?.generation !== next.generation) return;
           const row = located?.rows[0];
           if (row != null) {
             graph?.restore(row, view.offset);
@@ -609,11 +622,12 @@ export default function App() {
     }
   }
 
-  async function folderMade(path: string, repo: boolean, parent: string) {
+  async function folderMade(path: string, repo: boolean, parent: string, initError?: unknown) {
     setNewFolder(false);
     setSettings("lastParent", parent);
     await open(path, { asFolder: false });
     if (repo) setSettings("mode", "git");
+    if (initError !== undefined) fail(initError);
   }
 
   /// Opens a repository-list entry, or a path remembered as last opened. A worktree that no longer opens (removed
@@ -719,6 +733,8 @@ export default function App() {
     setSummary(next);
     if (keepId && before) {
       const located = await api.locate(next.session, [keepId]).catch(() => undefined);
+      // Something newer was shown meanwhile (another repository, or a later view of this one); it places itself.
+      if (summary()?.session !== next.session || summary()?.generation !== next.generation) return;
       const row = located?.rows[0];
       if (row != null) {
         if (before.selectedRow >= 0) graph?.restore(row, before.selectedOffset);
@@ -1037,7 +1053,7 @@ export default function App() {
   /// switching changes file contents, so unsaved text must not be left on top of the old branch's content.
   async function switchBranch(name: string) {
     setShowBranches(false);
-    await edit?.flush().catch(fail);
+    if (!(await flushEdits())) return;
     await runOp((s) => api.branchSwitch(s, name));
   }
   /// Why the branch can't be switched. Empty string if it can.
@@ -1055,7 +1071,7 @@ export default function App() {
     switchTo: (name: string) => {
       if (opBusy() || switchBlocked()) return;
       void (async () => {
-        await edit?.flush().catch(fail);
+        if (!(await flushEdits())) return;
         await runOp((s) => api.branchSwitch(s, name));
       })();
     },
@@ -1101,9 +1117,10 @@ export default function App() {
     const s = summary();
     if (!s) return;
     try {
-      await adopt(await api.setView(s.session, hidden, nextFilter));
+      const next = await api.setView(s.session, hidden, nextFilter);
+      if (summary()?.session === s.session) await adopt(next);
     } catch (e) {
-      fail(e);
+      if (summary()?.session === s.session) fail(e);
     }
   }
 
@@ -1139,6 +1156,9 @@ export default function App() {
     }
     try {
       const result = await api.search(s.session, s.generation, text);
+      // A slower earlier search, or one for a view no longer shown, must not replace what the box asks for now.
+      const now = summary();
+      if (now?.session !== s.session || now.generation !== s.generation || searchMode() !== "find" || query() !== text) return;
       setHits(result.rows);
       setHitAt(0);
       if (result.rows.length) graph?.select(result.rows[0], "center");
@@ -1310,6 +1330,12 @@ export default function App() {
       setSince("");
       setUntil("");
     });
+    // Finding with what is left of the text: nothing left (only dates were typed) clears the marks, which the new
+    // view's own search, run only for a non-empty box, wouldn't.
+    if (searchMode() === "find") {
+      window.clearTimeout(searchTimer);
+      void search(query());
+    }
   };
 
   const commands: Command[] = [
@@ -2486,7 +2512,7 @@ export default function App() {
         <NewFolder
           parent={settings.lastParent || summary()?.path.replace(/[\\/][^\\/]+[\\/]?$/, "") || ""}
           git={gitInfo()?.found !== false}
-          onCreated={(path, repo, parent) => void folderMade(path, repo, parent)}
+          onCreated={(path, repo, parent, initError) => void folderMade(path, repo, parent, initError)}
           onError={fail}
           onClose={() => setNewFolder(false)}
         />

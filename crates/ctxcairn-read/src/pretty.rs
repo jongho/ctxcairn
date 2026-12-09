@@ -132,7 +132,7 @@ pub fn json(source: &str) -> Result<String, String> {
 
 /// JSON with one value per line (`.jsonl`, `.ndjson`). Indents each line and separates them with a blank line.
 pub fn json_lines(source: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(source.len() * 2);
+    let mut out = String::with_capacity((source.len() * 2).min(MAX_OUT));
     for (i, line) in source.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -142,6 +142,10 @@ pub fn json_lines(source: &str) -> Result<String, String> {
             out.push('\n');
         }
         out.push_str(&formatted);
+        // Each line is limited by itself; all of them together are limited the same.
+        if out.len() > MAX_OUT {
+            return Err(TOO_LARGE.to_owned());
+        }
     }
     Ok(out)
 }

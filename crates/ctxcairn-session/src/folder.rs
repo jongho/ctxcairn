@@ -136,12 +136,16 @@ impl FolderSession {
         }
         // The folders watched, so the limit counts each once and lets go of ones since deleted (their watch ends with them).
         let mut watched: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::from([root.clone()]);
+        // A folder the system won't watch (out of watches) means changes there go unseen: reported like the cap.
+        let mut refused = false;
         for dir in folders.iter().filter(|d| **d != root) {
             if watcher.watch(dir, notify::RecursiveMode::NonRecursive).is_ok() {
                 watched.insert(dir.clone());
+            } else if dir.is_dir() {
+                refused = true;
             }
         }
-        self.watch_limited.store(limited, Ordering::Relaxed);
+        self.watch_limited.store(limited || refused, Ordering::Relaxed);
         *slot = Some(watcher);
         drop(slot);
 
