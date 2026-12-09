@@ -235,6 +235,9 @@ pub struct FileDiffDto {
     /// Only on working-change diffs. Sent back when staging selected lines —
     /// if the file changed in the meantime the value differs and the request is rejected (so the wrong lines aren't staged).
     pub token: String,
+    /// Only on working-change diffs: the file isn't in the index yet. Its lines can be staged one by one but not
+    /// discarded, since a "new file" patch can't be applied in reverse in part.
+    pub untracked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

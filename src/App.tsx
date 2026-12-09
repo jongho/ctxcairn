@@ -497,11 +497,16 @@ export default function App() {
   /// Saves (or keeps as drafts) what is being edited. False if something couldn't be: the edit screen has said why.
   const flushEdits = async () => (edit ? await edit.flush().catch((e) => (fail(e), false)) : true);
 
+  /// A remembered selection that reopening a repository couldn't place yet: its commit wasn't read so far, or the core
+  /// was already on a newer generation than the screen. `adopt` places it once the screen has a generation where it is.
+  let restoring: { session: number; id: string; offset: number } | undefined;
+
   /// Opens a repository, worktree, or a folder git doesn't manage. Returns whether it opened.
   async function open(target: string, opts: { asFolder?: boolean } = {}): Promise<boolean> {
     if (!target.trim()) return false;
     // Save the text being edited before leaving. Going to another repository closes edit-mode tabs.
     if (!(await flushEdits())) return false;
+    restoring = undefined;
     setBusy(true);
     setError("");
     const started = performance.now();
@@ -573,22 +578,19 @@ export default function App() {
           if (summary()?.session !== next.session) return;
           let row: number | null | undefined;
           if (view.selectedId) {
-            for (let attempt = 0; attempt < 4; attempt++) {
+            // Row numbers belong to one generation. An answer older than the screen is asked again; one from a newer
+            // generation, or a commit not read yet, is left to `adopt`, which runs for every generation the screen takes.
+            for (let attempt = 0; attempt < 3; attempt++) {
               const located = await api.locate(next.session, [view.selectedId]).catch(() => undefined);
-              let now = summary();
+              const now = summary();
               if (!now || now.session !== next.session) return;
-              if (!located) break;
-              if (located.generation > now.generation) {
-                // The core already advanced to a newer generation; give the screen a frame to adopt it.
-                await new Promise<void>((r) => requestAnimationFrame(() => r()));
-                now = summary();
-                if (!now || now.session !== next.session) return;
-              }
+              if (!located || located.generation > now.generation) break;
               if (located.generation === now.generation) {
                 row = located.rows[0];
                 break;
               }
             }
+            if (row == null && !selected()) restoring = { session: next.session, id: view.selectedId, offset: view.offset };
           }
           if (summary()?.session !== next.session) return;
           if (row != null) {
@@ -767,6 +769,22 @@ export default function App() {
         setSelected(undefined);
         setFile(undefined);
         if (narrowing() && (next.rows ?? 0) > 0) graph?.select(0, "center");
+      }
+    }
+    if (restoring && (restoring.session !== next.session || selected())) restoring = undefined;
+    const pending = restoring;
+    if (pending) {
+      const located = await api.locate(next.session, [pending.id]).catch(() => undefined);
+      if (summary()?.session !== next.session || summary()?.generation !== next.generation || restoring !== pending) return;
+      const same = located?.generation === next.generation;
+      const row = same ? located.rows[0] : undefined;
+      if (row != null && !selected()) {
+        graph?.restore(row, pending.offset);
+        graph?.select(row, "keep", true);
+        restoring = undefined;
+      } else if (!located || selected() || (same && !next.loading)) {
+        // Gone for good (filtered out, or history fully read without it), or the user picked a commit meanwhile.
+        restoring = undefined;
       }
     }
     if (query() && searchMode() === "find") void search(query());
@@ -1457,16 +1475,17 @@ export default function App() {
   async function changeGitPath(path: string) {
     setGitPathDraft(path);
     const current = summary();
-    // Flush unsaved edits before changing the git path so a failed flush leaves settings and the open session aligned.
-    if (current && !(await flushEdits())) return;
     setSettings("gitPath", path.trim());
     const before = gitInfo()?.path;
     const info = await locateGit();
     const openNow = summary();
-    if (info?.found && info.path !== before && current && openNow?.session === current.session) {
-      await api.closeRepo(openNow.session).catch(() => null);
-      await open(openNow.path).catch(fail);
-    }
+    if (!info?.found || info.path === before || !current || openNow?.session !== current.session) return;
+    // Edits are saved only now that a reopen is needed. If that fails the repository stays open on the old git, and
+    // the user is told so instead of seeing the new path as if it were already in use.
+    if (!(await flushEdits())) return void setError(t("settings.gitReopenPending"));
+    if (summary()?.session !== openNow.session) return;
+    await api.closeRepo(openNow.session).catch(() => null);
+    await open(openNow.path).catch(fail);
   }
 
   onMount(async () => {

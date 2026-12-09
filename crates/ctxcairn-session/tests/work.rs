@@ -540,10 +540,25 @@ fn unstaging_a_single_rename_unstages_both_paths() {
 }
 
 #[test]
+fn unstaging_a_copy_leaves_its_source_staged() {
+    let r = open("w-unstage-copy");
+    r.fixture.git(&["config", "status.renames", "copies"]);
+    r.write("topic-a.txt", "staged change on the source\n");
+    r.fixture.git(&["add", "topic-a.txt"]);
+    r.write("topic-copy.txt", "staged change on the source\n");
+    r.fixture.git(&["add", "topic-copy.txt"]);
+
+    let s = r.call("unstage", json!({ "paths": ["topic-copy.txt"] })).unwrap();
+    assert_eq!(codes(&s, "staged"), ["Mtopic-a.txt"], "the source's own staged change stays");
+    assert_eq!(codes(&s, "untracked"), ["?topic-copy.txt"]);
+}
+
+#[test]
 fn discarding_lines_of_an_untracked_file_is_rejected() {
     let r = open("w-discard-untracked-lines");
     r.write("notes.txt", "first\nsecond\nthird\n");
     let d = r.diff("notes.txt", false);
+    assert_eq!(d["untracked"], json!(true), "the diff tells the screen to offer no line discard");
     let lines = r.pick(&d, |_, _, t| t == "second");
     let err = r.apply("discard", "notes.txt", &d, lines).unwrap_err();
     assert_eq!(err.code, "bad-request", "{}", err.message);

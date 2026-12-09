@@ -17,11 +17,20 @@ function focusables(el: HTMLElement): HTMLElement[] {
   return [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.getClientRects().length > 0 && !x.closest("[inert]"));
 }
 
-/** Open modal dialogs, oldest first. Only the last one, on top, keeps the keyboard. */
+/**
+ * Open modal dialogs, oldest first. The last one that is shown keeps the keyboard. A dialog can stay open but hidden:
+ * the Edit mode pane is hidden, not removed, while Git mode is shown, and so are the dialogs open in it.
+ */
 const open: HTMLElement[] = [];
 
+/** The dialog on top among those that are shown. */
+function shownTop(): HTMLElement | undefined {
+  for (let i = open.length - 1; i >= 0; i--) if (open[i].getClientRects().length > 0) return open[i];
+  return undefined;
+}
+
 function onKey(e: KeyboardEvent) {
-  const el = open[open.length - 1];
+  const el = shownTop();
   if (!el || e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
   const list = focusables(el);
   const at = document.activeElement;
@@ -73,6 +82,3 @@ export function modal(el: HTMLElement) {
     });
   });
 }
-
-/** The same as [`modal`]; dialogs with no field of their own used it first. */
-export const holdFocus = modal;
