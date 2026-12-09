@@ -65,6 +65,8 @@ Shown in light or dark to match your GitHub theme.
 - Per-file change history
 - Folders Git doesn't manage open too, for editing and searching (`.gitignore` rules still apply). A folder inside
   a repository opens that repository, with a choice to open just the folder
+- Make such a folder a Git repository in a few clicks: a suggested `.gitignore`, files better kept out (keys, `.env`,
+  very large files) flagged first, and an optional first commit. New folders can start as repositories too
 
 **Common**
 

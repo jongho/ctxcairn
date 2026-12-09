@@ -38,6 +38,9 @@ import type { DraftUsage } from "./bindings/DraftUsage";
 import type { OpResult } from "./bindings/OpResult";
 import type { AutoPullResult } from "./bindings/AutoPullResult";
 import type { RepoBadge } from "./bindings/RepoBadge";
+import type { InitIdentity } from "./bindings/InitIdentity";
+import type { InitPreview } from "./bindings/InitPreview";
+import type { InitResult } from "./bindings/InitResult";
 import type { ReplaceResult } from "./bindings/ReplaceResult";
 import type { LineMark } from "./bindings/LineMark";
 import type { LineMarks } from "./bindings/LineMarks";
@@ -51,6 +54,8 @@ import type { WorktreeRemovePreview } from "./bindings/WorktreeRemovePreview";
 export type { BinaryDetail } from "./bindings/BinaryDetail";
 export type { BinaryInfo } from "./bindings/BinaryInfo";
 export type { FontInfo } from "./bindings/FontInfo";
+export type { InitPreview } from "./bindings/InitPreview";
+export type { InitResult } from "./bindings/InitResult";
 export type { CommitDto, CommitFiles, DiffTokens, EventDto, FileDiffDto, FileInfo, FileKey, FileLines, FileSearch, Filter, Rows, SearchResult, Summary };
 export type { DiffHunk } from "./bindings/DiffHunk";
 export type { DiffLine } from "./bindings/DiffLine";
@@ -118,6 +123,18 @@ export const api = {
   openRepo: (path: string, asFolder = false) => rpc<Summary>("open_repo", { path, asFolder }),
   /** For a folder session: whether `git init` has run in it since. */
   checkRepo: (session: number) => rpc<boolean>("check_repo", { session }),
+  /** What making the folder a Git repository would involve. Needs no session. */
+  initPreview: (path: string) => rpc<InitPreview>("init_preview", { path }),
+  repoInit: (input: {
+    path: string;
+    branch: string;
+    templates: string[];
+    ignore: string[];
+    identity: InitIdentity | null;
+    firstCommit: { message: string } | null;
+    remote: string | null;
+  }) => rpc<InitResult>("repo_init", input),
+  folderCreate: (parent: string, name: string) => rpc<{ path: string }>("folder_create", { parent, name }),
   repoBadges: (paths: string[]) => rpc<RepoBadge[]>("repo_badges", { paths }),
   repoScan: (dir: string) => rpc<string[]>("repo_scan", { dir }),
   repoClone: (url: string, dir: string) => rpc<string>("repo_clone", { url, dir }),

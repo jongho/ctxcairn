@@ -84,6 +84,8 @@ fn plan(op: &Operation) -> Result<Plan, &'static str> {
         "file-delete" => Err("trash"),
         "file-create" | "file-rename" | "file-replace" => Err("file"),
         // Removing a worktree can lose files, so neither direction is undone.
+        // Undoing it would mean deleting `.git`, and with it the whole history.
+        "repo-init" => Err("init"),
         "worktree-add" | "worktree-remove" | "worktree-prune" | "worktree-lock" | "worktree-unlock" | "worktree-repair" => Err("worktree"),
         _ => Err("unsupported"),
     }

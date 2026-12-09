@@ -36,6 +36,7 @@ const KINDS: Record<string, MessageKey> = {
   "file-rename": "opkind.fileRename",
   "file-delete": "opkind.fileDelete",
   "worktree-add": "opkind.worktreeAdd",
+  "repo-init": "opkind.repoInit",
   "worktree-remove": "opkind.worktreeRemove",
   "worktree-prune": "opkind.worktreePrune",
   "worktree-lock": "opkind.worktreeLock",
@@ -54,6 +55,7 @@ const REASONS: Record<string, MessageKey> = {
   trash: "undo.reason.trash",
   file: "undo.reason.file",
   worktree: "undo.reason.worktree",
+  init: "undo.reason.init",
 };
 
 /// Operation kind in human-readable words. Unknown kinds are shown as written.

@@ -26,6 +26,8 @@ export interface Settings {
   showDetail: boolean;
   showBottom: boolean;
   lastRepo: string;
+  /** The folder a new folder was last made in. */
+  lastParent?: string;
   /** The git program, or the folder holding it. Empty finds git automatically (PATH, then usual install locations). */
   gitPath: string;
   /** Notice working-folder file changes immediately. When off, reread only when returning to the app window. */
