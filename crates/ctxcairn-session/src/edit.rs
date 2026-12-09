@@ -89,6 +89,10 @@ pub(crate) fn inside(w: &Workdir, rel: &str) -> Api<PathBuf> {
     if !real.starts_with(&root) {
         return Err(bad(format!("the path leaves the working tree through a symbolic link: {rel}")));
     }
+    // The typed path was checked above; where a link inside the folder leads (`l -> .git`) is checked too.
+    if real.strip_prefix(&root).is_ok_and(|rest| rest.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))) {
+        return Err(bad("paths inside `.git` are not handled"));
+    }
     Ok(full)
 }
 
@@ -1406,7 +1410,10 @@ pub struct RenameIn {
 /// Refuses a path that is another worktree, or a folder holding one. Trashing or renaming it here would leave git
 /// pointing at a missing folder, without the worktree dialog's checks and without closing that worktree's session.
 fn no_worktree_inside(w: &Workdir, full: &Path, rel: &str) -> Api<()> {
-    match nested_worktrees(w).iter().find(|w| w.starts_with(full)) {
+    // Through a linked folder (`alias -> .worktrees`, then `alias/wt`) the typed path differs from where it leads, so
+    // that is checked too. Only the folders along the way are resolved: deleting or moving a link itself touches only it.
+    let real = full.parent().zip(full.file_name()).and_then(|(dir, name)| dunce::canonicalize(dir).ok().map(|d| d.join(name)));
+    match nested_worktrees(w).iter().find(|w| w.starts_with(full) || real.as_deref().is_some_and(|r| w.starts_with(r))) {
         Some(w) => Err(ApiError::new(
             "holds-worktree",
             format!("{rel} holds the worktree {}; remove that worktree from the worktree list first", w.display()),
@@ -1427,7 +1434,12 @@ pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
         return Err(ApiError::new("not-found", format!("no such file: {}", input.from)));
     }
     // Changing only letter case is the same file, so it must not count as "already exists" (macOS, Windows).
-    let same = from.canonicalize().ok().zip(to.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    // Only that: the same folder and a name differing in case. A link and the file it points to resolve to one path
+    // too, and renaming the link onto that name would replace the file with a link to itself.
+    let parent = |p: &Path| p.parent().and_then(|d| dunce::canonicalize(d).ok());
+    let case_only = from.file_name().zip(to.file_name()).is_some_and(|(a, b)| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
+        && parent(&from).is_some_and(|a| parent(&to).is_some_and(|b| a == b));
+    let same = case_only && from.canonicalize().ok().zip(to.canonicalize().ok()).is_some_and(|(a, b)| a == b);
     // `symlink_metadata`, not `exists`: a link pointing nowhere is still something rename would replace.
     if std::fs::symlink_metadata(&to).is_ok() && !same {
         return Err(bad(format!("already exists: {}", input.to)));
