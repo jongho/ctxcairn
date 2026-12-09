@@ -223,7 +223,8 @@ fn apply(session: &Session, git: &Git, op: &Operation, way: Way) -> Api<()> {
             expect(&now.head == from_head, "HEAD differs")?;
             expect(&now.index == from_index, "the staged content differs")?;
             let tree = to_index.as_deref().unwrap_or_default();
-            git.run(&["read-tree", tree], None).map_err(classify)?;
+            // Single-tree `-m -i` keeps stat cache and skip-worktree bits for unchanged entries without checking or touching the working tree.
+            git.run(&["read-tree", "-m", "-i", tree], None).map_err(classify)?;
         }
         Plan::Commit => {
             expect(&now.head == from_head, "HEAD differs")?;

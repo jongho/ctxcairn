@@ -326,11 +326,29 @@ pub fn unstage(session: &Session, mut input: PathsIn) -> Api<Value> {
     if input.all {
         let now = status::read(git).map_err(git_error)?;
         input.paths = all_paths([&now.staged]);
+    } else {
+        checked(&input.paths)?;
+        // Unstaging a rename by its new path alone would leave the old path staged as deleted.
+        let now = status::read(git).map_err(git_error)?;
+        let mut extra = Vec::new();
+        for p in &input.paths {
+            for e in &now.staged {
+                if e.path == *p
+                    && let Some(old) = &e.old_path
+                    && !input.paths.contains(old)
+                    && !extra.contains(old)
+                {
+                    extra.push(old.clone());
+                }
+            }
+        }
+        input.paths.extend(extra);
     }
     checked(&input.paths)?;
     let before = Before::take(git);
     // With no commits there's no HEAD to go back to, so it's done by removing from the index.
-    let head: &[&str] = if before.head.is_some() { &["restore", "--staged"] } else { &["rm", "--cached", "-q"] };
+    // `-f` lets `--cached` remove an index entry whose staged content differs from the working file without touching the file.
+    let head: &[&str] = if before.head.is_some() { &["restore", "--staged"] } else { &["rm", "--cached", "-f", "-q"] };
     let done = run_paths(git, head, &input.paths);
     record(session, "unstage", &input.paths, before, false, summarize(&input.paths));
     done?;
@@ -392,6 +410,12 @@ pub fn apply_lines(session: &Session, input: LinesIn) -> Api<Value> {
     }
     if diff::is_binary(&sides.old) || diff::is_binary(&sides.new) {
         return Err(ApiError::new("bad-request", "binary files cannot be handled line by line"));
+    }
+    if sides.untracked && input.action == "discard" {
+        return Err(ApiError::new(
+            "bad-request",
+            "untracked files cannot be discarded line by line; discard or edit the file instead",
+        ));
     }
     let d = diff::diff_lines(&sides.old, &sides.new, input.context);
     let path = &input.path;

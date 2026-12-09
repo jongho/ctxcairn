@@ -312,18 +312,27 @@ export function onEvent(handler: (event: EventDto) => void): () => void {
     const unlisten = listen<EventDto>("ctxcairn-event", (e) => handler(e.payload));
     return () => void unlisten.then((stop) => stop());
   }
-  // The bridge has no push channel, so it polls every second.
+  // The bridge has no push channel, so it polls every second, waiting for each request before scheduling the next.
   let next = -1;
-  const timer = window.setInterval(async () => {
+  let stopped = false;
+  let timer: number | undefined;
+  const poll = async () => {
     try {
       const response = await fetch(`/events?after=${Math.max(next, 0)}`, { headers: { "x-ctxcairn-dev": "1" } });
       const body = await response.json();
+      if (stopped) return;
       // The first time only syncs the number — events from before this screen appeared belong to someone else.
       if (next >= 0) for (const event of body.events as EventDto[]) handler(event);
       next = body.next;
     } catch {
       // If the bridge is down, quietly retry.
+    } finally {
+      if (!stopped) timer = window.setTimeout(poll, 1000);
     }
-  }, 1000);
-  return () => window.clearInterval(timer);
+  };
+  timer = window.setTimeout(poll, 1000);
+  return () => {
+    stopped = true;
+    window.clearTimeout(timer);
+  };
 }

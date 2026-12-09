@@ -233,6 +233,8 @@ pub fn render(source: &str) -> Rendered {
     let mut open: Vec<&'static str> = Vec::new();
     // Inside a hidden element: its name and how deeply it nests in itself.
     let mut hidden: Option<(String, usize)> = None;
+    // Nesting depth inside SVG or MathML (even within another hidden element), where `/>` closes the tag.
+    let mut foreign = 0usize;
     // The heading being written: its index in `rendered.headings` and its text so far.
     let mut heading: Option<(usize, String)> = None;
     let mut in_pre = 0usize;
@@ -297,9 +299,10 @@ pub fn render(source: &str) -> Rendered {
         let tag_at = pos;
         pos += 1 + len;
         let name = tag.name.as_str();
+        let is_foreign = name == "svg" || name == "math";
 
-        // Inside SVG or MathML (hidden here), `<title/>` closes itself; in HTML the slash is ignored.
-        let self_closed = hidden.as_ref().is_some_and(|(h, _)| h == "svg" || h == "math") && source[tag_at..pos].trim_end_matches('>').ends_with('/');
+        // Inside SVG or MathML (even when nested in another hidden element), `/>` closes the tag; in HTML the slash is ignored.
+        let self_closed = (foreign > 0 || is_foreign) && !tag.end && source[tag_at..pos].trim_end_matches('>').ends_with('/');
         if !tag.end && RAW.contains(&name) && !self_closed {
             // Raw text ends only at its own end tag; nothing inside is markup — also inside a hidden element, where a
             // script's `'</head>'` must not end the hiding early.
@@ -309,12 +312,20 @@ pub fn render(source: &str) -> Rendered {
             pos = source[pos..].find('>').map_or(source.len(), |gt| pos + gt + 1);
             continue;
         }
+        if is_foreign && !self_closed {
+            if !tag.end {
+                foreign += 1;
+            } else {
+                foreign = foreign.saturating_sub(1);
+            }
+        }
         if let Some((hid, depth)) = &mut hidden {
-            if name == hid.as_str() && !VOID.contains(&name) {
+            if name == hid.as_str() && !VOID.contains(&name) && !self_closed {
                 if !tag.end {
                     *depth += 1;
                 } else if *depth == 0 {
                     hidden = None;
+                    foreign = 0;
                 } else {
                     *depth -= 1;
                 }
@@ -322,7 +333,9 @@ pub fn render(source: &str) -> Rendered {
             continue;
         }
         if !tag.end && HIDDEN.contains(&name) {
-            hidden = Some((name.to_owned(), 0));
+            if !self_closed {
+                hidden = Some((name.to_owned(), 0));
+            }
             continue;
         }
 
@@ -517,6 +530,21 @@ mod tests {
     fn self_closed_svg_children_and_cut_off_end_tags_hide_nothing_after_them() {
         let html = render(r#"<svg><title/><style/><path d="M0 0"/></svg><p>Visible</p>"#).html;
         assert!(html.contains("Visible"), "{html}");
+        // Foreign content inside another hidden element also honors self-closing tags.
+        let html = render("<object><svg><title/></svg></object><p>Visible</p>").html;
+        assert!(html.contains("Visible"), "{html}");
+        let html = render("<template><svg><style/></svg></template><p>Visible</p>").html;
+        assert!(html.contains("Visible"), "{html}");
+        // Self-closing `<svg/>` / `<math/>` never opens or deepens a hidden block.
+        let html = render("<svg><svg/></svg><p>Visible</p>").html;
+        assert!(html.contains("Visible"), "{html}");
+        let html = render("<p>a<svg/></p><p>b</p>").html;
+        assert!(html.contains("a") && html.contains("b"), "{html}");
+        let html = render("<p>a<math/></p><p>b</p>").html;
+        assert!(html.contains("a") && html.contains("b"), "{html}");
+        // An unclosed foreign tag inside an outer hidden element does not leak foreign mode past the outer end tag.
+        let html = render("<object><svg><rect/></object><title/>Hidden</title><p>Shown</p>").html;
+        assert!(!html.contains("Hidden") && html.contains("Shown"), "{html}");
         // In HTML the slash means nothing: `<title/>` still runs to `</title>`.
         let html = render("<title/>Hidden</title><p>Shown</p>").html;
         assert!(!html.contains("Hidden") && html.contains("Shown"), "{html}");

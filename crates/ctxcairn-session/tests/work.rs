@@ -491,3 +491,61 @@ fn all_changes_are_staged_past_the_list_limit_and_a_long_command_line() {
     assert_eq!(unstaged["stagedTotal"], 0);
     assert!(r.call("stage", json!({ "paths": [] })).is_err());
 }
+
+#[test]
+fn unstaging_an_am_file_without_head_keeps_working_edits() {
+    let dir = std::env::temp_dir().join(format!("ctxcairn-unborn-unstage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    struct Guard(std::path::PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _guard = Guard(dir.clone());
+
+    let out = Command::new("git").current_dir(&dir).args(["init", "-q", "-b", "main"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let manager = Manager::new(|_| {});
+    let session = dispatch(&manager, "open_repo", json!({ "path": dir })).unwrap()["session"].as_u64().unwrap();
+    let call = |cmd: &str, mut input: Value| {
+        input["session"] = json!(session);
+        dispatch(&manager, cmd, input)
+    };
+
+    std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+    call("stage", json!({ "paths": ["a.txt"] })).unwrap();
+    // Edit again so the file is `AM` with no HEAD commit.
+    std::fs::write(dir.join("a.txt"), "working\n").unwrap();
+
+    let s = call("unstage", json!({ "paths": ["a.txt"] })).unwrap();
+    assert_eq!(codes(&s, "staged"), Vec::<String>::new());
+    assert_eq!(codes(&s, "untracked"), ["?a.txt"]);
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "working\n");
+}
+
+#[test]
+fn unstaging_a_single_rename_unstages_both_paths() {
+    let r = open("w-unstage-rename");
+    r.fixture.git(&["mv", "topic-c.txt", "topic-z.txt"]);
+    r.write("topic-z.txt", "edited after rename\n");
+
+    let s = r.call("unstage", json!({ "paths": ["topic-z.txt"] })).unwrap();
+    assert_eq!(codes(&s, "staged"), Vec::<String>::new(), "old path must not stay staged as deleted");
+    assert_eq!(codes(&s, "unstaged"), ["Dtopic-c.txt"]);
+    assert_eq!(codes(&s, "untracked"), ["?topic-z.txt"]);
+    assert_eq!(r.worktree("topic-z.txt"), "edited after rename\n");
+}
+
+#[test]
+fn discarding_lines_of_an_untracked_file_is_rejected() {
+    let r = open("w-discard-untracked-lines");
+    r.write("notes.txt", "first\nsecond\nthird\n");
+    let d = r.diff("notes.txt", false);
+    let lines = r.pick(&d, |_, _, t| t == "second");
+    let err = r.apply("discard", "notes.txt", &d, lines).unwrap_err();
+    assert_eq!(err.code, "bad-request", "{}", err.message);
+    assert_eq!(r.worktree("notes.txt"), "first\nsecond\nthird\n");
+}

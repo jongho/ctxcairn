@@ -62,7 +62,8 @@ export function modal(el: HTMLElement) {
     el.focus({ preventScroll: true });
   });
   onCleanup(() => {
-    open.splice(open.indexOf(el), 1);
+    const i = open.indexOf(el);
+    if (i >= 0) open.splice(i, 1);
     if (open.length === 0) document.removeEventListener("keydown", onKey);
     // After the dialog has left the document focus sits on the body, unless the action put it somewhere.
     queueMicrotask(() => {

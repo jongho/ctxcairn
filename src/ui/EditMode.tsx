@@ -1177,6 +1177,9 @@ export default function EditMode(props: Props) {
     const running = savesRunning.get(path);
     if (running) {
       await running.catch(() => {});
+      const after = tabs.find((x) => x.path === path);
+      // Skip the follow-up write if the first save already cleared pending changes or stopped on an external conflict.
+      if (!after || (!after.dirty && !after.convert) || (after.external && !force)) return;
       return save(path, force);
     }
     const run = saveNow(path, force);

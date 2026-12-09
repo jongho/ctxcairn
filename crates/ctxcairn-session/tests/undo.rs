@@ -523,3 +523,28 @@ fn several_operations_unwind_in_order() {
     dispatch(&again, "op_undo", json!({ "session": session })).unwrap();
     assert_eq!(r.state(), s3);
 }
+
+#[test]
+fn undoing_stage_preserves_index_stat_cache_and_skip_worktree() {
+    let r = open("u-index-meta");
+    // Refresh the index stat cache and mark an unrelated tracked file skip-worktree.
+    r.fixture.git(&["update-index", "--refresh"]);
+    r.fixture.git(&["update-index", "--skip-worktree", "topic-a.txt"]);
+    assert_eq!(r.git(&["diff-files", "--name-only"]), "");
+
+    r.write("digits.txt", &BASE.replace("one", "ONE"));
+    r.call("stage", json!({ "paths": ["digits.txt"] })).unwrap();
+    r.call("op_undo", json!({})).unwrap();
+
+    // Only the actually modified file should appear in `diff-files` (stat cache on unchanged files is intact).
+    assert_eq!(r.git(&["diff-files", "--name-only"]), "digits.txt");
+    let flags = r.git(&["ls-files", "-v", "topic-a.txt"]);
+    assert!(flags.starts_with('S'), "skip-worktree bit lost after undo: {flags}");
+
+    r.call("op_redo", json!({})).unwrap();
+    // Redoing only changes `digits.txt`'s index entry; all unchanged tracked files stay stat-clean and content matches.
+    assert_eq!(r.git(&["diff-files", "--name-only"]), "digits.txt");
+    assert_eq!(r.git(&["diff", "--name-only"]), "");
+    let flags = r.git(&["ls-files", "-v", "topic-a.txt"]);
+    assert!(flags.starts_with('S'), "skip-worktree bit lost after redo: {flags}");
+}
