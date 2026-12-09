@@ -305,9 +305,16 @@ fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> 
     let job = Job::claim(session)?;
     let cancel = job.cancel.clone();
     let before = Before::take(git);
-    if let Some(broker) = &session.broker {
-        broker.begin();
-    }
+    let op = session.broker.as_ref().map(|broker| broker.begin());
+    let tied;
+    let git = match op {
+        Some(op) => {
+            let (key, value) = ctxcairn_write::askpass::Broker::op_env(op);
+            tied = git.clone().with_env(key, value);
+            &tied
+        }
+        None => git,
+    };
     let mut last: Option<(String, Option<u8>)> = None;
     let result = git.run_streaming(args, &cancel, &mut |line| {
         if let Some(progress) = parse_progress(line) {
@@ -319,17 +326,37 @@ fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> 
         }
     });
     drop(job);
-    if let Some(broker) = &session.broker {
-        // If the operation ended while the dialog is still open (cancelled), close it.
-        broker.cancel_all();
+    // Ends this operation's questions and its record of what it used, whatever happens below.
+    struct End<'a>(Option<(&'a ctxcairn_write::askpass::Broker, ctxcairn_write::askpass::Op)>);
+    impl Drop for End<'_> {
+        fn drop(&mut self) {
+            if let Some((broker, op)) = self.0 {
+                broker.end(op);
+            }
+        }
     }
+    let _end = End(session.broker.as_ref().zip(op));
+    if let (Some(broker), Some(op)) = (&session.broker, op) {
+        // If the operation ended while the dialog is still open (cancelled), close it.
+        broker.cancel_all(op);
+    }
+    let result = match result {
+        // A pull that stopped on conflicts has merged (or is rebasing): the same state a merge leaves, recorded the
+        // same way — partial, so "abort" is the undo — and the screens are refreshed to show the conflicts.
+        Err(e) if kind == "pull" && crate::merge::stopped_on_conflict(&e) => {
+            let partial = crate::merge::repo_state(session).kind != "none";
+            record_with(session, kind, &[], before, false, redact(&args.join(" ")), Extra { partial, ..Default::default() });
+            return finish(session, e.to_string());
+        }
+        other => other,
+    };
     let out = result.map_err(|e| {
         let error = classify(e);
         // If a remembered answer was rejected, it was wrong. Forget it so we ask again next time.
         if error.code == "auth"
-            && let Some(broker) = &session.broker
+            && let (Some(broker), Some(op)) = (&session.broker, op)
         {
-            broker.forget_used();
+            broker.forget_used(op);
         }
         error
     })?;
@@ -427,23 +454,37 @@ pub fn auto_pull(session: &Session, input: AutoPullIn) -> Api<Value> {
             return Err(ApiError::new("bad-request", format!("not a remote name: {remote}")));
         }
         let (key, value) = ctxcairn_write::askpass::Broker::quiet_env();
-        let quiet = git.clone().with_env(key, value);
-        if let Some(broker) = &session.broker {
-            broker.begin();
+        let mut quiet = git.clone().with_env(key, value);
+        let op = session.broker.as_ref().map(|broker| broker.begin());
+        if let Some(op) = op {
+            let (key, value) = ctxcairn_write::askpass::Broker::op_env(op);
+            quiet = quiet.with_env(key, value);
         }
         let fetched = quiet.run_streaming(&["fetch", "--quiet", &remote], &job.cancel, &mut |_| {}).map_err(|e| {
             let error = classify(e);
             if error.code == "auth"
-                && let Some(broker) = &session.broker
+                && let (Some(broker), Some(op)) = (&session.broker, op)
             {
-                broker.forget_used();
+                broker.forget_used(op);
             }
             error
         });
+        if let (Some(broker), Some(op)) = (&session.broker, op) {
+            broker.end(op);
+        }
         fetched?;
     }
 
+    // From here to the fast-forward nothing else may write: the checks below hold only while nobody switches branches,
+    // starts a merge, or commits in between. The fetch ran unlocked — it doesn't touch the branch or the files.
+    let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
     let now = status::read(git).map_err(classify)?;
+    if now.branch.as_deref() != Some(branch) {
+        return held(session, if now.branch.is_none() { "detached" } else { "in-progress" }, Vec::new());
+    }
+    if crate::merge::repo_state(session).kind != "none" {
+        return held(session, "in-progress", Vec::new());
+    }
     if now.behind == 0 {
         return json(AutoPullResult { received: 0, held: None, files: Vec::new(), result: op_result(session, String::new())? });
     }
@@ -470,7 +511,6 @@ pub fn auto_pull(session: &Session, input: AutoPullIn) -> Api<Value> {
         return held(session, "overlap", overlap);
     }
 
-    let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
     let before = Before::take(git);
     let out = git.run(&["merge", "--ff-only", "--no-stat", "@{upstream}"], None).map_err(classify)?;
     drop(job);

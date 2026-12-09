@@ -108,7 +108,7 @@ pub fn preview(session: &Session, input: NameIn) -> Api<Value> {
 }
 
 /// Stopping on conflicts is not a failure — it has entered a state that needs resolving.
-fn stopped_on_conflict(error: &ctxcairn_write::GitError) -> bool {
+pub(crate) fn stopped_on_conflict(error: &ctxcairn_write::GitError) -> bool {
     let text = error.to_string();
     text.contains("CONFLICT") || text.contains("Automatic merge failed") || text.contains("could not apply") || text.contains("Resolve all conflicts")
 }
@@ -213,10 +213,16 @@ struct Stages {
 }
 
 fn stages(git: &Git, path: &str) -> Api<Stages> {
-    let listed = git.run(&["ls-files", "-u", "-z", "--", path], None).map_err(classify)?;
+    // Literal: `[id]` or `*` in a name is that name, not a pattern matching other files.
+    let listed = git.run(&["--literal-pathspecs", "ls-files", "-u", "-z", "--", path], None).map_err(classify)?;
     let present: Vec<u8> = String::from_utf8_lossy(&listed.stdout)
         .split('\0')
-        .filter_map(|entry| entry.split('\t').next()?.split(' ').nth(2)?.parse().ok())
+        .filter_map(|entry| {
+            let (info, name) = entry.split_once('\t')?;
+            // A folder's name would list the conflicts inside it: only this very file counts.
+            (name == path).then_some(())?;
+            info.split(' ').nth(2)?.parse().ok()
+        })
         .collect();
     if present.is_empty() {
         return Err(ApiError::new("stale", format!("{path}: not in conflict (it may already be resolved)")));
@@ -410,7 +416,12 @@ pub fn conflict_resolve(session: &Session, input: ResolveIn) -> Api<Value> {
             }
         }
     }
-    std::fs::write(git.workdir().join(&input.path), &result).map_err(|e| ApiError::new("git", e.to_string()))?;
+    let target = git.workdir().join(&input.path);
+    // Written through, a link in the conflicted file's place would change whatever it points to — even outside.
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(ApiError::new("bad-request", format!("{}: is a symbolic link; resolve it with git", input.path)));
+    }
+    std::fs::write(&target, &result).map_err(|e| ApiError::new("git", e.to_string()))?;
     let before = Before::take(git);
     git.run(&["--literal-pathspecs", "add", "--", &input.path], None).map_err(classify)?;
     record(session, "conflict-resolve", std::slice::from_ref(&input.path), before, false, input.path.clone());

@@ -159,7 +159,7 @@ fn build(session: &Session) -> OpHistory {
         .iter()
         .enumerate()
         .rev()
-        .filter(|(_, op)| op.kind != "undo" && op.kind != "redo")
+        .filter(|(_, op)| op.kind != "undo" && op.kind != "redo" && op.kind != ctxcairn_write::oplog::UNREADABLE)
         .take(MAX_ENTRIES)
         .map(|(i, op)| OpEntry {
             id: i as u64,

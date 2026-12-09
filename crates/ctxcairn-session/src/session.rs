@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -88,6 +88,9 @@ pub struct Session {
     /// Held while a snapshot is built and swapped in, so a filter change and the background load can't
     /// overwrite each other's result.
     installing: Mutex<()>,
+    /// Counts reloads begun. A reload installs only if none began after it, so a slow one reading older refs can't
+    /// replace what a later one already showed.
+    reload_seq: AtomicU64,
     hidden: Mutex<HashSet<String>>,
     generation: AtomicU64,
     fingerprint: Mutex<u64>,
@@ -187,6 +190,7 @@ impl Session {
             repo: repo.into_sync(),
             snapshot: RwLock::new(Arc::new(snapshot)),
             installing: Mutex::new(()),
+            reload_seq: AtomicU64::new(0),
             hidden: Mutex::new(HashSet::new()),
             generation: AtomicU64::new(1),
             fingerprint: Mutex::new(fingerprint),
@@ -274,6 +278,7 @@ impl Session {
     /// Reads history again: for up to `RELOAD_BUDGET` here, the rest in the background.
     fn reload(&self, mut loader: Loader, filter: Option<Filter>) -> Result<Arc<Snapshot>> {
         let started = Instant::now();
+        let seq = self.reload_seq.fetch_add(1, Ordering::SeqCst) + 1;
         // Stop the load still running, if any, before it swaps in a snapshot of the old refs.
         if let Some(old) = self.loading.lock().unwrap_or_else(|e| e.into_inner()).take() {
             old.store(true, Ordering::SeqCst);
@@ -285,6 +290,15 @@ impl Session {
         let (history, layout) = loader.snapshot();
         let snapshot = {
             let _installing = self.installing.lock().unwrap_or_else(|e| e.into_inner());
+            if self.reload_seq.load(Ordering::SeqCst) != seq {
+                // A later reload has begun; what it read is newer, and it installs and goes on loading itself.
+                // A filter asked for here still applies, to whatever is shown; the later one keeps it.
+                let current = self.snapshot();
+                return Ok(match filter {
+                    Some(filter) => self.install(current.pack.clone(), current.loading, Some(filter), started),
+                    None => current,
+                });
+            }
             self.install(Arc::new(Pack::new(history, layout)), !done, filter, started)
         };
         self.continue_load(loader, done);
@@ -299,7 +313,10 @@ impl Session {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        *self.loading.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+        // Two reloads in a row each start one: the earlier must stop, not go on beside it.
+        if let Some(old) = self.loading.lock().unwrap_or_else(|e| e.into_inner()).replace(cancel.clone()) {
+            old.store(true, Ordering::SeqCst);
+        }
         let weak = self.this.clone();
         let hidden_none = self.hidden.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
         let cache_file = self.cache_file.clone();
@@ -434,10 +451,21 @@ impl Session {
         let worktrees_dir = common_dir.join("worktrees");
 
         let (tx, rx) = mpsc::channel::<Change>();
-        let others = worktrees_dir.clone();
+        // Events name paths as watched (Linux) or fully resolved (macOS: `/tmp` is `/private/tmp`, linked folders).
+        // Each folder is compared in both spellings; the resolved one is used only when it differs.
+        let both = |p: PathBuf| {
+            let real = crate::edit::real(&p);
+            let real = (real != p).then_some(real);
+            (p, real)
+        };
+        let others = both(worktrees_dir.clone());
         // A linked worktree's own git folder sits among the others but is this session's.
-        let own = (own_dir != common_dir).then(|| own_dir.clone());
-        let objects = common_dir.join("objects");
+        let own = (own_dir != common_dir).then(|| both(own_dir.clone()));
+        let objects = both(common_dir.join("objects"));
+        let under = |p: &Path, (a, b): &(PathBuf, Option<PathBuf>)| p.starts_with(a) || b.as_ref().is_some_and(|b| p.starts_with(b));
+        let rest_of = |p: &Path, (a, b): &(PathBuf, Option<PathBuf>)| {
+            p.strip_prefix(a).ok().or_else(|| b.as_ref().and_then(|b| p.strip_prefix(b).ok())).map(|r| r.components().count())
+        };
         let handler = move |event: notify::Result<notify::Event>| {
             let Ok(event) = event else { return };
             // Reads are not changes. Checking refs after an event opens them, which would otherwise set off another check.
@@ -453,18 +481,18 @@ impl Session {
                 let s = p.to_string_lossy();
                 // Lock files and the object store are unrelated to the graph and noisy. Only the store itself: a branch or
                 // remote can be named `objects` too (`refs/heads/objects/…`).
-                if s.ends_with(".lock") || p.starts_with(&objects) {
+                if s.ends_with(".lock") || under(p, &objects) {
                     continue;
                 }
-                let change = if p == &others {
+                let change = if rest_of(p, &others) == Some(0) {
                     // The folder holding linked worktrees appeared or went away.
                     Change::Worktrees
-                } else if p.starts_with(&others) && !own.as_ref().is_some_and(|own| p.starts_with(own)) {
-                    match p.strip_prefix(&others).map(|rest| rest.components().count()) {
+                } else if under(p, &others) && !own.as_ref().is_some_and(|own| under(p, own)) {
+                    match rest_of(p, &others) {
                         // A worktree was added or removed.
-                        Ok(1) => Change::Worktrees,
+                        Some(1) => Change::Worktrees,
                         // Another worktree's `HEAD`, lock, or location — not `logs/HEAD` or anything deeper.
-                        Ok(2) if p.file_name().is_some_and(|n| n == "HEAD" || n == "locked" || n == "gitdir") => Change::Worktrees,
+                        Some(2) if p.file_name().is_some_and(|n| n == "HEAD" || n == "locked" || n == "gitdir") => Change::Worktrees,
                         _ => continue,
                     }
                 } else {

@@ -30,6 +30,8 @@ use crate::workdir::Workdir;
 const MAX_DIR_ENTRIES: usize = 5000;
 /// Files larger than this can't be edited (view only), because the editor must hold all of it at once.
 const MAX_EDIT_BYTES: u64 = 5 * 1024 * 1024;
+/// The largest file a folded (case-insensitive) search reads.
+const MAX_GREP_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum size of Markdown rendered for preview.
 const MAX_MD_BYTES: u64 = 8 * 1024 * 1024;
 /// How much of a file too large to view whole is looked at for its encoding and line endings.
@@ -1020,7 +1022,9 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
         paths.sort_unstable();
         paths.dedup();
         // No size limit, as `git grep` has none.
-        let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: u64::MAX, max_hits: MAX_HITS };
+        // Folding reads each file whole, on several threads at once: very large files (data dumps, minified bundles)
+        // are left out, as in a plain folder.
+        let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: MAX_GREP_BYTES, max_hits: MAX_HITS };
         return Ok(crate::walk::grep_paths(&w.root, &paths, patterns, &options));
     }
     let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F"];
