@@ -445,6 +445,7 @@ export const ko = {
   "settings.gitPath": "Git 프로그램",
   "settings.gitPathHint": "비워 두면 자동으로 찾습니다 — PATH 를 먼저 보고, 없으면 흔히 설치되는 위치를 봅니다. git 프로그램이나 그것이 들어 있는 폴더를 적습니다.",
   "settings.gitPathAuto": "자동으로 찾기",
+  "settings.gitReopenPending": "저장소는 아직 이전 git을 쓰고 있습니다. 저장하지 않은 편집을 저장하거나 버린 뒤 저장소를 다시 열면 새 git을 씁니다.",
   "settings.gitBrowse": "찾아보기…",
   "settings.gitRecheck": "다시 확인",
   "settings.gitUsing": "git {version} 사용 중",
@@ -510,6 +511,7 @@ export const ko = {
   "work.stageLines": "선택한 {count}줄 스테이징",
   "work.unstageLines": "선택한 {count}줄 스테이징 취소",
   "work.discardLines": "선택한 {count}줄 변경 취소",
+  "work.discardUntrackedLines": "추적하지 않는 새 파일은 줄 단위로 변경을 취소할 수 없습니다. 파일 전체의 변경을 취소하세요.",
   "work.pickHint": "줄 번호를 클릭해 줄을 선택합니다.",
 
   "confirm.discardTitle": "변경 내용을 취소하시겠습니까?",

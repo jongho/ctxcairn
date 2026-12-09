@@ -237,6 +237,9 @@ export default function DiffView(props: Props) {
   const pickedLines = (): [number, number][] => [...picked()].map((k) => k.split(":").map(Number) as [number, number]);
   /// Handling a deleted file line by line leaves an empty file. Only whole-file operations are allowed.
   const lineActions = () => !!work() && props.status !== "D" && !diff()?.binary;
+  /// Lines of an untracked file can be staged but not discarded. The diff says so itself: the status passed in may be
+  /// a guess when the file isn't in the loaded list.
+  const untracked = () => props.status === "?" || !!diff()?.untracked;
 
   const Side = (p: { cell?: Cell; side: "old" | "new" | "both"; current?: boolean }) => {
     const selectable = () => lineActions() && !!p.cell && p.cell.line.k !== " ";
@@ -267,11 +270,14 @@ export default function DiffView(props: Props) {
                   <button class="quiet" disabled={busy()} onClick={() => apply("stage", hunkLines(p.hunk))}>
                     {t("work.stageHunk")}
                   </button>
-                  <Show when={props.status !== "?"}>
-                    <button class="quiet danger-text" disabled={busy()} onClick={() => apply("discard", hunkLines(p.hunk))}>
-                      {t("work.discardHunk")}
-                    </button>
-                  </Show>
+                  <button
+                    class="quiet danger-text"
+                    disabled={busy() || untracked()}
+                    title={untracked() ? t("work.discardUntrackedLines") : undefined}
+                    onClick={() => apply("discard", hunkLines(p.hunk))}
+                  >
+                    {t("work.discardHunk")}
+                  </button>
                 </>
               }
             >
@@ -327,11 +333,14 @@ export default function DiffView(props: Props) {
                     <button disabled={busy()} onClick={() => apply("stage", pickedLines())}>
                       {t("work.stageLines", { count: picked().size })}
                     </button>
-                    <Show when={props.status !== "?"}>
-                      <button class="secondary" disabled={busy()} onClick={() => apply("discard", pickedLines())}>
-                        {t("work.discardLines", { count: picked().size })}
-                      </button>
-                    </Show>
+                    <button
+                      class="secondary"
+                      disabled={busy() || untracked()}
+                      title={untracked() ? t("work.discardUntrackedLines") : undefined}
+                      onClick={() => apply("discard", pickedLines())}
+                    >
+                      {t("work.discardLines", { count: picked().size })}
+                    </button>
                   </>
                 }
               >
