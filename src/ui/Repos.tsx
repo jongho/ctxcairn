@@ -5,17 +5,19 @@
 // A repository and its worktrees are stored as one entry under the main worktree. Entries saved before that, for a
 // linked worktree, are folded into their repository's entry when the badges show where they belong.
 
+import { composing } from "../ime";
+import { fold as foldText } from "../fold";
 import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 import { api, isTauri, pickFolder, type RepoBadge, type WorktreeInfo } from "../api";
-import { t } from "../i18n";
+import { compareText, t } from "../i18n";
 import { copyText } from "./ContextMenu";
 import Icon from "./Icon";
 import { type RepoEntry, setSettings, settings } from "../settings";
 
 /// Counts as a match if the characters appear in order in the name. Higher scores for adjacent and earlier characters.
 export function fuzzy(text: string, query: string): number {
-  const hay = text.toLowerCase();
-  const needle = query.toLowerCase();
+  const hay = foldText(text);
+  const needle = foldText(query);
   if (!needle) return 1;
   const at = hay.indexOf(needle);
   if (at >= 0) return 1000 - at;
@@ -207,7 +209,7 @@ export default function Repos(props: {
     }
     const out: { title: string; items: RepoEntry[] }[] = [];
     // Ungrouped entries go last.
-    for (const [group, items] of [...groups].sort((a, b) => (a[0] === "" ? 1 : b[0] === "" ? -1 : a[0].localeCompare(b[0])))) {
+    for (const [group, items] of [...groups].sort((a, b) => (a[0] === "" ? 1 : b[0] === "" ? -1 : compareText(a[0], b[0])))) {
       out.push({ title: group || (out.length ? t("repos.ungrouped") : ""), items });
     }
     return out;
@@ -297,7 +299,7 @@ export default function Repos(props: {
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           e.stopPropagation();
-          if (e.key === "Enter" && !e.isComposing) {
+          if (e.key === "Enter" && !composing(e)) {
             update(repo.path, { group: e.currentTarget.value.trim() });
             setEditing("");
           } else if (e.key === "Escape") setEditing("");
@@ -386,7 +388,7 @@ export default function Repos(props: {
       if (list.length > 0) setAt((i) => Math.min(list.length - 1, i + 1));
     } else if (e.key === "ArrowUp") {
       if (list.length > 0) setAt((i) => (i <= 0 ? 0 : i - 1));
-    } else if (e.key === "Enter" && !e.isComposing) {
+    } else if (e.key === "Enter" && !composing(e)) {
       const pick = at() >= 0 ? list[at()] : query().trim() ? list[firstDirectMatch(query().trim())] : undefined;
       if (pick) activate(pick);
     } else if (e.key === "Escape") props.onClose();
@@ -687,7 +689,7 @@ export default function Repos(props: {
             value={adding()}
             onInput={(e) => setAdding(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.isComposing) void add(adding());
+              if (e.key === "Enter" && !composing(e)) void add(adding());
               e.stopPropagation();
             }}
             spellcheck={false}

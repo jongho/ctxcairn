@@ -105,6 +105,16 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
     if command == "open_external" {
         return crate::edit::open_external(args(input)?);
     }
+    // The user's languages, which old encodings a guess leans toward. Process-wide, like the languages themselves.
+    if command == "set_languages" {
+        #[derive(Deserialize)]
+        struct In {
+            tags: Vec<String>,
+        }
+        let input: In = args(input)?;
+        text::set_languages(&input.tags);
+        return Ok(Value::Null);
+    }
     if command == "git_locate" {
         return json(git_locate(args(input)?));
     }
@@ -903,7 +913,7 @@ pub(crate) fn file_open(v: &Viewer, input: FileIn) -> Api<Value> {
         let font = open.font.as_ref().map(|(f, _)| FontInfo {
             format: f.format.to_owned(),
             family: f.family.clone(),
-            family_ko: f.family_ko.clone(),
+            family_local: f.family_local.iter().map(|(lang, name)| FontName { lang: (*lang).to_owned(), name: name.clone() }).collect(),
             style: f.style.clone(),
             full_name: f.full_name.clone(),
             version: f.version.clone(),
@@ -916,8 +926,13 @@ pub(crate) fn file_open(v: &Viewer, input: FileIn) -> Api<Value> {
             fonts: f.fonts,
             embedding: f.embedding.to_owned(),
             axes: f.axes.iter().map(|a| FontAxis { tag: a.tag.clone(), name: a.name.clone(), min: a.min, default: a.default, max: a.max }).collect(),
-            coverage: f.coverage.iter().map(|c| FontCoverage { set: c.set.to_owned(), have: c.have, total: c.total }).collect(),
+            coverage: f
+                .coverage
+                .iter()
+                .map(|c| FontCoverage { set: c.set.to_owned(), langs: c.langs.iter().map(|l| (*l).to_owned()).collect(), have: c.have, total: c.total })
+                .collect(),
             characters: f.characters,
+            ranges: f.ranges.iter().flat_map(|&(a, b)| [a, b]).collect(),
         });
         let binary = open.binary.as_ref().map(|b| BinaryInfo {
             name: b.name.clone(),
@@ -987,12 +1002,12 @@ pub(crate) struct FileSearchIn {
 
 pub(crate) fn file_search(v: &Viewer, input: FileSearchIn) -> Api<Value> {
     with_file(v, &input.file, |open| {
-        let query = input.query.to_lowercase();
+        let needle = crate::fold::Needle::new(&input.query, false);
         let mut lines = Vec::new();
         let mut truncated = false;
-        if !query.is_empty() {
+        if !needle.is_empty() {
             for i in 0..open.index.len() {
-                if open.index.line(&open.text, i).to_lowercase().contains(&query) {
+                if needle.is_match(open.index.line(&open.text, i)) {
                     if lines.len() == MAX_SEARCH_HITS {
                         truncated = true;
                         break;

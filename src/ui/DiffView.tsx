@@ -3,6 +3,8 @@
 // Draws both commit diffs and working-change diffs. For working changes, buttons to stage, unstage, and discard
 // a hunk or selected lines are attached.
 
+import { shortcutKey } from "../shortcuts";
+import { findFolded, holdsFolded } from "../fold";
 import { createEffect, createMemo, createResource, createSignal, Match, on, Show, Switch } from "solid-js";
 import { api, type DiffLine, type FileDiffDto, isStale, workOwner, type WorkStatus } from "../api";
 import { formatBytes, type MessageKey, t } from "../i18n";
@@ -164,8 +166,8 @@ export default function DiffView(props: Props) {
     const d = diff();
     return d ? build(d, tokens(), settings.diffMode) : [];
   });
-  const needle = () => query().trim().toLowerCase();
-  const holds = (cell: Cell | undefined) => !!cell && cell.line.t.toLowerCase().includes(needle());
+  const needle = () => query().trim();
+  const holds = (cell: Cell | undefined) => !!cell && holdsFolded(cell.line.t, needle());
   /// Row indices (screen order) containing the search text.
   const found = createMemo(() => {
     if (!needle()) return [];
@@ -187,10 +189,7 @@ export default function DiffView(props: Props) {
     queueMicrotask(() => found().length && view?.scrollToLine(found()[0]));
   }
   /// Position of the found text. Only the first one in a line is highlighted.
-  const foundMark = (cell: Cell): [number, number] | undefined => {
-    const at = needle() ? cell.line.t.toLowerCase().indexOf(needle()) : -1;
-    return at >= 0 ? [at, at + needle().length] : undefined;
-  };
+  const foundMark = (cell: Cell): [number, number] | undefined => findFolded(cell.line.t, needle());
 
   const keyOf = (cell: Cell) => `${cell.hunk}:${cell.index}`;
   function toggle(cell: Cell | undefined) {
@@ -278,7 +277,7 @@ export default function DiffView(props: Props) {
     <div
       class="viewer"
       onKeyDown={(e) => {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === "f") {
           findBox?.focus();
           findBox?.select();
           e.preventDefault();

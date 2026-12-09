@@ -4,6 +4,35 @@
 
 pub use encoding_rs::{Encoding, UTF_8};
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Which region's old encodings a guess leans toward, from the user's languages (see `set_languages`). Index into
+/// `HINTS`; 0 is none.
+static HINT: AtomicU8 = AtomicU8::new(0);
+/// Top-level domains `chardetng` takes as a hint: it weighs that region's legacy encodings first.
+const HINTS: [Option<&[u8]>; 6] = [None, Some(b"kr"), Some(b"jp"), Some(b"cn"), Some(b"tw"), Some(b"ru")];
+
+fn hint_of(tag: &str) -> Option<u8> {
+    let mut parts = tag.split(['-', '_']).map(|p| p.to_ascii_lowercase());
+    let lang = parts.next()?;
+    let rest: Vec<String> = parts.collect();
+    Some(match lang.as_str() {
+        "ko" => 1,
+        "ja" => 2,
+        "zh" if rest.iter().any(|p| ["hant", "tw", "hk", "mo"].contains(&p.as_str())) => 4,
+        "zh" => 3,
+        "ru" | "uk" | "be" | "bg" | "sr" | "mk" => 5,
+        _ => return None,
+    })
+}
+
+/// Sets the guess hint from the user's languages, most preferred first (the UI language, then the system's). The
+/// first that writes in a region with its own legacy encodings wins; with none, the guess has no regional lean.
+pub fn set_languages<S: AsRef<str>>(tags: &[S]) {
+    let hint = tags.iter().find_map(|t| hint_of(t.as_ref())).unwrap_or(0);
+    HINT.store(hint, Ordering::Relaxed);
+}
+
 #[derive(Debug, Clone)]
 pub struct Decoded {
     pub text: String,
@@ -28,10 +57,12 @@ pub fn decode(bytes: &[u8], forced: Option<&str>) -> Decoded {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return Decoded { text: text.to_owned(), encoding: "UTF-8", guessed: false, had_errors: false };
     }
+    // ISO-2022-JP stays out of guessing (it is plain ASCII bytes, so guessing it misreads other files); it can be chosen.
     let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
     // Looking at the beginning is enough. A large file is never used whole for guessing.
     detector.feed(&bytes[..bytes.len().min(256 * 1024)], bytes.len() <= 256 * 1024);
-    let encoding = detector.guess(Some(b"kr"), chardetng::Utf8Detection::Allow);
+    let hint = HINTS.get(HINT.load(Ordering::Relaxed) as usize).copied().flatten();
+    let encoding = detector.guess(hint, chardetng::Utf8Detection::Allow);
     let (text, _, had_errors) = encoding.decode(bytes);
     Decoded { text: text.into_owned(), encoding: encoding.name(), guessed: true, had_errors }
 }
@@ -98,6 +129,19 @@ mod tests {
         bytes.extend("가a".encode_utf16().flat_map(u16::to_le_bytes));
         let d = decode(&bytes, None);
         assert_eq!((d.text.as_str(), d.encoding), ("가a", "UTF-16LE"));
+    }
+
+    #[test]
+    fn language_tags_pick_a_region() {
+        assert_eq!(hint_of("ja-JP"), Some(2));
+        assert_eq!(hint_of("zh-Hant"), Some(4));
+        assert_eq!(hint_of("zh_TW"), Some(4));
+        assert_eq!(hint_of("zh-CN"), Some(3));
+        assert_eq!(hint_of("zh"), Some(3));
+        assert_eq!(hint_of("ru"), Some(5));
+        assert_eq!(hint_of("ko-KR"), Some(1));
+        assert_eq!(hint_of("en-GB"), None);
+        assert_eq!(hint_of("fr"), None);
     }
 
     #[test]

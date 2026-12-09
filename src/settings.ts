@@ -6,6 +6,11 @@ import type { Language } from "./i18n";
 
 export interface Settings {
   language: Language;
+  /** Dates as `2026-12-09 14:05` (`iso`), or the way the language writes them (`locale`). */
+  dateFormat: "iso" | "locale";
+  /** Which language's forms Han characters take in files, diffs, and commit messages. `auto`: the UI language, or the
+   *  system's when the UI language doesn't write Han characters. */
+  hanLang: HanLang;
   /** The three fonts. Empty means the default font. Names are written exactly as the font is named on the OS. */
   /** UI font — tree, menus, buttons, lists. */
   fontUi: string;
@@ -109,6 +114,9 @@ export interface RepoEntry {
   asFolder?: boolean;
 }
 
+export const HAN_LANGS = ["auto", "ja", "zh-Hans", "zh-Hant", "ko"] as const;
+export type HanLang = (typeof HAN_LANGS)[number];
+
 export type Theme = "system" | "light" | "dark";
 
 /** Screen modes. When adding a mode, add it here and to the mode list in `App.tsx`. */
@@ -127,6 +135,8 @@ function load(): Settings {
   const defaults: Settings = {
     // Initially follows the OS language. If unknown or unsupported, i18n shows English.
     language: (navigator.language ?? "").slice(0, 2).toLowerCase() as Language,
+    dateFormat: "iso",
+    hanLang: "auto",
     fontUi: "",
     fontText: "",
     fontCode: "",
@@ -178,6 +188,8 @@ function load(): Settings {
     const saved: Settings = { ...defaults, ...stored };
     if (!EDIT_BACKGROUNDS.includes(saved.editBackground)) saved.editBackground = defaults.editBackground;
     if (!EDIT_TINTS.includes(saved.editTint)) saved.editTint = defaults.editTint;
+    if (!HAN_LANGS.includes(saved.hanLang)) saved.hanLang = defaults.hanLang;
+    if (saved.dateFormat !== "locale") saved.dateFormat = "iso";
     // If a start mode is set, open in that mode regardless of the last mode.
     if (saved.startMode !== "last") saved.mode = saved.startMode;
     return saved;
@@ -208,8 +220,8 @@ createRoot(() => {
       ["--mono", settings.fontCode],
     ] as const) {
       const family = cleanFont(value);
-      if (family) root.setProperty(name, `"${family}", var(${name}-default)`);
-      else root.removeProperty(name);
+      if (family) root.setProperty(`${name}-pick`, `"${family}",`);
+      else root.removeProperty(`${name}-pick`);
     }
     // CSS picks colors from this attribute. When following the system, the attribute is removed and @media takes over.
     if (settings.theme === "system") delete document.documentElement.dataset.theme;

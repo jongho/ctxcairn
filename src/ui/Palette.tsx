@@ -1,5 +1,6 @@
 // Command palette (Ctrl/Cmd+K). The framework that makes every action on screen doable from the keyboard.
 
+import { fold } from "../fold";
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { type MessageKey, t } from "../i18n";
 import Icon, { type IconName } from "./Icon";
@@ -18,12 +19,12 @@ export default function Palette(props: { commands: Command[]; onClose: () => voi
   onMount(() => input.focus());
 
   const found = createMemo(() => {
-    const q = query().trim().toLowerCase();
+    const q = fold(query().trim());
     // Exact names first, then names starting with the query, then the rest — so Enter on a full name runs that
     // command, not a longer one that only contains it ("Show Changes" vs. "Show Changes: Inline ↔ Side by Side").
     const rank = (title: string) => (title === q ? 0 : title.startsWith(q) ? 1 : 2);
     return props.commands
-      .map((c, i) => ({ c, i, title: t(c.title).toLowerCase() }))
+      .map((c, i) => ({ c, i, title: fold(t(c.title)) }))
       .filter((x) => x.title.includes(q))
       .sort((a, b) => rank(a.title) - rank(b.title) || a.i - b.i)
       .map((x) => x.c);

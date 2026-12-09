@@ -5,8 +5,8 @@ import { dayBefore, textDates, withoutTokens } from "./searchDates";
 import { latestRelease, newer, type Release } from "./updates";
 import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
-import { currentLanguage, formatBytes, formatNumber, type Language, languages, t } from "./i18n";
-import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type Mode, setSettings, settings, type Theme } from "./settings";
+import { currentLanguage, userLanguages, formatBytes, formatClock, formatNumber, type Language, languages, t } from "./i18n";
+import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type HanLang, type Mode, setSettings, settings, type Theme } from "./settings";
 import { isDark } from "./theme";
 import wordmarkDark from "./assets/brand/ctxcairn-wordmark-dark.svg";
 import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
@@ -34,7 +34,7 @@ import WorktreeCreate, { type WorktreeCreateRequest } from "./ui/WorktreeCreate"
 import WorktreeRemove from "./ui/WorktreeRemove";
 import Shortcuts from "./ui/Shortcuts";
 import ShortcutHints from "./ui/ShortcutHints";
-import { keyOf, shortcutAttrs, withKey } from "./shortcuts";
+import { keyOf, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
@@ -961,7 +961,7 @@ export default function App() {
       const files = held.files?.length ? held.files.slice(0, 5).join(", ") + (held.files.length > 5 ? " …" : "") : "";
       lines.push(t("autoPull.paused", { reason: t(`autoPull.held.${held.reason}` as MessageKey, { files, message: held.message ?? "" }) }));
     }
-    if (autoChecked()) lines.push(t("autoPull.checked", { time: new Date(autoChecked()).toLocaleTimeString() }));
+    if (autoChecked()) lines.push(t("autoPull.checked", { time: formatClock(autoChecked()) }));
     lines.push(t("autoPull.menuHint"));
     return lines.join("\n");
   }
@@ -1341,6 +1341,10 @@ export default function App() {
 
   // The app menu's "Settings…" follows the UI language too.
   createEffect(() => {
+    // Guessing a file's encoding leans toward the old encodings of the user's languages.
+    api.setLanguages(userLanguages()).catch(() => {});
+  });
+  createEffect(() => {
     currentLanguage();
     setMenuText({ settings: `${t("app.settings")}…`, "close-tab": t("menubar.closeTab"), "close-window": t("menubar.closeWindow") });
   });
@@ -1405,7 +1409,7 @@ export default function App() {
     });
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      const key = e.key.toLowerCase();
+      const key = shortcutKey(e);
       // Command palette — Ctrl/⌘ K is the native one; Ctrl/⌘ Shift P and F1 are for hands used to other editors.
       if ((mod && key === "k") || (mod && e.shiftKey && key === "p") || e.key === "F1") {
         setPalette((v) => !v);
@@ -1444,17 +1448,17 @@ export default function App() {
       } else if (e.ctrlKey && e.shiftKey && (e.key === "PageUp" || e.key === "PageDown") && settings.mode === "edit") {
         edit?.moveTab(e.key === "PageUp" ? -1 : 1);
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && ["=", "+", "-", "_", "0"].includes(e.key)) {
+      } else if ((e.metaKey || e.ctrlKey) && (["=", "+", "-", "_"].includes(e.key) || shortcutDigit(e) === 0)) {
         // Zoom. Depending on keyboard layout + is Shift+=, so = is accepted too.
-        if (e.key === "0") zoomReset();
+        if (shortcutDigit(e) === 0) zoomReset();
         else if (e.key === "-" || e.key === "_") zoomOut();
         else zoomIn();
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key) && MODES[Number(e.key) - 1]) {
+      } else if ((e.metaKey || e.ctrlKey) && MODES[(shortcutDigit(e) ?? 0) - 1]) {
         // Ctrl/⌘ 1 · 2 switch modes.
-        setSettings("mode", MODES[Number(e.key) - 1].id);
+        setSettings("mode", MODES[(shortcutDigit(e) ?? 0) - 1].id);
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && shortcutKey(e) === "f") {
         // In edit mode it's find in the current file (the same box whether editing or viewing).
         if (settings.mode === "edit") {
           if (!summary()) {
@@ -1476,7 +1480,7 @@ export default function App() {
         searchBox?.focus();
         searchBox?.select();
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f" && summary()) {
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && shortcutKey(e) === "f" && summary()) {
         // Find in folder belongs to edit mode. Pressing it anywhere goes there.
         setSettings("mode", "edit");
         edit?.find();
@@ -1484,11 +1488,11 @@ export default function App() {
       } else if (mod && !e.shiftKey && settings.mode === "edit" && key === "p" && summary()) {
         edit?.quickOpen();
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "s") {
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && shortcutKey(e) === "s") {
         // Save even when focus is outside the editor. Also keeps the browser's "Save Page" from appearing anywhere in the app.
         if (settings.mode === "edit") edit?.save();
         if (settings.mode === "edit" || isTauri) e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "o" || (e.key.toLowerCase() === "p" && settings.mode === "git"))) {
+      } else if ((e.metaKey || e.ctrlKey) && (shortcutKey(e) === "o" || (shortcutKey(e) === "p" && settings.mode === "git"))) {
         // Quick repository switch. In edit mode Ctrl/⌘ P is quick file open, so P is taken only in Git mode (O works anywhere).
         setShowRepos((v) => !v);
         e.preventDefault();
@@ -1497,11 +1501,11 @@ export default function App() {
         if (!e.defaultPrevented) e.preventDefault();
       } else if (e.key === "F3" && isTauri) {
         if (!e.defaultPrevented) e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "b") {
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && shortcutKey(e) === "b") {
         // For measurement. Also in the command palette.
         void benchScroll();
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+      } else if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === "z") {
         // In a text field, that field's own undo comes first. Editing a commit message must not undo a commit.
         const el = e.target as HTMLElement | null;
         if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
@@ -1544,7 +1548,7 @@ export default function App() {
     const blockBrowserKeys = (e: KeyboardEvent) => {
       if (!isTauri) return;
       const mod = e.metaKey || e.ctrlKey;
-      const key = e.key.toLowerCase();
+      const key = shortcutKey(e);
       if (
         (mod && (key === "r" || key === "u" || key === "j")) ||
         e.key === "F5" ||
@@ -2533,6 +2537,27 @@ export default function App() {
               <span>{t("settings.language")}</span>
               <select value={currentLanguage()} onChange={(e) => setSettings("language", e.currentTarget.value as Language)}>
                 <For each={Object.entries(languages)}>{([code, lang]) => <option value={code}>{lang.name}</option>}</For>
+              </select>
+            </label>
+            <label>
+              <span>{t("settings.dateFormat")}</span>
+              <select value={settings.dateFormat} onChange={(e) => setSettings("dateFormat", e.currentTarget.value as "iso" | "locale")}>
+                <option value="iso">{t("settings.dateIso")}</option>
+                <option value="locale">{t("settings.dateLocale")}</option>
+              </select>
+            </label>
+            <label>
+              <span>
+                {t("settings.hanLang")}
+                <br />
+                <small class="dim">{t("settings.hanLangHint")}</small>
+              </span>
+              <select value={settings.hanLang} onChange={(e) => setSettings("hanLang", e.currentTarget.value as HanLang)}>
+                <option value="auto">{t("settings.hanAuto")}</option>
+                <option value="ja" lang="ja">日本語</option>
+                <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+                <option value="zh-Hant" lang="zh-Hant">繁體中文</option>
+                <option value="ko" lang="ko">한국어</option>
               </select>
             </label>
             <label>

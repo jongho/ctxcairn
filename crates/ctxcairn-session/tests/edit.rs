@@ -333,6 +333,52 @@ fn names_and_search_agree_with_git() {
     // Given a folder, searches only under it.
     let scoped = r.call("find_in_files", json!({ "query": "five", "dir": "new" })).unwrap();
     assert_eq!(scoped["hits"].as_array().unwrap().len(), 1);
+
+    // Beyond `git grep -i`: accents, widths, and full case folding are ignored unless case-sensitive.
+    r.put("new/words.txt", "Un café crème\nDie STRASSE\nＡＢＣ\n".as_bytes());
+    let lines = |query: &str, case_sensitive: bool| -> Vec<u64> {
+        let found = r.call("find_in_files", json!({ "query": query, "caseSensitive": case_sensitive, "dir": "new" })).unwrap();
+        found["hits"].as_array().unwrap().iter().filter(|h| h["path"] == "new/words.txt").map(|h| h["line"].as_u64().unwrap()).collect()
+    };
+    assert_eq!(lines("CAFE CREME", false), [1]);
+    assert_eq!(lines("straße", false), [2]);
+    assert_eq!(lines("abc", false), [3]);
+    assert!(lines("cafe", true).is_empty());
+}
+
+#[test]
+fn folded_search_keeps_to_what_git_grep_searches() {
+    let r = open("e-find-bounds");
+    // A link out of the repository is not followed.
+    let outside = std::env::temp_dir().join(format!("ctxcairn-find-outside-{}", std::process::id()));
+    std::fs::write(&outside, "Needle outside\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, r.fixture.dir.join("link.txt")).unwrap();
+    // A large file is searched whole.
+    let mut big = "x".repeat(1023);
+    big.push('\n');
+    let mut text = big.repeat(6 * 1024);
+    text.push_str("Needle at the end\n");
+    r.put("big/large.log", text.as_bytes());
+    // More hits than the limit: the first files in path order are kept, every time.
+    for i in 0..30 {
+        r.put(&format!("many/{i:02}.txt"), "needle\n".repeat(50).as_bytes());
+    }
+    let paths = || -> Vec<String> {
+        let found = r.call("find_in_files", json!({ "query": "NEEDLE" })).unwrap();
+        assert_eq!(found["truncated"], true);
+        found["hits"].as_array().unwrap().iter().map(|h| h["path"].as_str().unwrap().to_owned()).collect()
+    };
+    let first = paths();
+    assert_eq!(first.len(), 1000);
+    assert_eq!(first[0], "big/large.log", "{:?}", &first[..3]);
+    assert!(!first.iter().any(|p| p == "link.txt"));
+    let mut sorted = first.clone();
+    sorted.sort();
+    assert_eq!(first, sorted);
+    assert_eq!(first.last().unwrap(), "many/19.txt");
+    assert_eq!(paths(), first);
+    let _ = std::fs::remove_file(&outside);
 }
 
 #[test]

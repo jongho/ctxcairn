@@ -300,8 +300,8 @@ pub struct FileInfo {
 pub struct FontInfo {
     pub format: String,
     pub family: String,
-    /// The Korean family name, when the font has one that differs. Empty otherwise, like the other names.
-    pub family_ko: String,
+    /// The family name in other languages, when it differs from `family`.
+    pub family_local: Vec<FontName>,
     pub style: String,
     pub full_name: String,
     pub version: String,
@@ -318,6 +318,17 @@ pub struct FontInfo {
     pub axes: Vec<FontAxis>,
     pub coverage: Vec<FontCoverage>,
     pub characters: u32,
+    /// The code points the font maps, as inclusive ranges flattened to `[first, last, first, last, …]`.
+    pub ranges: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FontName {
+    /// `ko` · `ja` · `zh-Hans` · `zh-Hant` · `fr` · `de` · `es` · `ru`
+    pub lang: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -335,8 +346,11 @@ pub struct FontAxis {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct FontCoverage {
-    /// `latin` · `jamo` · `ksx1001` · `hangul` · `hanja`
+    /// `latin` · `latin1` · `latinExtA` · `punctuation` · `cyrillic` · `kana` · `jis1` · `jis2` · `gb2312` · `big5` ·
+    /// `big5Less` · `jamo` · `ksx1001` · `hangul` · `hanja`
     pub set: String,
+    /// The languages that need the set; empty for one every language needs.
+    pub langs: Vec<String>,
     pub have: u32,
     pub total: u32,
 }

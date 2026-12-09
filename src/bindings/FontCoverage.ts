@@ -2,6 +2,11 @@
 
 export type FontCoverage = { 
 /**
- * `latin` · `jamo` · `ksx1001` · `hangul` · `hanja`
+ * `latin` · `latin1` · `latinExtA` · `punctuation` · `cyrillic` · `kana` · `jis1` · `jis2` · `gb2312` · `big5` ·
+ * `big5Less` · `jamo` · `ksx1001` · `hangul` · `hanja`
  */
-set: string, have: number, total: number, };
+set: string, 
+/**
+ * The languages that need the set; empty for one every language needs.
+ */
+langs: Array<string>, have: number, total: number, };

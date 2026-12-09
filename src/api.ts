@@ -160,6 +160,7 @@ export const api = {
     rpc<{ start: number; tokens: number[][] }>("file_tokens", { session, file, start, count }),
   fileSearch: (session: number, file: FileKey, query: string) => rpc<FileSearch>("file_search", { session, file, query }),
   status: (session: number) => rpc<WorkStatus>("status", { session }),
+  setLanguages: (tags: string[]) => rpc<null>("set_languages", { tags }),
   setWorkWatch: (session: number, enabled: boolean) => rpc<boolean>("set_work_watch", { session, enabled }),
   workDiff: (session: number, path: string, staged: boolean, context: number, force: boolean) =>
     rpc<FileDiffDto>("work_diff", { session, path, staged, context, force }),

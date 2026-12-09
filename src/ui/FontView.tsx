@@ -1,16 +1,53 @@
-// Font preview: what the font says about itself, then type samples at a chosen size, sizes side by side, and the
-// variable axes. The font is loaded through the FontFace API under a name of its own, and dropped again when the view closes.
+// Font preview: what the font says about itself, then type samples at a chosen size (in the languages it covers), Han
+// forms by language, vertical text, sizes side by side, and the variable axes. The font is loaded through the FontFace API under a name of its own, and dropped again when the view closes.
 
 import { createEffect, createMemo, createResource, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import { api, type FontInfo } from "../api";
-import { formatNumber, type MessageKey, t } from "../i18n";
+import { contentLang, currentLanguage, formatNumber, type MessageKey, t } from "../i18n";
 
 const SIZES = [12, 16, 20, 24, 32, 48, 64, 96];
 const MIN_SIZE = 8;
 const MAX_SIZE = 200;
-const SAMPLE_KO = "다람쥐 헌 쳇바퀴에 타고파";
-const SAMPLE_EN = "The quick brown fox jumps over the lazy dog.";
+/// Sample lines by language, each shown only when the font has every character in it. Pangrams where a language has
+/// a well-known one. Each line carries its language, so Han characters take that language's forms.
+const SAMPLES: { lang: string; lines: string[] }[] = [
+  { lang: "en", lines: ["The quick brown fox jumps over the lazy dog."] },
+  { lang: "fr", lines: ["Portez ce vieux whisky au juge blond qui fume."] },
+  { lang: "de", lines: ["Victor jagt zwölf Boxkämpfer quer über den großen Sylter Deich."] },
+  { lang: "es", lines: ["El veloz murciélago hindú comía feliz cardillo y kiwi."] },
+  { lang: "ru", lines: ["Съешь же ещё этих мягких французских булок, да выпей чаю."] },
+  { lang: "ja", lines: ["いろはにほへと ちりぬるを", "吾輩は猫である。名前はまだ無い。"] },
+  { lang: "zh-Hans", lines: ["我能吞下玻璃而不伤身体。"] },
+  { lang: "zh-Hant", lines: ["我能吞下玻璃而不傷身體。"] },
+  { lang: "ko", lines: ["다람쥐 헌 쳇바퀴에 타고파", "키스의 고유 조건은 입술끼리 만나야 하고 특별한 기술은 필요치 않다."] },
+];
+/// Shown after the language lines.
+const EXTRA: { lang: string; line: string }[] = [
+  { lang: "ko", line: "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ ㅏㅑㅓㅕㅗㅛㅜㅠㅡㅣ" },
+  { lang: "ko", line: "天地玄黃 宇宙洪荒 日月盈昃 辰宿列張" },
+  { lang: "en", line: "ABCDEFGHIJKLMNOPQRSTUVWXYZ" },
+  { lang: "en", line: "abcdefghijklmnopqrstuvwxyz" },
+  { lang: "en", line: "0123456789 !?&@#%*()[]{}.,:;'\"-+=/" },
+];
+/// Han characters drawn differently in Japanese, Simplified and Traditional Chinese, and Korean — the same code
+/// points, so a font with language-specific forms (`locl`) shows the difference.
+const COMPARE = "今令直骨角次器海述化";
+const COMPARE_LANGS = [
+  { lang: "ja", name: "日本語" },
+  { lang: "zh-Hans", name: "简体中文" },
+  { lang: "zh-Hant", name: "繁體中文" },
+  { lang: "ko", name: "한국어" },
+];
+const VERTICAL = [
+  { lang: "ja", text: "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。" },
+  { lang: "zh-Hant", text: "我能吞下玻璃而不傷身體。天地玄黃，宇宙洪荒。" },
+];
 let faces = 0;
+
+/// The language tags to put first: the UI's, then the one Han characters are shown in.
+function preferred(): string[] {
+  return [currentLanguage(), contentLang() ?? ""].filter(Boolean);
+}
 
 interface Props {
   /** The font as a `data:` URL. */
@@ -43,18 +80,48 @@ export default function FontView(props: Props) {
   createEffect(() => setAxes(Object.fromEntries(props.info.axes.map((a) => [a.tag, a.default]))));
 
   const has = (set: string) => (props.info.coverage.find((c) => c.set === set)?.have ?? 0) > 0;
-  /// Lines in the scripts the font covers, so a Latin font isn't shown in some other font's Hangul.
-  const samples = createMemo(() => {
-    const lines: string[] = [];
-    if (has("hangul")) lines.push(SAMPLE_KO, "키스의 고유 조건은 입술끼리 만나야 하고 특별한 기술은 필요치 않다.");
-    if (has("jamo")) lines.push("ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ ㅏㅑㅓㅕㅗㅛㅜㅠㅡㅣ");
-    if (has("hanja")) lines.push("天地玄黃 宇宙洪荒 日月盈昃 辰宿列張");
-    if (has("latin") || !lines.length) {
-      lines.push(SAMPLE_EN, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789 !?&@#%*()[]{}.,:;'\"-+=/");
+  /// Whether the font has a glyph for every character of `text` (spaces aside).
+  const covers = (text: string) => {
+    const r = props.info.ranges;
+    for (const ch of text) {
+      if (/\s/.test(ch)) continue;
+      const c = ch.codePointAt(0) ?? 0;
+      // Binary search over [first, last] pairs.
+      let lo = 0;
+      let hi = r.length / 2 - 1;
+      let found = false;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (c < r[mid * 2]) hi = mid - 1;
+        else if (c > r[mid * 2 + 1]) lo = mid + 1;
+        else {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
     }
-    return lines;
+    return true;
+  };
+  /// Lines in the languages the font can show whole, the user's own first — so a Latin font isn't shown in some other
+  /// font's Hangul or kana.
+  const samples = createMemo(() => {
+    const first = preferred();
+    const rank = (lang: string) => {
+      const at = first.findIndex((p) => p === lang || p.split("-")[0] === lang);
+      return at < 0 ? first.length : at;
+    };
+    const lines = [...SAMPLES]
+      .sort((a, b) => rank(a.lang) - rank(b.lang))
+      .filter((s) => s.lines.every(covers))
+      .flatMap((s) => s.lines.map((line) => ({ lang: s.lang, line })));
+    lines.push(...EXTRA.filter((e) => covers(e.line)));
+    return lines.length ? lines : EXTRA.slice(2);
   });
-  const waterfall = () => text() || (has("hangul") ? `${SAMPLE_KO} ${SAMPLE_EN}` : SAMPLE_EN);
+  const waterfall = () => (text() ? { lang: undefined, line: text() } : samples()[0]);
+  /// Language forms side by side, for a font that has the characters.
+  const compare = () => covers(COMPARE) && (has("kana") || has("gb2312") || has("big5") || has("hanja"));
+  const vertical = () => VERTICAL.find((v) => covers(v.text));
   const style = (px: number): JSX.CSSProperties => {
     const settings = Object.entries(axes())
       .map(([tag, v]) => `"${tag}" ${v}`)
@@ -106,17 +173,45 @@ export default function FontView(props: Props) {
           <FontCard info={props.info} />
           <Show when={face.state === "ready"} fallback={<div class="notice">{t("file.fontLoading")}</div>}>
             <section class="font-samples">
-              <Show when={text()} fallback={<For each={samples()}>{(line) => <p style={style(size())}>{line}</p>}</For>}>
+              <Show when={text()} fallback={<For each={samples()}>{(s) => <p lang={s.lang} style={style(size())}>{s.line}</p>}</For>}>
                 <p style={style(size())}>{text()}</p>
               </Show>
             </section>
+            <Show when={compare()}>
+              <section class="font-compare" aria-label={t("file.fontCompare")}>
+                <h3>{t("file.fontCompare")}</h3>
+                <p class="dim">{t("file.fontCompareHint")}</p>
+                <For each={COMPARE_LANGS}>
+                  {(c) => (
+                    <div class="font-step">
+                      <span class="font-compare-lang" lang={c.lang}>
+                        {c.name}
+                      </span>
+                      <span class="font-step-text" lang={c.lang} style={style(Math.max(size(), 32))}>
+                        {COMPARE}
+                      </span>
+                    </div>
+                  )}
+                </For>
+              </section>
+            </Show>
+            <Show when={vertical()}>
+              {(v) => (
+                <section class="font-vertical" aria-label={t("file.fontVertical")}>
+                  <h3>{t("file.fontVertical")}</h3>
+                  <p lang={v().lang} style={style(size())}>
+                    {v().text}
+                  </p>
+                </section>
+              )}
+            </Show>
             <section class="font-waterfall" aria-label={t("file.fontSizes")}>
               <For each={SIZES}>
                 {(px) => (
                   <div class="font-step">
                     <span class="font-step-size">{px}</span>
-                    <span class="font-step-text" style={style(px)}>
-                      {waterfall()}
+                    <span class="font-step-text" lang={waterfall().lang} style={style(px)}>
+                      {waterfall().line}
                     </span>
                   </div>
                 )}
@@ -152,13 +247,23 @@ function FontCard(props: { info: FontInfo }) {
       url
     );
   const i = () => props.info;
+  /// The family name, and after it the name in the user's languages when the font has one.
+  const family = () => {
+    const own = preferred()
+      .map((lang) => i().familyLocal.find((n) => n.lang === lang || n.lang.split("-")[0] === lang)?.name)
+      .filter((n, k, all): n is string => !!n && all.indexOf(n) === k);
+    return own.length ? `${i().family} (${own.join(", ")})` : i().family;
+  };
+  /// Sets every language needs, those of the user's languages, and any other the font has characters from.
+  const shown = () =>
+    i().coverage.filter((c) => !c.langs.length || c.have > 0 || c.langs.some((l) => preferred().some((p) => p === l || p.split("-")[0] === l)));
   return (
     <div class="binary-card font-card">
       <div class="binary-head">
         <h2>{t("file.fontInfo")}</h2>
       </div>
       <dl class="binary-meta">
-        {row("file.font.family", i().familyKo ? `${i().family} (${i().familyKo})` : i().family)}
+        {row("file.font.family", family())}
         {row("file.font.style", i().style)}
         {row("file.font.fullName", i().fullName)}
         {row("file.font.version", i().version)}
@@ -184,7 +289,7 @@ function FontCard(props: { info: FontInfo }) {
           <dt>{t("file.font.coverage")}</dt>
           <dd>
             <ul class="font-coverage">
-              <For each={i().coverage}>
+              <For each={shown()}>
                 {(c) => (
                   <li classList={{ full: c.have === c.total, none: c.have === 0 }}>
                     <span>{t(`file.font.set.${c.set}` as MessageKey)}</span>

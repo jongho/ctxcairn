@@ -4,6 +4,7 @@
 // pointing to this one. Markdown opens rendered first; the editor appears only after pressing "Edit".
 // The core does the computing — reading folders, Markdown → HTML (sanitized), reading and saving, search. This only displays it.
 
+import { composing } from "../ime";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { foldGutter, foldKeymap, HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
@@ -15,7 +16,7 @@ import { tags } from "@lezer/highlight";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type LinkInfo, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
-import { formatBytes, type MessageKey, t } from "../i18n";
+import { contentLang, formatBytes, type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { modKey } from "../zoom";
 import type { ConfirmRequest } from "./Confirm";
@@ -26,7 +27,7 @@ import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
 import Icon, { iconElement } from "./Icon";
-import { keyOf, shortcutAttrs, withKey } from "../shortcuts";
+import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./Repos";
 
@@ -2334,7 +2335,7 @@ export default function EditMode(props: Props) {
         classList={{ hidden: !settings.showEditSide }}
         style={{ width: `${settings.editTreeWidth}px` }}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.isComposing && side() === "find") {
+          if (e.key === "Escape" && !composing(e) && side() === "find") {
             setSide("tree");
             queueMicrotask(() => treeBox.focus());
             e.preventDefault();
@@ -2432,7 +2433,7 @@ export default function EditMode(props: Props) {
                     value={replaceText()}
                     onInput={(e) => setReplaceText(e.currentTarget.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) void replaceIn(foundGroups().map(([p]) => p));
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !composing(e)) void replaceIn(foundGroups().map(([p]) => p));
                     }}
                     spellcheck={false}
                   />
@@ -2716,6 +2717,7 @@ export default function EditMode(props: Props) {
             {/* The editor is created once and reused. Hidden while viewing. */}
             <div
               class="edit-editor"
+              lang={contentLang()}
               classList={{
                 hidden: !tab() || tab()!.mode === "view",
                 [`edit-bg-${settings.editBackground}`]: !!tab() && isEditingMode(tab()!),
@@ -2723,9 +2725,9 @@ export default function EditMode(props: Props) {
               }}
               ref={editorBox}
             />
-            <div class="edit-editor edit-viewer" classList={{ hidden: !whole() }} ref={viewerBox} onContextMenu={(e) => viewMenu(e, "viewer")} />
+            <div class="edit-editor edit-viewer" lang={contentLang()} classList={{ hidden: !whole() }} ref={viewerBox} onContextMenu={(e) => viewMenu(e, "viewer")} />
             <Show when={tab()?.mode === "split"}>
-              <div class="md-body" ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} onContextMenu={(e) => viewMenu(e, "preview")} />
+              <div class="md-body" lang={contentLang()} ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} onContextMenu={(e) => viewMenu(e, "preview")} />
             </Show>
             <Show when={tab()?.mode === "view" && !whole() && !tab()!.loading ? tab() : undefined}>
               {(x) => (
@@ -2757,7 +2759,7 @@ export default function EditMode(props: Props) {
                             value={mdQuery()}
                             onInput={(e) => (setMdQuery(e.currentTarget.value), runMdFind())}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter" && !e.isComposing) moveMd(e.shiftKey ? -1 : 1);
+                              if (e.key === "Enter" && !composing(e)) moveMd(e.shiftKey ? -1 : 1);
                               else if (e.key === "Escape") closeMdFind();
                               else return;
                               e.preventDefault();
@@ -2783,6 +2785,7 @@ export default function EditMode(props: Props) {
                       </Show>
                       <div
                         class="md-body"
+                        lang={contentLang()}
                         ref={(el) => {
                           setViewBox(el);
                           onCleanup(() => {
@@ -2791,7 +2794,7 @@ export default function EditMode(props: Props) {
                         }}
                         onClick={onDocClick}
                         onContextMenu={(e) => viewMenu(e, "md")}
-                        onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (openMdFind(), e.preventDefault())}
+                        onKeyDown={(e) => (e.metaKey || e.ctrlKey) && shortcutKey(e) === "f" && (openMdFind(), e.preventDefault())}
                         tabIndex={-1}
                       />
                     </Show>
@@ -2897,7 +2900,7 @@ export default function EditMode(props: Props) {
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown") setQuickAt((i) => Math.min(quickHits().length - 1, i + 1));
                 else if (e.key === "ArrowUp") setQuickAt((i) => Math.max(0, i - 1));
-                else if (e.key === "Enter" && !e.isComposing) {
+                else if (e.key === "Enter" && !composing(e)) {
                   const pick = quickHits()[quickAt()];
                   if (pick) {
                     openTab(pick);
@@ -2946,7 +2949,7 @@ export default function EditMode(props: Props) {
               aria-label={request().title}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
-                if (e.key === "Escape" && !e.isComposing) {
+                if (e.key === "Escape" && !composing(e)) {
                   e.preventDefault();
                   setNaming(undefined);
                 }
