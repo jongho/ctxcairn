@@ -3,7 +3,7 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { dayBefore, textDates, withoutTokens } from "./searchDates";
 import { latestRelease, newer, type Release } from "./updates";
-import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
+import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type RefDto, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, userLanguages, formatBytes, formatClock, formatNumber, type Language, languages, t } from "./i18n";
 import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type HanLang, type Mode, setSettings, settings, type Theme } from "./settings";
@@ -122,6 +122,15 @@ const SEARCH_OPERATORS = [
 
 export default function App() {
   const [summary, setSummary] = createSignal<Summary>();
+  // Every graph swap and background read step sets a new summary object. What children and effects key on is read
+  // through these, which only change when the value does — otherwise each swap would start edit mode over, restart
+  // Auto Pull, and the like.
+  const sessionId = createMemo(() => summary()?.session);
+  const repoPath = createMemo(() => summary()?.path);
+  const repoName = createMemo(() => summary()?.name);
+  const repoKind = createMemo(() => summary()?.kind);
+  /// From opening a repository until its first status comes back (or turns out not to come, for a bare one).
+  const [workPending, setWorkPending] = createSignal(false);
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   // Compared by commit id. Each graph swap (every few seconds while history loads) hands back a new row object for the
@@ -368,6 +377,8 @@ export default function App() {
     flashTimer = window.setTimeout(() => setFlash(""), 4000);
   }
 
+  const sameWork = (a: WorkStatus | undefined, b: WorkStatus) => !!a && JSON.stringify(a) === JSON.stringify(b);
+
   /// Updates the working-folder status. If the selected file disappeared from the list, the selection is cleared.
   function adoptWork(next: WorkStatus) {
     refreshHistory();
@@ -420,6 +431,7 @@ export default function App() {
       // A repository without a working folder (bare) has no staging screen at all. Its branches are still read:
       // creating and removing worktrees needs them, and a bare repository is the usual base of worktrees.
       setWork(undefined);
+      if (summary()?.session === s.session) setWorkPending(false);
       const bare = e instanceof Error && "code" in e && e.code === "no-worktree";
       setBranches(bare ? await api.branches(s.session).catch(() => undefined) : undefined);
       if (!bare) console.error("status", e);
@@ -508,6 +520,7 @@ export default function App() {
         setUntil(secondsToDate(next.filter.until));
         setHits([]);
         setWork(undefined);
+        setWorkPending(next.kind === "repo");
         setWorktrees([]);
         setWorkMode(view?.workMode ?? false);
         setWorkFile(undefined);
@@ -678,10 +691,31 @@ export default function App() {
     },
   };
 
+  /// Keeps the previous ref objects (and the list itself) where nothing changed, so lists keyed on them — the sidebar's
+  /// branches and tags — keep their rows instead of rebuilding them on every step of a large history read.
+  function keepRefs(next: Summary, now: Summary | undefined): Summary {
+    if (!now || now.session !== next.session) return next;
+    const old = new Map(now.refs.map((r) => [r.fullName, r]));
+    const same = (a: RefDto, b: RefDto) =>
+      a.name === b.name && a.kind === b.kind && a.target === b.target && a.hidden === b.hidden && a.head === b.head && a.worktree === b.worktree;
+    let changed = next.refs.length !== now.refs.length;
+    const refs = next.refs.map((r, i) => {
+      const o = old.get(r.fullName);
+      if (o && same(o, r)) {
+        if (now.refs[i] !== o) changed = true;
+        return o;
+      }
+      changed = true;
+      return r;
+    });
+    return { ...next, refs: changed ? refs : now.refs };
+  }
+
   /// After the graph changes (filter, hide, external commit), restores the previous position and selection.
   async function adopt(next: Summary) {
     const before = graph?.anchor();
     const keepId = selected()?.id;
+    next = keepRefs(next, summary());
     setSummary(next);
     if (keepId && before) {
       const located = await api.locate(next.session, [keepId]).catch(() => undefined);
@@ -885,10 +919,10 @@ export default function App() {
 
   const hasRemote = () => (branches()?.remotes.length ?? 0) > 0;
 
-  const autoOn = () => {
-    const s = summary();
-    return !!s && settings.autoPull.includes(s.path);
-  };
+  const autoOn = createMemo(() => {
+    const path = repoPath();
+    return !!path && settings.autoPull.includes(path);
+  });
 
   function toggleAutoPull() {
     const s = summary();
@@ -918,7 +952,9 @@ export default function App() {
         setAuthNeeded(false);
         setAutoChecked(Date.now());
         setAutoHeld(r.held ? { reason: r.held, files: r.files } : undefined);
-        adoptWork(r.result.status);
+        // A quiet round (nothing received, status as it was) leaves the screens alone: bumping the work revision
+        // would reread the file tree, diffs, and open viewers every interval for nothing.
+        if (r.received > 0 || !sameWork(work(), r.result.status)) adoptWork(r.result.status);
         setBranches(r.result.branches);
         if (r.result.generation !== summary()?.generation) await adopt(await api.summary(s.session));
         if (r.received > 0) say(t("autoPull.received", { count: formatNumber(r.received) }));
@@ -1176,7 +1212,7 @@ export default function App() {
   createEffect(
     on(
       // Only when the repository or the on/off value changes. Not called again on every graph swap.
-      () => [summary()?.session, settings.watchWorktree && visible()] as const,
+      () => [sessionId(), settings.watchWorktree && visible()] as const,
       ([session, on], before) => {
         if (session === undefined) return;
         void api.setWorkWatch(session, on).catch(() => undefined);
@@ -1191,7 +1227,7 @@ export default function App() {
   let autoTimer = 0;
   createEffect(
     on(
-      () => [summary()?.session, autoOn() && visible(), settings.autoPullInterval] as const,
+      () => [sessionId(), autoOn() && visible(), settings.autoPullInterval] as const,
       ([session, on], before) => {
         window.clearInterval(autoTimer);
         if (session !== before?.[0]) {
@@ -1401,7 +1437,8 @@ export default function App() {
         // While history is read in the background these events come in quick succession. An answer that
         // arrives after a newer one must not take the graph back a step.
         const now = summary();
-        if (now?.session === next.session && next.generation <= now.generation) return;
+        // Also dropped when another repository was opened meanwhile — adopting it would take the screen back there.
+        if (!now || now.session !== next.session || next.generation <= now.generation) return;
         await adopt(next);
       } catch (e) {
         fail(e);
@@ -1764,7 +1801,7 @@ export default function App() {
       </form>
 
       <Show when={flash()}>
-        <div class="notice flash" role="status" onClick={() => setFlash("")}>
+        <div class="notice flash toast" role="status" onClick={() => setFlash("")}>
           {flash()}
         </div>
       </Show>
@@ -1855,9 +1892,9 @@ export default function App() {
             {/* Switching modes hides screens instead of removing them. The selected commit, scroll, and text being edited stay. */}
             <div class="mode-pane" classList={{ hidden: settings.mode !== "edit" }}>
               <EditMode
-                session={s().session}
-                repo={s().name}
-                root={s().path}
+                session={sessionId()!}
+                repo={repoName()!}
+                root={repoPath()!}
                 work={work()}
                 rev={workRev()}
                 active={settings.mode === "edit"}
@@ -1865,7 +1902,7 @@ export default function App() {
                 onRefreshStatus={() => void refreshWork()}
                 onFile={setEditFile}
                 onOpenWorktree={(path) => void open(path)}
-                folder={s().kind === "folder"}
+                folder={repoKind() === "folder"}
                 onShowCommit={(id) => (batch(() => (setSettings("mode", "git"), setWorkMode(false))), void jump(id))}
                 onError={fail}
                 onNotice={say}
@@ -2009,7 +2046,11 @@ export default function App() {
               <div class="center">
                 <div class="top" ref={watchTop}>
                   <div class="graph-column">
-                    <Show when={work()}>
+                    <Show
+                      when={work()}
+                      // Held in place until the first status arrives, so the graph below doesn't shrink (and redraw) then.
+                      fallback={<Show when={workPending() && repoKind() === "repo"}><div class="work-strip" aria-hidden="true" /></Show>}
+                    >
                       {(w) => (
                         <div class="work-strip" classList={{ on: workMode() }}>
                           <button class="work-main" onClick={() => batch(() => (setWorkMode(true), setBottomClosed(false)))}>
@@ -2166,7 +2207,7 @@ export default function App() {
                     <div class="pane" style={{ width: `${settings.detailWidth}px` }}>
                       <Show
                         when={workMode() && work()}
-                        fallback={<DetailPanel session={s().session} commit={selected()?.id} selectedPath={file()?.path} onFile={(f) => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(false), setBottomClosed(false)))}
+                        fallback={<DetailPanel session={sessionId()!} commit={selected()?.id} selectedPath={file()?.path} onFile={(f) => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(false), setBottomClosed(false)))}
                             onJump={jump}
                             onFileMenu={(event, f) =>
                               openMenu(event, [
@@ -2183,7 +2224,7 @@ export default function App() {
                       >
                         {(w) => (
                           <WorkPanel
-                            session={s().session}
+                            session={sessionId()!}
                             status={w()}
                             selected={workFile()}
                             onSelect={(f) => batch(() => (setWorkFile(f), setBottomClosed(false)))}
@@ -2220,7 +2261,7 @@ export default function App() {
                           when={fileCommit() === selected()?.id ? file() : undefined}
                           fallback={
                             <CommitDiff
-                              session={s().session}
+                              session={sessionId()!}
                               commit={selected()!.id}
                               onOpen={(f) => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(false)))}
                             />
@@ -2231,7 +2272,7 @@ export default function App() {
                               when={viewingFile()}
                               fallback={
                                 <DiffView
-                                  session={s().session}
+                                  session={sessionId()!}
                                   source={{ kind: "commit", id: selected()!.id }}
                                   path={f().path}
                                   status={f().status}
@@ -2241,7 +2282,7 @@ export default function App() {
                                 />
                               }
                             >
-                              <FileView session={s().session} commit={selected()!.id} path={f().path} onBack={() => setViewingFile(false)} />
+                              <FileView session={sessionId()!} commit={selected()!.id} path={f().path} onBack={() => setViewingFile(false)} />
                             </Show>
                           )}
                         </Show>
@@ -2254,29 +2295,33 @@ export default function App() {
                             const list = w ? (f().staged ? w.staged : [...w.conflicted, ...w.unstaged, ...w.untracked]) : [];
                             return list.find((e) => e.path === f().path);
                           };
-                          if (entry()?.code === "U") {
-                            return (
+                          // Reactive, not an `if` run once: picking a conflicted file after a changed one (or back)
+                          // must swap the view, and this callback isn't rerun while some file stays picked.
+                          return (
+                            <Show
+                              when={entry()?.code === "U"}
+                              fallback={
+                                <DiffView
+                                  session={sessionId()!}
+                                  source={{ kind: "work", staged: f().staged, rev: workRev() }}
+                                  path={f().path}
+                                  status={entry()?.code ?? "M"}
+                                  oldPath={entry()?.oldPath}
+                                  onStatus={adoptWork}
+                                  onError={fail}
+                                  confirm={setConfirming}
+                                />
+                              }
+                            >
                               <ConflictView
-                                session={s().session}
+                                session={sessionId()!}
                                 path={f().path}
                                 kind={work()?.state.kind ?? "merge"}
                                 rev={workRev()}
                                 onResult={(result) => void adoptOp(result)}
                                 onError={fail}
                               />
-                            );
-                          }
-                          return (
-                            <DiffView
-                              session={s().session}
-                              source={{ kind: "work", staged: f().staged, rev: workRev() }}
-                              path={f().path}
-                              status={entry()?.code ?? "M"}
-                              oldPath={entry()?.oldPath}
-                              onStatus={adoptWork}
-                              onError={fail}
-                              confirm={setConfirming}
-                            />
+                            </Show>
                           );
                         }}
                       </Show>
@@ -2348,12 +2393,13 @@ export default function App() {
         <Palette commands={commands} onClose={() => setPalette(false)} />
       </Show>
       <Show when={menu()}>{(request) => <ContextMenu request={request()} onClose={() => setMenu(undefined)} />}</Show>
-      <Show when={authQueue()[0]}>
+      {/* Keyed: the next prompt gets a fresh dialog, never the previous one's name, password, or checkbox. */}
+      <Show when={authQueue()[0]} keyed>
         {(request) => (
           <AuthDialog
-            request={request()}
+            request={request}
             onDone={() => {
-              setAuthQueue((queue) => queue.filter((q) => q.id !== request().id));
+              setAuthQueue((queue) => queue.filter((q) => q.id !== request.id));
               refreshRemembered();
             }}
           />
@@ -2371,7 +2417,7 @@ export default function App() {
       </Show>
       <Show when={creatingWorktree() && summary() && branches()}>
         <WorktreeCreate
-          session={summary()!.session}
+          session={sessionId()!}
           location={settings.worktreeLocation === "sibling" ? "sibling" : "inside"}
           base={settings.worktreeLocation === "custom" && settings.worktreeBase.trim() ? settings.worktreeBase.trim() : undefined}
           onSettings={() => (setCreatingWorktree(undefined), setShowSettings(true))}
@@ -2388,7 +2434,7 @@ export default function App() {
       </Show>
       <Show when={removingWorktree() && summary()}>
         <WorktreeRemove
-          session={summary()!.session}
+          session={sessionId()!}
           path={removingWorktree()!}
           onRemoved={(list) => {
             forgetWorktree(removingWorktree()!);

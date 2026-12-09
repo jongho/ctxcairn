@@ -602,6 +602,19 @@ button.link:active:not(:disabled),
   cursor: default;
 }
 
+/* A passing message floats over the screen instead of pushing everything below it down and back. */
+.notice.flash.toast {
+  position: fixed;
+  top: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  max-width: min(640px, calc(100vw - 32px));
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+}
+
 .notice.opened-from {
   display: flex;
   align-items: center;
@@ -5110,7 +5123,8 @@ kbd {
   align-self: flex-start;
 }
 
-.worktree-create .field {
+/* Its own class: `.field` is the filter bar's boxed 24px input and would draw its border around label and input. */
+.worktree-create .wt-field {
   display: flex;
   flex-direction: column;
   /* Dialog labels center their content by default; a stacked field reads from the left. */
@@ -5120,8 +5134,8 @@ kbd {
   text-align: left;
 }
 
-.worktree-create .field input,
-.worktree-create .field select {
+.worktree-create .wt-field input,
+.worktree-create .wt-field select {
   width: 100%;
   font-family: var(--mono);
 }
