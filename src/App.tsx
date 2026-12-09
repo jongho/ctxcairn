@@ -571,11 +571,26 @@ export default function App() {
         // Restore the position after handling the graph switching to the new repository.
         requestAnimationFrame(async () => {
           if (summary()?.session !== next.session) return;
-          const located = view.selectedId ? await api.locate(next.session, [view.selectedId]).catch(() => undefined) : undefined;
-          // Only another repository stops this. A newer view of this one adopted meanwhile can't place the selection
-          // itself (it was cleared on opening), and the row found is near enough.
+          let row: number | null | undefined;
+          if (view.selectedId) {
+            for (let attempt = 0; attempt < 4; attempt++) {
+              const located = await api.locate(next.session, [view.selectedId]).catch(() => undefined);
+              let now = summary();
+              if (!now || now.session !== next.session) return;
+              if (!located) break;
+              if (located.generation > now.generation) {
+                // The core already advanced to a newer generation; give the screen a frame to adopt it.
+                await new Promise<void>((r) => requestAnimationFrame(() => r()));
+                now = summary();
+                if (!now || now.session !== next.session) return;
+              }
+              if (located.generation === now.generation) {
+                row = located.rows[0];
+                break;
+              }
+            }
+          }
           if (summary()?.session !== next.session) return;
-          const row = located?.rows[0];
           if (row != null) {
             graph?.restore(row, view.offset);
             graph?.select(row, "keep", true);
@@ -1441,15 +1456,16 @@ export default function App() {
   /// Saves the git path from settings and checks it. A repository already open keeps the git it started with, so it is reopened.
   async function changeGitPath(path: string) {
     setGitPathDraft(path);
+    const current = summary();
+    // Flush unsaved edits before changing the git path so a failed flush leaves settings and the open session aligned.
+    if (current && !(await flushEdits())) return;
     setSettings("gitPath", path.trim());
     const before = gitInfo()?.path;
     const info = await locateGit();
-    const current = summary();
-    if (info?.found && info.path !== before && current) {
-      // Edits are saved through the session about to close, so first; if that fails, it stays open on the old git.
-      if (!(await flushEdits())) return;
-      await api.closeRepo(current.session).catch(() => null);
-      await open(current.path).catch(fail);
+    const openNow = summary();
+    if (info?.found && info.path !== before && current && openNow?.session === current.session) {
+      await api.closeRepo(openNow.session).catch(() => null);
+      await open(openNow.path).catch(fail);
     }
   }
 

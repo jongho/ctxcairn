@@ -767,6 +767,7 @@ export const ko = {
   "opkind.fileCreate": "파일 만들기",
   "opkind.fileRename": "파일 이름 바꾸기",
   "opkind.fileDelete": "파일 삭제",
+  "opkind.fileReplace": "파일에서 바꾸기",
   "opkind.worktreeAdd": "워크트리 만들기",
   "opkind.worktreeRemove": "워크트리 제거",
   "opkind.worktreePrune": "워크트리 정리",
@@ -858,6 +859,8 @@ export const ko = {
   "opkind.mergeContinue": "병합 (충돌 해결 뒤)",
   "opkind.rebaseContinue": "rebase 계속",
   "opkind.rebaseSkip": "rebase 건너뛰기",
+  "opkind.cherryPickContinue": "cherry-pick 계속",
+  "opkind.revertContinue": "revert 계속",
   "opkind.abort": "중단",
   "opkind.conflict": "충돌 해결",
 

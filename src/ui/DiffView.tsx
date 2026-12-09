@@ -267,9 +267,11 @@ export default function DiffView(props: Props) {
                   <button class="quiet" disabled={busy()} onClick={() => apply("stage", hunkLines(p.hunk))}>
                     {t("work.stageHunk")}
                   </button>
-                  <button class="quiet danger-text" disabled={busy()} onClick={() => apply("discard", hunkLines(p.hunk))}>
-                    {t("work.discardHunk")}
-                  </button>
+                  <Show when={props.status !== "?"}>
+                    <button class="quiet danger-text" disabled={busy()} onClick={() => apply("discard", hunkLines(p.hunk))}>
+                      {t("work.discardHunk")}
+                    </button>
+                  </Show>
                 </>
               }
             >
@@ -325,9 +327,11 @@ export default function DiffView(props: Props) {
                     <button disabled={busy()} onClick={() => apply("stage", pickedLines())}>
                       {t("work.stageLines", { count: picked().size })}
                     </button>
-                    <button class="secondary" disabled={busy()} onClick={() => apply("discard", pickedLines())}>
-                      {t("work.discardLines", { count: picked().size })}
-                    </button>
+                    <Show when={props.status !== "?"}>
+                      <button class="secondary" disabled={busy()} onClick={() => apply("discard", pickedLines())}>
+                        {t("work.discardLines", { count: picked().size })}
+                      </button>
+                    </Show>
                   </>
                 }
               >

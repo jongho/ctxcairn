@@ -788,6 +788,7 @@ export const en: Messages = {
   "opkind.fileCreate": "Create file",
   "opkind.fileRename": "Rename file",
   "opkind.fileDelete": "Delete file",
+  "opkind.fileReplace": "Replace in files",
   "opkind.worktreeAdd": "Create worktree",
   "opkind.worktreeRemove": "Remove worktree",
   "opkind.worktreePrune": "Prune worktrees",
@@ -880,6 +881,8 @@ export const en: Messages = {
   "opkind.mergeContinue": "Merge (after resolving)",
   "opkind.rebaseContinue": "Continue rebase",
   "opkind.rebaseSkip": "Skip in rebase",
+  "opkind.cherryPickContinue": "Continue cherry-pick",
+  "opkind.revertContinue": "Continue revert",
   "opkind.abort": "Abort",
   "opkind.conflict": "Resolve conflict",
 
