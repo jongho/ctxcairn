@@ -3697,7 +3697,7 @@ button.tree-refresh.turning .icon {
   -webkit-user-select: text;
 }
 
-/* Font preview: a bar of controls, then samples, a waterfall of sizes, and the info card. */
+/* Font preview: a bar of controls, then the info card, samples, and a waterfall of sizes. */
 .font-view {
   flex: 1;
   min-height: 0;
@@ -3747,6 +3747,10 @@ button.tree-refresh.turning .icon {
   padding: 16px 20px 24px;
 }
 
+.font-card {
+  margin-bottom: 20px;
+}
+
 .font-samples p {
   margin: 0 0 0.3em;
   line-height: 1.3;
@@ -3754,7 +3758,7 @@ button.tree-refresh.turning .icon {
 }
 
 .font-waterfall {
-  margin: 20px 0 24px;
+  margin: 20px 0 0;
   border-top: 1px solid var(--border);
 }
 
