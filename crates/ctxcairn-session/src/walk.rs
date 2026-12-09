@@ -1,8 +1,9 @@
 //! Walking and searching a folder without git: what edit mode uses in a folder git doesn't manage.
 //!
-//! The same files are left out as git would leave out: `.gitignore` files at every level (with `!` rules), the global
-//! excludes file, and `.ignore`. `.git` folders are never entered, and neither is a folder holding its own repository,
-//! the way `git grep` and `git ls-files` don't look inside one.
+//! The same files are left out as git would leave out: `.gitignore` files at every level from the top down (with `!`
+//! rules) and the global excludes file. `.gitignore` files above the top don't count, as no repository holds them, and
+//! neither does `.ignore`, which git doesn't read. `.git` folders are never entered, and neither is a folder holding its
+//! own repository, the way `git grep` and `git ls-files` don't look inside one.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,8 @@ use crate::dto::{GrepHit, GrepResult};
 pub(crate) fn walker(root: &Path, dir: &Path) -> WalkBuilder {
     let root = root.to_owned();
     let mut builder = WalkBuilder::new(dir);
+    // Global excludes are matched relative to this; by default it is the process's current folder.
+    builder.current_dir(root.clone());
     builder
         .hidden(false)
         .git_ignore(true)
@@ -26,8 +29,8 @@ pub(crate) fn walker(root: &Path, dir: &Path) -> WalkBuilder {
         .git_global(true)
         // Without this, `.gitignore` is only read inside a git repository, which a plain folder is not.
         .require_git(false)
-        .ignore(true)
-        .parents(true)
+        .ignore(false)
+        .parents(false)
         .follow_links(false)
         .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(move |entry| {
@@ -47,7 +50,9 @@ pub(crate) fn walker(root: &Path, dir: &Path) -> WalkBuilder {
 /// Which of `rels` (working-folder paths, `/`-separated) the `.gitignore` files above them exclude.
 pub(crate) fn ignored(root: &Path, rels: &[String]) -> HashSet<String> {
     let mut cache: HashMap<PathBuf, Option<Gitignore>> = HashMap::new();
-    let global = Gitignore::global().0;
+    // Rooted at the top: `Gitignore::global` roots its rules at the process's current folder, and matching a path
+    // outside its root panics.
+    let global = GitignoreBuilder::new(root).build_global().0;
     let mut out = HashSet::new();
     for rel in rels {
         let full = root.join(rel);

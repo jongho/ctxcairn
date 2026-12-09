@@ -247,6 +247,12 @@ pub(crate) fn rebase(manager: &Manager, w: &Workdir) {
         } else {
             continue;
         };
+        // Only within one repository's files: a folder below that holds a repository or worktree of its own is not
+        // the same working folder seen from higher up.
+        let (deep, shallow) = if theirs.starts_with(here) { (theirs, here) } else { (here, theirs) };
+        if deep.ancestors().take_while(|d| *d != shallow).any(|d| d.join(".git").exists()) {
+            continue;
+        }
         let target = file_of(&dir, &root, &path);
         if target.exists() {
             continue;

@@ -135,6 +135,11 @@ fn a_folder_becomes_a_repository_with_its_first_commit() {
 
     let again = dispatch(&manager, "repo_init", json!({ "path": plain.dir, "branch": "main" })).unwrap_err();
     assert_eq!(again.code, "bad-request");
+    let other = Plain::new("make-option");
+    let option = dispatch(&manager, "repo_init", json!({ "path": other.dir, "branch": "main", "remote": "  --mirror=fetch" })).unwrap_err();
+    assert_eq!(option.code, "bad-request", "a remote that reads as an option is refused");
+    assert!(!other.dir.join(".git").exists());
+    assert_eq!(again.code, "bad-request");
 }
 
 #[test]
