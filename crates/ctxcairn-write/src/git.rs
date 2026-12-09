@@ -291,9 +291,16 @@ impl Git {
             let mut guard = cancel.child.lock().unwrap_or_else(|e| e.into_inner());
             let Some(child) = guard.as_mut() else { break None };
             match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
+                // Cleared under the same lock: once reaped, its process id may be reused, and `cancel` must not kill that.
+                Ok(Some(status)) => {
+                    *guard = None;
+                    break Some(status);
+                }
                 Ok(None) => {}
-                Err(e) => return Err(GitError::Spawn(e.to_string())),
+                Err(e) => {
+                    *guard = None;
+                    return Err(GitError::Spawn(e.to_string()));
+                }
             }
         };
         *cancel.child.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -308,6 +315,14 @@ impl Git {
         let code = status.and_then(|s| s.code());
         if code == Some(0) {
             return Ok(Output { stdout, stderr: log });
+        }
+        // As in `run`: conflicts (`CONFLICT (content): …`) and hook output come on stdout. Show both.
+        let printed = String::from_utf8_lossy(&stdout);
+        if !printed.trim().is_empty() {
+            if !log.is_empty() && !log.ends_with('\n') {
+                log.push('\n');
+            }
+            log.push_str(&printed);
         }
         Err(GitError::Failed { args: redact(&args.join(" ")), code, output: redact(&log) })
     }

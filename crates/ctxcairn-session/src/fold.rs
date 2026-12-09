@@ -72,6 +72,20 @@ impl Needle {
     }
 
     pub fn is_match(&self, text: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        if self.case_sensitive {
+            return text.contains(self.query.as_str());
+        }
+        // `find` keeps a cluster index per character — many times the line's size. Most lines don't match at all, and
+        // the folded text (about the line's size) is enough to tell; only a possible match is checked in full.
+        if !text.is_ascii() {
+            let needle: String = self.folded.iter().collect();
+            if !fold(text).contains(&needle) {
+                return false;
+            }
+        }
         !self.find(text).is_empty()
     }
 

@@ -99,11 +99,23 @@ fn sides(session: &Session, path: &str, staged: bool) -> Api<Sides> {
         Ok(Sides {
             old: if untracked { Vec::new() } else { blob(git, &format!(":{path}")) },
             // For a deleted file the new side is empty.
-            new: std::fs::read(file).unwrap_or_default(),
+            new: working_bytes(&file),
             code: if untracked { 'A' } else { entry.code },
             old_path: None,
             untracked,
         })
+    }
+}
+
+/// A working file as git sees it: a symbolic link is its target path (what git stores), never the file it points to —
+/// which may be anywhere, even outside the repository. Anything else that isn't a plain file (a pipe) reads as empty.
+fn working_bytes(file: &std::path::Path) -> Vec<u8> {
+    match std::fs::symlink_metadata(file) {
+        Ok(m) if m.file_type().is_symlink() => {
+            std::fs::read_link(file).map(|t| t.to_string_lossy().replace('\\', "/").into_bytes()).unwrap_or_default()
+        }
+        Ok(m) if m.is_file() => std::fs::read(file).unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 

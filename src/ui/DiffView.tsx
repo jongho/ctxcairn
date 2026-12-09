@@ -5,7 +5,7 @@
 
 import { shortcutKey } from "../shortcuts";
 import { findFolded, holdsFolded } from "../fold";
-import { createEffect, createMemo, createResource, createSignal, Match, on, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, Match, on, Show, Switch, untrack } from "solid-js";
 import { api, type DiffLine, type FileDiffDto, isStale, workOwner, type WorkStatus } from "../api";
 import { formatBytes, type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
@@ -125,20 +125,23 @@ export default function DiffView(props: Props) {
       () => {
         setContextStep(0);
         setForce(false);
+        // A count like "6 / 2" would be left from the last file's search.
+        setHitAt(0);
       },
     ),
   );
 
+  const diffKey = stableKey(() => ({
+    session: props.session,
+    owner: owner(),
+    path: props.path,
+    context: context(),
+    force: force(),
+    staged: work()?.staged,
+    rev: work()?.rev ?? edited()?.rev,
+  }));
   const [diff] = createResource(
-    stableKey(() => ({
-      session: props.session,
-      owner: owner(),
-      path: props.path,
-      context: context(),
-      force: force(),
-      staged: work()?.staged,
-      rev: work()?.rev ?? edited()?.rev,
-    })),
+    diffKey,
     async (key) => {
       setTokens(undefined);
       // Line numbers differ per diff. Clear the selection when rereading.
@@ -151,9 +154,11 @@ export default function DiffView(props: Props) {
           : await api.workDiff(key.session, key.path, key.staged, key.context, key.force);
       // Show the body first and apply colors after.
       if (result.language) {
+        const asked = key;
         api
           .diffTokens(key.session, key.owner, key.path, key.context)
-          .then((r) => setTokens(r.hunks))
+          // Colors for a diff since replaced (another file, more context) would land on the wrong lines.
+          .then((r) => asked === untrack(diffKey) && setTokens(r.hunks))
           .catch((e) => {
             if (!isStale(e)) console.error("diff_tokens", e);
           });

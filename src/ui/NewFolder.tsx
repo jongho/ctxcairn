@@ -26,10 +26,16 @@ export default function NewFolder(props: {
       const { path } = await api.folderCreate(parent().trim(), name().trim());
       let made = false;
       if (repo()) {
-        // An empty folder: only the .gitignore, nothing worth a first commit yet.
-        const preview = await api.initPreview(path);
-        const result = await api.repoInit({ path, branch: preview.defaultBranch, templates: ["os"], ignore: [], identity: null, firstCommit: null, remote: null });
-        made = !!result.path;
+        try {
+          // An empty folder: only the .gitignore, nothing worth a first commit yet.
+          const preview = await api.initPreview(path);
+          const result = await api.repoInit({ path, branch: preview.defaultBranch, templates: ["os"], ignore: [], identity: null, firstCommit: null, remote: null });
+          made = !!result.path;
+        } catch (e) {
+          // The folder exists now, so trying again here would fail on "already exists": it opens as a plain folder,
+          // where it can still be made a repository.
+          props.onError(e);
+        }
       }
       props.onCreated(path, made, parent().trim());
     } catch (e) {
@@ -40,7 +46,7 @@ export default function NewFolder(props: {
   }
 
   return (
-    <div class="overlay" onClick={props.onClose}>
+    <div class="overlay" onClick={() => !busy() && props.onClose()}>
       <form
         class="dialog worktree-create"
         role="dialog"
@@ -50,7 +56,7 @@ export default function NewFolder(props: {
           e.preventDefault();
           void create();
         }}
-        onKeyDown={(e) => e.key === "Escape" && props.onClose()}
+        onKeyDown={(e) => e.key === "Escape" && !busy() && props.onClose()}
       >
         <h2>{t("newFolder.title")}</h2>
         <label class="init-field">

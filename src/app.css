@@ -1420,6 +1420,8 @@ code {
 }
 
 .pdf-box {
+  /* Pages' offsetTop is measured from here, as going to a page and the page number assume. */
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;

@@ -6,7 +6,7 @@ import { shortcutKey } from "../shortcuts";
 import { findFolded } from "../fold";
 import { batch, createEffect, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, createMemo } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { api, type BinaryInfo, type FileInfo, type FileKey, type LineMark } from "../api";
+import { api, type BinaryInfo, type FileInfo, type FileKey, isStale, type LineMark } from "../api";
 import { encodingChoices, formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
 import FontView from "./FontView";
@@ -119,18 +119,27 @@ export default function FileView(props: Props) {
   }
 
   let searchTimer: number | undefined;
+  /// Counts searches, so an answer that comes after a newer search's (or after the file changed) is dropped.
+  let searchRun = 0;
   function search(text: string) {
     setQuery(text);
     window.clearTimeout(searchTimer);
+    const run = ++searchRun;
     // Wait briefly so a large file isn't scanned on every keystroke.
     searchTimer = window.setTimeout(async () => {
-      const result = text ? await api.fileSearch(props.session, key(), text) : { lines: [] };
-      setHits(result.lines);
+      let lines: number[] = [];
+      try {
+        if (text) lines = (await api.fileSearch(props.session, key(), text)).lines;
+      } catch (e) {
+        if (!isStale(e)) console.error("file_search", e);
+      }
+      if (run !== searchRun) return;
+      setHits(lines);
       setHitAt(0);
-      if (result.lines.length) view?.scrollToLine(result.lines[0]);
+      if (lines.length) view?.scrollToLine(lines[0]);
     }, 150);
   }
-  onCleanup(() => window.clearTimeout(searchTimer));
+  onCleanup(() => (window.clearTimeout(searchTimer), searchRun++));
 
   function step(by: number) {
     const all = hits();
@@ -140,7 +149,7 @@ export default function FileView(props: Props) {
     view?.scrollToLine(all[next]);
   }
 
-  const hitSet = () => new Set(hits());
+  const hitSet = createMemo(() => new Set(hits()));
   const currentHit = () => hits()[hitAt()];
   /// Position of the search term. Only the first in a line is highlighted.
   const markOf = (text: string): [number, number] | undefined => findFolded(text, query());
@@ -238,7 +247,7 @@ export default function FileView(props: Props) {
                                   markClass="found"
                                 />
                                 <Show when={l().cut > 0}>
-                                  <span class="dim"> {t("file.cut", { bytes: formatNumber(l().cut) })}</span>
+                                  <span class="dim"> {t("file.cut", { count: formatNumber(l().cut) })}</span>
                                 </Show>
                               </>
                             )}

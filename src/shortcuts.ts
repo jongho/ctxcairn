@@ -34,7 +34,7 @@ export const SHORTCUTS = {
   sidebar: { keys: [`${MOD}B`], label: "cmd.toggleSidebar" },
   undo: { keys: [`${MOD}Z`], aria: [`${ARIA_MOD}+Z`], label: "cmd.undo" },
   redo: { keys: [`${MOD}${SHIFT}Z`], aria: [`${ARIA_MOD}+Shift+Z`], label: "cmd.redo" },
-  zoom: { keys: [`${MOD}+`, `${MOD}−`, `${MOD}0`], aria: [`${ARIA_MOD}++`, `${ARIA_MOD}+-`, `${ARIA_MOD}+0`], label: "settings.zoom" },
+  zoom: { keys: [`${MOD}+`, `${MOD}−`, `${MOD}0`], aria: [`${ARIA_MOD}+Plus`, `${ARIA_MOD}+-`, `${ARIA_MOD}+0`], label: "settings.zoom" },
   escape: { keys: ["Esc"], label: "keys.escape" },
   search: { keys: [`${MOD}F`], aria: [`${ARIA_MOD}+F`], label: "cmd.search" },
   gitOpen: { keys: [`${MOD}P`], label: "cmd.open" },

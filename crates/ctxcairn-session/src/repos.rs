@@ -178,10 +178,15 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
         }
         *job = Some(cancel.clone());
     }
+    let mut op = None;
     let envs = match (manager.broker.as_ref(), std::env::current_exe()) {
         (Some(broker), Ok(exe)) => {
-            broker.begin();
-            broker.env(&manager.helper_or(exe))
+            let id = broker.begin();
+            op = Some(id);
+            let mut envs = broker.env(&manager.helper_or(exe));
+            let (key, value) = ctxcairn_write::askpass::Broker::op_env(id);
+            envs.push((key, value));
+            envs
         }
         _ => Vec::new(),
     };
@@ -197,22 +202,26 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
         }
     });
     *manager.clone_job.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    if let Some(broker) = &manager.broker {
-        broker.cancel_all();
+    if let (Some(broker), Some(op)) = (&manager.broker, op) {
+        broker.cancel_all(op);
     }
-    match result {
+    let finished = match result {
         Ok(_) => json(target.to_string_lossy()),
         Err(e) => {
             let error = classify(e);
             if error.code == "auth"
-                && let Some(broker) = &manager.broker
+                && let (Some(broker), Some(op)) = (&manager.broker, op)
             {
-                broker.forget_used();
+                broker.forget_used(op);
             }
             // git removes a half-cloned folder by itself. If one remains it is left alone — we don't delete things.
             Err(ApiError::new(error.code, redact(&error.message)))
         }
+    };
+    if let (Some(broker), Some(op)) = (&manager.broker, op) {
+        broker.end(op);
     }
+    finished
 }
 
 /// Commands that run without a session. `None` if the command isn't one of these.
