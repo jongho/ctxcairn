@@ -29,6 +29,10 @@ fn a_repository_git_does_not_trust_is_told_apart_from_a_missing_folder() {
     let opened = dispatch(&manager, "open_repo", json!({ "path": fixture.dir })).unwrap();
     let error = dispatch(&manager, "status", json!({ "session": opened["session"] })).unwrap_err();
     assert_eq!(error.code, "unsafe-repository", "{}", error.message);
+    // Still a repository: it is never quietly shown as a plain folder, though the user may ask for that.
+    assert_eq!(opened["kind"], "repo");
+    let folder = dispatch(&manager, "open_repo", json!({ "path": fixture.dir, "asFolder": true })).unwrap();
+    assert_eq!(folder["kind"], "folder");
 
     // SAFETY: as above.
     unsafe { std::env::remove_var("GIT_TEST_ASSUME_DIFFERENT_OWNER") };

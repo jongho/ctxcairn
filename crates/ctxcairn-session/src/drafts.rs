@@ -222,6 +222,51 @@ pub fn paths(manager: &Manager, w: &Workdir) -> Api<Value> {
     json(found)
 }
 
+/// Moves drafts kept for another working folder that holds the same files to this one: a subfolder opened on its own
+/// earlier (folder mode) and now opened as part of its repository, or the other way round. Otherwise unsaved edits
+/// would wait under a folder the user may never open in that way again. A draft already kept here wins.
+pub(crate) fn rebase(manager: &Manager, w: &Workdir) {
+    let Some(dir) = manager.draft_dir() else { return };
+    let Ok(root) = root_of(w) else { return };
+    let here = Path::new(&root);
+    let _guard = DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for (file, _, _) in all(&dir) {
+        let Some(head) = read_head(&file) else { continue };
+        let theirs = Path::new(&head.root);
+        if theirs == here {
+            continue;
+        }
+        let slashed = |rel: &Path| rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+        // Kept for a folder inside this one: the path gains that folder's place. Kept for a folder above this one: only
+        // the files in this one come along, without it.
+        let path = if let Ok(rel) = theirs.strip_prefix(here) {
+            format!("{}/{}", slashed(rel), head.path)
+        } else if let Ok(rel) = here.strip_prefix(theirs) {
+            let Some(path) = head.path.strip_prefix(&format!("{}/", slashed(rel))) else { continue };
+            path.to_owned()
+        } else {
+            continue;
+        };
+        let target = file_of(&dir, &root, &path);
+        if target.exists() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&file) else { continue };
+        let Some(newline) = bytes.iter().position(|b| *b == b'\n') else { continue };
+        let moved = Head { root: root.clone(), path, ..head };
+        let Ok(line) = serde_json::to_string(&moved) else { continue };
+        let mut out = line.into_bytes();
+        out.extend_from_slice(&bytes[newline..]);
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!("rebase-{}-{seq}.tmp", std::process::id()));
+        if std::fs::write(&temp, &out).and_then(|()| std::fs::rename(&temp, &target)).is_ok() {
+            let _ = std::fs::remove_file(&file);
+        } else {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+}
+
 /// How much the drafts of every repository take, for Settings.
 pub fn usage(manager: &Manager) -> Api<Value> {
     let files = manager.draft_dir().map(|dir| all(&dir)).unwrap_or_default();

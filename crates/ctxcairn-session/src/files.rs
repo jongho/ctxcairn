@@ -32,6 +32,15 @@ impl OpenFile {
             None => Source::Worktree,
         };
         let blob = blob::read(repo, &source, &key.path)?;
+        Ok(Self::from_blob(key, blob))
+    }
+
+    /// A file of a plain folder (folder mode), as it is now. There is no history to read from.
+    pub fn load_folder(root: &std::path::Path, key: &FileKey) -> ctxcairn_read::Result<Self> {
+        Ok(Self::from_blob(key, blob::read_worktree(root, &key.path)?))
+    }
+
+    fn from_blob(key: &FileKey, blob: blob::Blob) -> Self {
         let mut file = Self {
             key: key.clone(),
             kind: blob.kind.clone(),
@@ -103,7 +112,7 @@ impl OpenFile {
             }
             _ => {}
         }
-        Ok(file)
+        file
     }
 }
 

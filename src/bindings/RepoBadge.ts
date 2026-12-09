@@ -36,4 +36,8 @@ changes: number, ahead: number, behind: number,
 /**
  * The main worktree's folder when `path` is a linked worktree, so the list can fold it into that entry.
  */
-main: string | null, };
+main: string | null, 
+/**
+ * A folder that is no repository (nor inside one): it opens in folder mode. `ok` is true.
+ */
+folder: boolean, };

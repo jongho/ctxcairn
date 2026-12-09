@@ -603,7 +603,7 @@ export default function App() {
         // The selected commit was filtered out. While filtering by text, go to the first match, as search does.
         setSelected(undefined);
         setFile(undefined);
-        if (narrowing() && next.rows > 0) graph?.select(0, "center");
+        if (narrowing() && (next.rows ?? 0) > 0) graph?.select(0, "center");
       }
     }
     if (query() && searchMode() === "find") void search(query());
@@ -1832,8 +1832,8 @@ export default function App() {
               </span>
               <span class="pill" classList={{ idle: !isFiltered() }}>
                 {isFiltered()
-                  ? t("filter.active", { rows: formatNumber(s().rows), commits: formatNumber(s().commits) })
-                  : t("filter.total", { commits: formatNumber(s().commits) })}
+                  ? t("filter.active", { rows: formatNumber(s().rows ?? 0), commits: formatNumber(s().commits ?? 0) })
+                  : t("filter.total", { commits: formatNumber(s().commits ?? 0) })}
               </span>
               <button class="quiet" disabled={hiddenRefs().length === 0} title={t("refs.showAllHint")} onClick={() => void applyView([], s().filter)}>
                 {hiddenRefs().length ? t("refs.showHidden", { count: formatNumber(hiddenRefs().length) }) : t("refs.noneHidden")}
@@ -2135,7 +2135,7 @@ export default function App() {
             {/* Both modes share the bottom bar — the zoom buttons must be in the same spot in every mode. */}
             <footer class="hud">
               <span title={s().path}>{s().name}</span>
-              <span>{t(s().loading ? "hud.loading" : "hud.commits", { count: formatNumber(s().commits) })}</span>
+              <span>{t(s().loading ? "hud.loading" : "hud.commits", { count: formatNumber(s().commits ?? 0) })}</span>
               <span title={`refs ${s().refsMs.toFixed(1)} · walk ${s().walkMs.toFixed(1)} · topo ${s().topoMs.toFixed(1)} · filter ${s().filterMs.toFixed(1)} · layout ${s().layoutMs.toFixed(1)}`}>
                 {t("hud.open", { ms: s().totalMs.toFixed(1) })}
               </span>

@@ -4,6 +4,16 @@ import type { RefDto } from "./RefDto";
 
 export type Summary = { session: number, 
 /**
+ * `repo`, or `folder`: a folder git doesn't manage, for edit mode only. A folder has no history, so its
+ * commit, row, and lane counts are None and its refs empty.
+ */
+kind: string, 
+/**
+ * The folder that was asked for, relative to `path` and `/`-separated, when it lies inside the repository that
+ * opened instead.
+ */
+openedFrom: string | null, 
+/**
  * Incremented whenever the graph changes. Row numbers are only meaningful within the same generation.
  */
 generation: number, path: string, 
@@ -28,14 +38,14 @@ linked: boolean,
  */
 repoName: string, 
 /**
- * Commit count before filtering. While `loading`, the commits read so far.
+ * Commit count before filtering. While `loading`, the commits read so far. None for a folder.
  */
-commits: number, 
+commits: number | null, 
 /**
  * Older history is still being read. More rows are added below, and `RepoChanged` reports each step.
  */
 loading: boolean, 
 /**
- * Number of rows on screen (after filtering).
+ * Number of rows on screen (after filtering). None for a folder.
  */
-rows: number, maxLanes: number, refs: Array<RefDto>, filter: Filter, refsMs: number, walkMs: number, topoMs: number, layoutMs: number, filterMs: number, totalMs: number, };
+rows: number | null, maxLanes: number | null, refs: Array<RefDto>, filter: Filter, refsMs: number, walkMs: number, topoMs: number, layoutMs: number, filterMs: number, totalMs: number, };

@@ -88,7 +88,9 @@ fn badges_are_read_without_opening_a_session() {
     assert_eq!((badges[0]["ok"].as_bool(), badges[0]["branch"].as_str(), badges[0]["changes"].as_u64()), (Some(true), Some("main"), Some(0)));
     assert_eq!((badges[1]["branch"].as_str(), badges[1]["changes"].as_u64()), (Some("work"), Some(2)));
     assert_eq!(badges[2]["ok"], false);
-    assert_eq!(badges[3]["ok"], false);
+    // A folder that is no repository opens in folder mode, so it isn't a failure either.
+    assert_eq!((badges[3]["ok"].as_bool(), badges[3]["folder"].as_bool()), (Some(true), Some(true)), "{}", badges[3]);
+    assert_eq!(badges[0]["folder"], false);
     assert_eq!((badges[4]["ok"].as_bool(), badges[4]["bare"].as_bool(), badges[4]["branch"].as_str()), (Some(true), Some(true), Some("main")));
     assert_eq!(badges[0]["bare"], false);
     assert!(dispatch(&manager, "open_sessions", json!({})).unwrap().as_array().unwrap().is_empty(), "no sessions are opened");

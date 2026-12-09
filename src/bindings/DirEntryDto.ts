@@ -15,4 +15,8 @@ ignored: boolean,
 /**
  * The folder is another worktree of the repository: its absolute path, so the UI can offer to open it.
  */
-worktree: string | null, };
+worktree: string | null, 
+/**
+ * The folder holds a repository of its own (and isn't a worktree of this one).
+ */
+repo: boolean, };
