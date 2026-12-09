@@ -316,15 +316,17 @@ export default function Repos(props: {
     setSettings("repos", (r) => r.path === path, patch);
   const remove = (path: string) => setSettings("repos", (list) => list.filter((r) => r.path !== path));
 
-  /// Moves `from` to `to`'s position. If the groups differ, it joins that group.
+  /// Moves `from` to `to`'s position: dragged down, it goes after `to`; dragged up, before it — so it can reach the
+  /// row just below and the last place. If the groups differ, it joins that group.
   function move(from: string, to: string) {
     if (from === to) return;
     setSettings("repos", (list) => {
       const moving = list.find((r) => r.path === from);
       const dest = list.find((r) => r.path === to);
       if (!moving || !dest) return list;
+      const down = list.indexOf(moving) < list.indexOf(dest);
       const rest = list.filter((r) => r.path !== from);
-      const index = rest.findIndex((r) => r.path === to);
+      const index = rest.findIndex((r) => r.path === to) + (down ? 1 : 0);
       rest.splice(index, 0, { ...moving, group: dest.group });
       return rest;
     });

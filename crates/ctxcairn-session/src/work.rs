@@ -242,16 +242,36 @@ fn summarize(paths: &[String]) -> String {
 
 #[derive(Deserialize)]
 pub struct PathsIn {
+    #[serde(default)]
     paths: Vec<String>,
+    /// Every entry of the list, not only the ones sent to the screen (which stops at `MAX_ENTRIES`).
+    #[serde(default)]
+    all: bool,
 }
 
-/// Paths as git arguments. `--literal-pathspecs` makes names containing `*` or `:` be taken literally.
-fn with_paths<'a>(head: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
-    let mut args = vec!["--literal-pathspecs"];
-    args.extend_from_slice(head);
-    args.push("--");
-    args.extend(paths.iter().map(String::as_str));
-    args
+/// Characters of paths per git run. Windows starts a program with at most 32,767 characters of command line; a long
+/// list is split into several runs well below that.
+const ARGS_PER_RUN: usize = 16_000;
+
+/// Runs `head` on `paths`, in as many runs as the list needs. `--literal-pathspecs` makes names containing `*` or `:` be
+/// taken literally.
+fn run_paths(git: &Git, head: &[&str], paths: &[String]) -> Api<()> {
+    let mut start = 0;
+    while start < paths.len() {
+        let mut end = start;
+        let mut length = 0;
+        while end < paths.len() && (end == start || length + paths[end].len() < ARGS_PER_RUN) {
+            length += paths[end].len() + 1;
+            end += 1;
+        }
+        let mut args = vec!["--literal-pathspecs"];
+        args.extend_from_slice(head);
+        args.push("--");
+        args.extend(paths[start..end].iter().map(String::as_str));
+        git.run(&args, None).map_err(git_error)?;
+        start = end;
+    }
+    Ok(())
 }
 
 fn checked(paths: &[String]) -> Api<()> {
@@ -261,25 +281,43 @@ fn checked(paths: &[String]) -> Api<()> {
     Ok(())
 }
 
-pub fn stage(session: &Session, input: PathsIn) -> Api<Value> {
-    checked(&input.paths)?;
+/// The paths an "all" request means: every entry of the lists, with a rename's old path too.
+fn all_paths<'a>(lists: impl IntoIterator<Item = &'a Vec<status::Entry>>) -> Vec<String> {
+    let mut paths: Vec<String> =
+        lists.into_iter().flatten().flat_map(|e| std::iter::once(e.path.clone()).chain(e.old_path.clone())).collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+pub fn stage(session: &Session, mut input: PathsIn) -> Api<Value> {
     let git = runner(session)?;
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    if input.all {
+        // Conflicted files stay out: staging one marks it resolved.
+        let now = status::read(git).map_err(git_error)?;
+        input.paths = all_paths([&now.unstaged, &now.untracked]);
+    }
+    checked(&input.paths)?;
     let before = Before::take(git);
     // -A is needed so deletions of removed files are staged too.
-    git.run(&with_paths(&["add", "-A"], &input.paths), None).map_err(git_error)?;
+    run_paths(git, &["add", "-A"], &input.paths)?;
     record(session, "stage", &input.paths, before, false, summarize(&input.paths));
     status(session)
 }
 
-pub fn unstage(session: &Session, input: PathsIn) -> Api<Value> {
-    checked(&input.paths)?;
+pub fn unstage(session: &Session, mut input: PathsIn) -> Api<Value> {
     let git = runner(session)?;
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    if input.all {
+        let now = status::read(git).map_err(git_error)?;
+        input.paths = all_paths([&now.staged]);
+    }
+    checked(&input.paths)?;
     let before = Before::take(git);
     // With no commits there's no HEAD to go back to, so it's done by removing from the index.
     let head: &[&str] = if before.head.is_some() { &["restore", "--staged"] } else { &["rm", "--cached", "-q"] };
-    git.run(&with_paths(head, &input.paths), None).map_err(git_error)?;
+    run_paths(git, head, &input.paths)?;
     record(session, "unstage", &input.paths, before, false, summarize(&input.paths));
     status(session)
 }
@@ -294,10 +332,10 @@ pub fn discard(session: &Session, input: PathsIn) -> Api<Value> {
     let (untracked, tracked): (Vec<String>, Vec<String>) =
         input.paths.iter().cloned().partition(|p| all.untracked.iter().any(|e| &e.path == p));
     if !tracked.is_empty() {
-        git.run(&with_paths(&["restore", "--worktree"], &tracked), None).map_err(git_error)?;
+        run_paths(git, &["restore", "--worktree"], &tracked)?;
     }
     if !untracked.is_empty() {
-        git.run(&with_paths(&["clean", "-f", "-q"], &untracked), None).map_err(git_error)?;
+        run_paths(git, &["clean", "-f", "-q"], &untracked)?;
     }
     record(session, "discard", &input.paths, before, true, summarize(&input.paths));
     status(session)

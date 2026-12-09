@@ -316,3 +316,33 @@ fn crlf_and_cp949_files_keep_their_bytes_through_a_resolution() {
     r.call("conflict_resolve", json!({ "path": "win.txt", "token": file["token"], "choices": [{ "pick": "text", "text": "값 = 23" }] })).unwrap();
     assert_eq!(std::fs::read(r.fixture.dir.join("win.txt")).unwrap(), cp949("a\r\n# = 23\r\nc\r\n"));
 }
+
+#[test]
+fn conflicts_read_at_the_same_time_keep_their_own_contents() {
+    let r = open("m-parallel");
+    r.write("other.txt", BASE);
+    r.fixture.git(&["add", "other.txt"]);
+    r.fixture.git(&["commit", "-q", "-m", "other"]);
+    r.fixture.git(&["switch", "-q", "-C", "side"]);
+    r.write("digits.txt", &BASE.replace("five", "FIVE-side"));
+    r.write("other.txt", &BASE.replace("two", "TWO-side"));
+    r.fixture.git(&["commit", "-qam", "side"]);
+    r.fixture.git(&["switch", "-q", "main"]);
+    r.write("digits.txt", &BASE.replace("five", "FIVE-main"));
+    r.write("other.txt", &BASE.replace("two", "TWO-main"));
+    r.fixture.git(&["commit", "-qam", "main"]);
+    r.call("merge", json!({ "name": "side" })).unwrap();
+    let r = &r;
+    std::thread::scope(|scope| {
+        for (path, mark) in [("digits.txt", "FIVE"), ("other.txt", "TWO")] {
+            scope.spawn(move || {
+                for _ in 0..20 {
+                    let file = r.call("conflict_file", json!({ "path": path })).unwrap();
+                    let text = file["segments"].to_string();
+                    assert!(text.contains(&format!("{mark}-main")) && text.contains(&format!("{mark}-side")), "{path}: {text}");
+                }
+            });
+        }
+    });
+    assert!(!r.fixture.dir.join(".git/ctxcairn/tmp").read_dir().is_ok_and(|mut d| d.next().is_some()), "temporary files are removed");
+}
