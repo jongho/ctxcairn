@@ -590,6 +590,19 @@ button.link:active:not(:disabled),
   -webkit-user-select: text;
 }
 
+/* A repository of its own picked in the changes list: what it is, and buttons to open or ignore it. */
+.nested-notice {
+  max-width: 640px;
+}
+
+.nested-notice p {
+  margin: 6px 0 10px;
+}
+
+.nested-notice .row {
+  gap: 8px;
+}
+
 .notice.error {
   color: var(--danger-fg);
   background: var(--danger-bg);

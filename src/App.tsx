@@ -279,6 +279,8 @@ export default function App() {
     "lock-held": "error.lockHeld",
     "holds-worktree": "error.holdsWorktree",
     "unsafe-repository": "error.unsafeRepository",
+    "nested-repository": "error.nestedRepository",
+    submodule: "error.submodule",
     busy: "error.busy",
     changed: "error.changed",
     "no-worktree": "error.noWorktree",
@@ -457,6 +459,37 @@ export default function App() {
     const p = (n: number) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   };
+
+  /// Opens a repository inside the open one (a submodule or one of its own), given relative to the working folder.
+  function openNested(rel: string) {
+    const root = repoPath();
+    if (root) void open(`${root.replace(/[\\/]+$/, "")}/${rel.replace(/\/+$/, "")}`);
+  }
+
+  /// What the changes list shows for a repository of its own inside this one: it has no diff, only ways out.
+  const NestedRepoNotice = (p: { path: string }) => (
+    <div class="notice nested-notice">
+      <strong>{t("work.nestedRepoTitle")}</strong>
+      <p>{t("work.nestedRepoBody", { path: p.path })}</p>
+      <div class="row">
+        <button class="secondary" onClick={() => openNested(p.path)}>
+          {t("folder.openNested")}
+        </button>
+        <button
+          class="secondary"
+          onClick={async () => {
+            try {
+              adoptWork(await api.ignoreNested(sessionId()!, p.path));
+            } catch (e) {
+              fail(e);
+            }
+          }}
+        >
+          {t("work.ignoreNested")}
+        </button>
+      </div>
+    </div>
+  );
 
   /// Opens a file in edit mode.
   function openInEdit(path: string) {
@@ -2313,6 +2346,7 @@ export default function App() {
                             selected={workFile()}
                             onSelect={(f) => batch(() => (setWorkFile(f), setBottomClosed(false)))}
                             onOpenInEdit={openInEdit}
+                            onOpenNested={openNested}
                             onStatus={adoptWork}
                             onCommitted={async () => {
                               // Swap in the graph so the new commit is at the top.
@@ -2382,6 +2416,7 @@ export default function App() {
                           // Reactive, not an `if` run once: picking a conflicted file after a changed one (or back)
                           // must swap the view, and this callback isn't rerun while some file stays picked.
                           return (
+                            <Show when={!entry()?.nestedRepo} fallback={<NestedRepoNotice path={f().path} />}>
                             <Show
                               when={entry()?.code === "U"}
                               fallback={
@@ -2405,6 +2440,7 @@ export default function App() {
                                 onResult={(result) => void adoptOp(result)}
                                 onError={fail}
                               />
+                            </Show>
                             </Show>
                           );
                         }}

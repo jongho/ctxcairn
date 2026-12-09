@@ -15,6 +15,13 @@ pub struct Entry {
     pub old_path: Option<String>,
     /// `A` added · `M` modified · `D` deleted · `R` renamed · `C` copied · `T` type changed · `?` untracked · `U` conflicted
     pub code: char,
+    /// For a submodule (gitlink, mode 160000), the `sub` field of the porcelain v2 record: `S` followed by `C` (the commit
+    /// it points to changed), `M` (tracked files inside changed), and `U` (untracked files inside), each `.` if not.
+    pub submodule: Option<String>,
+    /// An untracked folder holding a repository of its own. With `--untracked-files=all` git lists every untracked file
+    /// on its own and stops only at such a folder, which it gives as one entry ending in `/`. Staging it would record
+    /// the folder as a gitlink, and `git clean -f` leaves it alone, so neither may be done to it.
+    pub nested_repo: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -116,7 +123,7 @@ pub fn parse(raw: &[u8]) -> Status {
             Some('1') => {
                 let fields: Vec<&str> = record.splitn(9, ' ').collect();
                 if fields.len() == 9 {
-                    push(&mut status, fields[1], fields[8].to_owned(), None);
+                    push(&mut status, fields[1], fields[2], fields[8].to_owned(), None);
                 }
             }
             // "2 XY sub mH mI mW hH hI score path" is followed by the old path separately.
@@ -124,19 +131,31 @@ pub fn parse(raw: &[u8]) -> Status {
                 let fields: Vec<&str> = record.splitn(10, ' ').collect();
                 let old = records.next();
                 if fields.len() == 10 {
-                    push(&mut status, fields[1], fields[9].to_owned(), old);
+                    push(&mut status, fields[1], fields[2], fields[9].to_owned(), old);
                 }
             }
             Some('u') => {
                 let fields: Vec<&str> = record.splitn(11, ' ').collect();
                 if fields.len() == 11 {
-                    status.conflicted.push(Entry { path: fields[10].to_owned(), old_path: None, code: 'U' });
+                    status.conflicted.push(Entry {
+                        path: fields[10].to_owned(),
+                        old_path: None,
+                        code: 'U',
+                        submodule: None,
+                        nested_repo: false,
+                    });
                 }
             }
             // `? path`; a record cut short (`?` alone) is skipped rather than sliced past its end.
             Some('?') => {
                 if let Some(path) = record.strip_prefix("? ").filter(|p| !p.is_empty()) {
-                    status.untracked.push(Entry { path: path.to_owned(), old_path: None, code: '?' });
+                    status.untracked.push(Entry {
+                        path: path.to_owned(),
+                        old_path: None,
+                        code: '?',
+                        submodule: None,
+                        nested_repo: path.ends_with('/'),
+                    });
                 }
             }
             _ => {}
@@ -146,15 +165,23 @@ pub fn parse(raw: &[u8]) -> Status {
 }
 
 /// In `XY`, X is the staged change and Y the working-folder change. `.` means unchanged.
-fn push(status: &mut Status, xy: &str, path: String, old_path: Option<String>) {
+/// `sub` is `N...` for anything but a submodule.
+fn push(status: &mut Status, xy: &str, sub: &str, path: String, old_path: Option<String>) {
     let mut codes = xy.chars();
     let (x, y) = (codes.next().unwrap_or('.'), codes.next().unwrap_or('.'));
+    let submodule = sub.starts_with('S').then(|| sub.to_owned());
     if x != '.' {
         // The old path of a rename concerns the staged side.
-        status.staged.push(Entry { path: path.clone(), old_path: old_path.clone().filter(|_| x == 'R' || x == 'C'), code: x });
+        status.staged.push(Entry {
+            path: path.clone(),
+            old_path: old_path.clone().filter(|_| x == 'R' || x == 'C'),
+            code: x,
+            submodule: submodule.clone(),
+            nested_repo: false,
+        });
     }
     if y != '.' {
-        status.unstaged.push(Entry { path, old_path: old_path.filter(|_| y == 'R' || y == 'C'), code: y });
+        status.unstaged.push(Entry { path, old_path: old_path.filter(|_| y == 'R' || y == 'C'), code: y, submodule, nested_repo: false });
     }
 }
 
@@ -181,6 +208,18 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
         assert_eq!(s.staged[2].old_path.as_deref(), Some("old name.txt"));
         assert_eq!(names(&s.conflicted), ["Ufight.txt"]);
         assert_eq!(names(&s.untracked), ["?한글.txt"]);
+    }
+
+    #[test]
+    fn submodules_and_nested_repositories() {
+        let raw = b"1 .M SCM. 160000 160000 160000 aaa aaa libs/foo\0\
+1 M. N... 100644 100644 100644 aaa bbb plain.txt\0\
+? vendor/other/\0\
+? notes.txt\0";
+        let s = parse(raw);
+        assert_eq!(s.unstaged[0].submodule.as_deref(), Some("SCM."));
+        assert_eq!(s.staged[0].submodule, None);
+        assert_eq!(s.untracked.iter().map(|e| (e.path.as_str(), e.nested_repo)).collect::<Vec<_>>(), [("vendor/other/", true), ("notes.txt", false)]);
     }
 
     #[test]
