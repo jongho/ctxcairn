@@ -70,6 +70,10 @@ pub fn read_worktree(root: &Path, path: &str) -> Result<Blob> {
         if !real.starts_with(&real_root) {
             return Err(format!("{path}: leaves the working tree through a symbolic link").into());
         }
+        // A link inside the folder (`l -> .git`) must not reach what the typed path may not name.
+        if real.strip_prefix(&real_root).is_ok_and(|rest| rest.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))) {
+            return Err(format!("{path}: paths inside `.git` are not handled").into());
+        }
         let size = std::fs::metadata(&real)?.len();
         if size > MAX_BYTES {
             // Read a small header sample so large binaries can still be identified without loading the whole file.

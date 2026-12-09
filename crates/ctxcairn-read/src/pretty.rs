@@ -5,10 +5,16 @@
 //! rewriting would turn `1.0` into `1` and mangle large numbers — and the viewer would think the file says that.
 
 const INDENT: &str = "  ";
+/// Deeper nesting is indented no further. Each line's padding grows with depth, so a small file of thousands of nested
+/// brackets would otherwise expand into gigabytes.
+const MAX_LEVELS: usize = 40;
+/// Past this the indented text isn't built — the file is shown as it is.
+const MAX_OUT: usize = 32 * 1024 * 1024;
+const TOO_LARGE: &str = "too large to indent";
 
 fn pad(out: &mut String, depth: usize) {
     out.push('\n');
-    for _ in 0..depth {
+    for _ in 0..depth.min(MAX_LEVELS) {
         out.push_str(INDENT);
     }
 }
@@ -22,6 +28,9 @@ pub fn json(source: &str) -> Result<String, String> {
     let mut just_opened = false;
     let mut stack: Vec<char> = Vec::new();
     while let Some(ch) = chars.next() {
+        if out.len() > MAX_OUT {
+            return Err(TOO_LARGE.to_owned());
+        }
         match ch {
             '"' => {
                 if just_opened {
@@ -211,12 +220,15 @@ pub fn xml(source: &str) -> Result<String, String> {
         if !out.is_empty() {
             out.push('\n');
         }
-        for _ in 0..depth {
+        for _ in 0..depth.min(MAX_LEVELS) {
             out.push_str(INDENT);
         }
         out.push_str(text);
     };
     while i < list.len() {
+        if out.len() > MAX_OUT {
+            return Err(TOO_LARGE.to_owned());
+        }
         match &list[i] {
             Piece::Text(text) => {
                 let trimmed = text.trim();
@@ -411,5 +423,15 @@ mod tests {
         assert!(out.lines().count() > 100_000);
         assert!(ms < 2000, "indenting 2 MB took {ms} ms");
         eprintln!("pretty json 2MB: {ms} ms");
+    }
+
+    #[test]
+    fn deep_nesting_stays_bounded() {
+        let source = format!("{}{}", "[".repeat(50_000), "]".repeat(50_000));
+        let out = json(&source).unwrap();
+        assert!(out.len() < source.len() * (2 * MAX_LEVELS + 4));
+        let xml_source = format!("{}{}", "<a>".repeat(20_000), "</a>".repeat(20_000));
+        let out = xml(&xml_source).unwrap();
+        assert!(out.len() < xml_source.len() * (2 * MAX_LEVELS + 4));
     }
 }
