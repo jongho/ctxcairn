@@ -32,6 +32,7 @@ import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./Repos";
 import { followCursor } from "./followCursor";
+import { modal } from "./dialogFocus";
 
 const ROW_H = 22;
 const AUTOSAVE_MS = 1500;
@@ -3010,7 +3011,7 @@ export default function EditMode(props: Props) {
 
       <Show when={quick()}>
         <div class="overlay" onClick={() => setQuick(false)}>
-          <div class="dialog palette quick-open" role="dialog" aria-label={t("edit.quickOpen")} onClick={(e) => e.stopPropagation()}>
+          <div ref={modal} class="dialog palette quick-open" role="dialog" aria-label={t("edit.quickOpen")} onClick={(e) => e.stopPropagation()}>
             <input
               type="text"
               placeholder={t("edit.quickOpenPlaceholder")}
@@ -3064,6 +3065,7 @@ export default function EditMode(props: Props) {
         {(request) => (
           <div class="overlay" onClick={() => setNaming(undefined)}>
             <form
+              ref={modal}
               class="dialog naming"
               role="dialog"
               aria-label={request().title}

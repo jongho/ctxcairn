@@ -14,6 +14,7 @@ import { copyText } from "./ContextMenu";
 import Icon from "./Icon";
 import { type RepoEntry, setSettings, settings } from "../settings";
 import { followCursor } from "./followCursor";
+import { modal } from "./dialogFocus";
 
 /// Counts as a match if the characters appear in order in the name. Higher scores for adjacent and earlier characters.
 export function fuzzy(text: string, query: string): number {
@@ -406,7 +407,7 @@ export default function Repos(props: {
 
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div ref={dialogBox} class="dialog repos" role="dialog" aria-label={t("repos.title")} onClick={(e) => e.stopPropagation()}>
+      <div ref={(e) => ((dialogBox = e), modal(e))} class="dialog repos" role="dialog" aria-label={t("repos.title")} onClick={(e) => e.stopPropagation()}>
         <input
           ref={box}
           class="repos-search"

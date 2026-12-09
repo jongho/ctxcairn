@@ -5,6 +5,7 @@ import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { type MessageKey, t } from "../i18n";
 import Icon, { type IconName } from "./Icon";
 import { followCursor } from "./followCursor";
+import { modal } from "./dialogFocus";
 
 export interface Command {
   title: MessageKey;
@@ -40,7 +41,7 @@ export default function Palette(props: { commands: Command[]; onClose: () => voi
 
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div class="palette" role="dialog" aria-label={t("app.palette")} onClick={(e) => e.stopPropagation()}>
+      <div ref={modal} class="palette" role="dialog" aria-label={t("app.palette")} onClick={(e) => e.stopPropagation()}>
         <input
           ref={input}
           type="text"
