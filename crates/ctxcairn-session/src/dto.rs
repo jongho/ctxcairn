@@ -47,6 +47,12 @@ pub struct RefDto {
 #[ts(export)]
 pub struct Summary {
     pub session: u32,
+    /// `repo`, or `folder`: a folder git doesn't manage, for edit mode only. A folder has no history, so its
+    /// commit, row, and lane counts are None and its refs empty.
+    pub kind: String,
+    /// The folder that was asked for, relative to `path` and `/`-separated, when it lies inside the repository that
+    /// opened instead.
+    pub opened_from: Option<String>,
     /// Incremented whenever the graph changes. Row numbers are only meaningful within the same generation.
     #[ts(type = "number")]
     pub generation: u64,
@@ -61,13 +67,13 @@ pub struct Summary {
     pub linked: bool,
     /// The repository's name: the main worktree's folder name, or the bare repository's.
     pub repo_name: String,
-    /// Commit count before filtering. While `loading`, the commits read so far.
-    pub commits: u32,
+    /// Commit count before filtering. While `loading`, the commits read so far. None for a folder.
+    pub commits: Option<u32>,
     /// Older history is still being read. More rows are added below, and `RepoChanged` reports each step.
     pub loading: bool,
-    /// Number of rows on screen (after filtering).
-    pub rows: u32,
-    pub max_lanes: u32,
+    /// Number of rows on screen (after filtering). None for a folder.
+    pub rows: Option<u32>,
+    pub max_lanes: Option<u32>,
     pub refs: Vec<RefDto>,
     pub filter: Filter,
     pub refs_ms: f64,
@@ -555,6 +561,8 @@ pub struct DirEntryDto {
     pub ignored: bool,
     /// The folder is another worktree of the repository: its absolute path, so the UI can offer to open it.
     pub worktree: Option<String>,
+    /// The folder holds a repository of its own (and isn't a worktree of this one).
+    pub repo: bool,
 }
 
 /// Target information for a symbolic link in the working folder.
@@ -649,7 +657,7 @@ pub struct LineMark {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct LineMarks {
-    /// `tracked` compared · `new` never-committed new file · `binary` · `too-large`
+    /// `tracked` compared · `new` never-committed new file · `binary` · `too-large` · `no-repository` (a plain folder)
     pub state: String,
     pub marks: Vec<LineMark>,
 }
@@ -843,6 +851,8 @@ pub struct RepoBadge {
     pub behind: u32,
     /// The main worktree's folder when `path` is a linked worktree, so the list can fold it into that entry.
     pub main: Option<String>,
+    /// A folder that is no repository (nor inside one): it opens in folder mode. `ok` is true.
+    pub folder: bool,
 }
 
 /// One line of the operation history.
@@ -954,6 +964,9 @@ pub enum EventDto {
     /// Another worktree of the repository switched branches, or a worktree was added or removed.
     #[serde(rename_all = "camelCase")]
     WorktreesChanged { session: u32 },
+    /// A folder open in folder mode became a repository (`git init` ran in it). Time to open it as one.
+    #[serde(rename_all = "camelCase")]
+    FolderBecameRepo { session: u32 },
     /// git is asking for a password. Show a dialog, then reply with `auth_answer` or `auth_cancel`.
     #[serde(rename_all = "camelCase")]
     AuthPrompt {

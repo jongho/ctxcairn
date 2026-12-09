@@ -202,10 +202,10 @@ pub struct PathIn {
 
 /// Sorts out paths git ignores. Runs git only once.
 fn ignored(w: &Workdir, paths: &[String]) -> HashSet<String> {
-    let Some(git) = w.git else { return HashSet::new() };
     if paths.is_empty() {
         return HashSet::new();
     }
+    let Some(git) = w.git else { return crate::walk::ignored(&w.root, paths) };
     let input = paths.join("\0");
     // `--no-index` is essential. Without it git scans the index for each path, which is very slow in large
     // repositories. The catch: tracked files matching ignore rules also come out as ignored — they're only dimmed,
@@ -287,7 +287,8 @@ pub fn dir_list(w: &Workdir, input: PathIn) -> Api<Value> {
             false
         };
         let worktree = if is_dir { nested.iter().find(|w| w.as_path() == item.entry_path).map(|w| w.display().to_string()) } else { None };
-        entries.push(DirEntryDto { name: item.name, path: item.path, dir: is_dir, symlink: item.symlink, ignored: false, worktree });
+        let repo = is_dir && worktree.is_none() && item.entry_path.join(".git").exists();
+        entries.push(DirEntryDto { name: item.name, path: item.path, dir: is_dir, symlink: item.symlink, ignored: false, worktree, repo });
     }
     // Asked without a trailing `/`: git still finds out a folder is one and applies folder-only rules, while a blank
     // line in a CRLF `.gitignore` (the usual checkout on Windows) becomes an empty rule that matches every path asked
@@ -965,7 +966,10 @@ pub fn text_write(w: &Workdir, input: WriteIn) -> Api<Value> {
 
 /// File names for quick open — tracked and untracked. Ignored ones are left out.
 pub fn file_names(w: &Workdir) -> Api<Value> {
-    let git = w.runner()?;
+    let Some(git) = w.git else {
+        let (names, truncated) = crate::walk::names(&w.root, MAX_NAMES, std::time::Duration::from_secs(2));
+        return json(serde_json::json!({ "names": names, "truncated": truncated }));
+    };
     let out = git.run(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"], None).map_err(classify)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut names: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();
@@ -989,10 +993,15 @@ pub struct GrepIn {
 }
 
 fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspecs: &[&str]) -> Api<GrepResult> {
-    let git = w.runner()?;
     if !dir.is_empty() {
         inside(w, dir)?;
     }
+    let Some(git) = w.git else {
+        // Without git, the only pathspecs used here (`:(icase)*.md` and the like) become an extension filter.
+        let extensions: Vec<String> = pathspecs.iter().filter_map(|p| p.strip_prefix(":(icase)*.")).map(str::to_lowercase).collect();
+        let options = crate::walk::GrepOptions { case_sensitive, dir: dir.trim_matches('/'), extensions: &extensions, max_bytes: MAX_EDIT_BYTES, max_hits: MAX_HITS };
+        return Ok(crate::walk::grep(&w.root, patterns, &options));
+    };
     let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F"];
     if !case_sensitive {
         args.push("-i");

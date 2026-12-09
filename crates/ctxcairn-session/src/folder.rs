@@ -1,0 +1,219 @@
+//! A folder git doesn't manage, open in folder mode: edit mode only, with no history, branches, or operation log.
+//!
+//! It is light: no graph is read and nothing is kept but the path. Edit-mode commands run on it through the same
+//! [`Workdir`] a repository hands out, with git absent, so files are listed and searched by walking the folder
+//! (`walk.rs`). When `git init` runs in it, the watcher sees `.git` appear and the UI reopens it as a repository.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::time::Duration;
+
+use notify::Watcher;
+
+use crate::dto::{Filter, Summary};
+use crate::session::{Emit, Event, folder_itself, is_read, is_touch, listed_in};
+use crate::workdir::Workdir;
+
+/// At most this many folders are watched. Past it the rest are left out (`watch_limited`) and the explorer rereads
+/// them when the window comes back or on refresh: on Linux every watched folder costs an inotify watch, and a plain
+/// folder can be as large as a home folder.
+pub(crate) const MAX_WATCHED: usize = 5000;
+
+pub struct FolderSession {
+    pub id: u32,
+    /// As opened.
+    pub path: PathBuf,
+    pub name: String,
+    pub writing: Mutex<()>,
+    pub(crate) open_file: Mutex<Option<crate::files::OpenFile>>,
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Some folders were left out of the watch because there were too many.
+    pub watch_limited: AtomicBool,
+}
+
+impl FolderSession {
+    pub(crate) fn new(id: u32, path: PathBuf) -> Self {
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        Self { id, path, name, writing: Mutex::new(()), open_file: Mutex::new(None), watcher: Mutex::new(None), watch_limited: AtomicBool::new(false) }
+    }
+
+    pub(crate) fn workdir(&self) -> Workdir<'_> {
+        Workdir { root: self.path.clone(), git: None, repo: None, writing: &self.writing, oplog: None }
+    }
+
+    pub(crate) fn summary(&self) -> Summary {
+        let path = self.path.display().to_string();
+        Summary {
+            session: self.id,
+            kind: "folder".to_owned(),
+            opened_from: None,
+            generation: 0,
+            path: path.clone(),
+            name: self.name.clone(),
+            common: String::new(),
+            main: None,
+            linked: false,
+            repo_name: self.name.clone(),
+            commits: None,
+            loading: false,
+            rows: None,
+            max_lanes: None,
+            refs: Vec::new(),
+            filter: Filter::default(),
+            refs_ms: 0.0,
+            walk_ms: 0.0,
+            topo_ms: 0.0,
+            layout_ms: 0.0,
+            filter_ms: 0.0,
+            total_ms: 0.0,
+        }
+    }
+
+    /// Whether a repository has appeared at the top of the folder since it was opened.
+    pub(crate) fn became_repo(&self) -> bool {
+        self.path.join(".git").exists()
+    }
+
+    pub(crate) fn watch_enabled(&self) -> bool {
+        self.watcher.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Turns the watcher on or off. Like a repository's working-folder watcher it reports files and folders coming,
+    /// going, or being renamed (`FilesChanged`), and it also reports `.git` appearing at the top (`FolderBecameRepo`).
+    /// Each folder `.gitignore` doesn't exclude is watched by itself, up to [`MAX_WATCHED`].
+    pub(crate) fn set_watch(self: &Arc<Self>, enabled: bool, emit: Emit) {
+        let mut slot = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        if !enabled {
+            *slot = None;
+            return;
+        }
+        if slot.is_some() {
+            return;
+        }
+        let root = crate::edit::real(&self.path);
+        let (tx, rx) = mpsc::channel::<Signal>();
+        let top = root.clone();
+        let handler = move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            if is_read(&event.kind) {
+                return;
+            }
+            let git = top.join(".git");
+            if matches!(event.kind, notify::EventKind::Create(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_)))
+                && event.paths.contains(&git)
+            {
+                let _ = tx.send(Signal::BecameRepo);
+                return;
+            }
+            if event.paths.iter().all(|p| p.components().any(|c| c.as_os_str() == ".git")) {
+                return;
+            }
+            if is_touch(&event.kind) && event.paths.iter().all(|p| p.is_dir()) {
+                return;
+            }
+            let comes_or_goes = matches!(
+                event.kind,
+                notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+            );
+            if !comes_or_goes {
+                return;
+            }
+            for dir in event.paths.iter().filter_map(|p| listed_in(&top, p)) {
+                let _ = tx.send(Signal::Dir(dir));
+            }
+            for dir in event.paths.iter().filter_map(|p| folder_itself(&top, p, &event.kind)) {
+                let _ = tx.send(Signal::Dir(dir));
+            }
+            for path in event.paths.iter().filter(|p| p.is_dir()) {
+                let _ = tx.send(Signal::NewFolder(path.clone()));
+            }
+        };
+        let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
+        let (folders, limited) = crate::walk::folders(&root, MAX_WATCHED);
+        if watcher.watch(&root, notify::RecursiveMode::NonRecursive).is_err() {
+            return;
+        }
+        let mut watched = 1;
+        for dir in folders.iter().filter(|d| **d != root) {
+            if watcher.watch(dir, notify::RecursiveMode::NonRecursive).is_ok() {
+                watched += 1;
+            }
+        }
+        self.watch_limited.store(limited, Ordering::Relaxed);
+        *slot = Some(watcher);
+        drop(slot);
+
+        let weak: Weak<Self> = Arc::downgrade(self);
+        // Ends when the watcher, and the handler holding the sender with it, is dropped.
+        std::thread::spawn(move || {
+            const QUIET: Duration = Duration::from_millis(100);
+            while let Ok(first) = rx.recv() {
+                std::thread::sleep(QUIET);
+                let mut dirs = std::collections::BTreeSet::new();
+                let mut new_folders = Vec::new();
+                let mut became_repo = false;
+                for signal in std::iter::once(first).chain(rx.try_iter()) {
+                    match signal {
+                        Signal::Dir(dir) => {
+                            dirs.insert(dir);
+                        }
+                        Signal::NewFolder(path) => new_folders.push(path),
+                        Signal::BecameRepo => became_repo = true,
+                    }
+                }
+                let Some(session) = weak.upgrade() else { break };
+                if !session.watch_enabled() {
+                    break;
+                }
+                if became_repo {
+                    emit(Event::FolderBecameRepo { session: session.id });
+                }
+                // A folder made (or moved in) after the watch started is watched too, with what it already holds.
+                if !new_folders.is_empty() {
+                    let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(watcher) = slot.as_mut() {
+                        for folder in new_folders {
+                            let rel = folder.strip_prefix(&root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                            if rel.is_empty() || !crate::walk::ignored(&root, std::slice::from_ref(&rel)).is_empty() {
+                                continue;
+                            }
+                            for dir in crate::walk::folders(&folder, MAX_WATCHED).0 {
+                                if watched >= MAX_WATCHED {
+                                    session.watch_limited.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                                if watcher.watch(&dir, notify::RecursiveMode::NonRecursive).is_ok() {
+                                    watched += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !dirs.is_empty() {
+                    emit(Event::FilesChanged { session: session.id, dirs: dirs.into_iter().collect() });
+                }
+            }
+        });
+    }
+}
+
+enum Signal {
+    Dir(String),
+    NewFolder(PathBuf),
+    BecameRepo,
+}
+
+/// Whether neither `path` nor any folder above it is (or holds) a repository, so it opens in folder mode.
+///
+/// Only a missing repository counts. A repository that is there but can't be opened (someone else owns it, it is
+/// damaged) is still a repository: opening it reports the problem instead of quietly showing a plain folder.
+pub(crate) fn no_repository(path: &Path) -> bool {
+    let real = crate::edit::real(path);
+    !real.ancestors().any(|dir| dir.join(".git").exists() || bare_repository(dir))
+}
+
+/// A bare repository: the git folder itself, holding `HEAD`, `objects`, and `refs`.
+fn bare_repository(dir: &Path) -> bool {
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
+}

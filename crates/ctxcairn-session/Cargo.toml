@@ -13,6 +13,7 @@ ctxcairn-write.workspace = true
 dunce = "1.0.5"
 ec4rs = "1"
 gix.workspace = true
+ignore = "0.4.33"
 memchr = "2.8.3"
 notify = "9.0.0"
 serde.workspace = true
