@@ -74,6 +74,17 @@ fn a_username_with_at_signs_and_spaces_still_takes_the_password_from_the_same_wi
 }
 
 #[test]
+fn a_remembered_email_username_answers_its_password_prompt_next_time() {
+    let (b, seen) = broker(|p| (p.kind == Kind::Username).then(|| Answer { value: "hana@example.test".into(), password: Some("pw".into()), remember: true }));
+    let git = git_with(&b);
+    for round in 0..3 {
+        let filled = fill(&git, "mail.example.test").unwrap();
+        assert!(filled.contains("password=pw\n"), "round {round}: {filled}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1, "asked again although remembered");
+}
+
+#[test]
 fn without_remember_it_asks_every_time_and_with_remember_only_once() {
     let (b, seen) = broker(|p| {
         (p.kind == Kind::Username).then(|| Answer {

@@ -571,7 +571,9 @@ export default function App() {
         requestAnimationFrame(async () => {
           if (summary()?.session !== next.session) return;
           const located = view.selectedId ? await api.locate(next.session, [view.selectedId]).catch(() => undefined) : undefined;
-          if (summary()?.session !== next.session || summary()?.generation !== next.generation) return;
+          // Only another repository stops this. A newer view of this one adopted meanwhile can't place the selection
+          // itself (it was cleared on opening), and the row found is near enough.
+          if (summary()?.session !== next.session) return;
           const row = located?.rows[0];
           if (row != null) {
             graph?.restore(row, view.offset);
@@ -633,6 +635,8 @@ export default function App() {
   /// Opens a repository-list entry, or a path remembered as last opened. A worktree that no longer opens (removed
   /// outside the app) falls back to its repository's main worktree.
   async function openEntry(target: string) {
+    // Saved first, apart from opening: a save that fails stops here, and must not count as the worktree being gone.
+    if (!(await flushEdits())) return;
     if (await open(target)) return;
     const owner = settings.repos.find((r) => r.lastWorktree === target);
     if (!owner) return;
@@ -1118,7 +1122,9 @@ export default function App() {
     if (!s) return;
     try {
       const next = await api.setView(s.session, hidden, nextFilter);
-      if (summary()?.session === s.session) await adopt(next);
+      // An older request answering last must not replace the newer view shown.
+      const shown = summary();
+      if (shown?.session === s.session && next.generation > shown.generation) await adopt(next);
     } catch (e) {
       if (summary()?.session === s.session) fail(e);
     }
@@ -1439,6 +1445,8 @@ export default function App() {
     const info = await locateGit();
     const current = summary();
     if (info?.found && info.path !== before && current) {
+      // Edits are saved through the session about to close, so first; if that fails, it stays open on the old git.
+      if (!(await flushEdits())) return;
       await api.closeRepo(current.session).catch(() => null);
       await open(current.path).catch(fail);
     }

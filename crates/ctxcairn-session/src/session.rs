@@ -221,6 +221,8 @@ impl Session {
     pub(crate) fn stop_watchers(&self) {
         *self.watcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.work_watcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // As set_work_watch(false) does: a watcher started again must not take the old plan as already in place.
+        self.work_plan.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
@@ -318,8 +320,11 @@ impl Session {
     /// Reads the rest of the history on a background thread. When done, keeps what it read for the next load.
     fn continue_load(&self, mut loader: Loader, done: bool) {
         if done && !worth_keeping(&loader) {
-            // Nothing left to read and nothing worth keeping — no thread needed.
-            *self.loading.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            // Nothing left to read and nothing worth keeping — no thread needed. A load an earlier reload started
+            // meanwhile still has to stop, or it would publish its older history over this one.
+            if let Some(old) = self.loading.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                old.store(true, Ordering::SeqCst);
+            }
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));

@@ -346,7 +346,14 @@ export default function PdfView(props: Props) {
         <div class="notice">{t("file.pdfLoading")}</div>
       </Show>
       <Show when={findOpen() && doc()}>
-        <div class="view-find" role="search" onKeyDown={(e) => e.key === "Escape" && !e.isComposing && e.target instanceof HTMLButtonElement && closeFind()}>
+        <div class="view-find" role="search" onKeyDown={(e) => {
+            // The text box handles its own Esc; any other control here (buttons, the case box) closes the bar, and
+            // the key goes no further — in Git mode it would close the viewer too.
+            if (e.key !== "Escape" || e.isComposing || e.target === findBox) return;
+            e.preventDefault();
+            e.stopPropagation();
+            closeFind();
+          }}>
           <input
             ref={findBox}
             type="text"
