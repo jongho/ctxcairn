@@ -172,26 +172,37 @@ pub(crate) fn grep(root: &Path, patterns: &[&str], options: &GrepOptions) -> Gre
     finish(hits, full, options)
 }
 
-/// Like [`grep`], over files already listed (relative paths, as `git ls-files` gives them).
+/// Like [`grep`], over files already listed (relative paths, as `git ls-files` gives them, sorted). When there are
+/// more hits than `max_hits`, the ones kept are those of the first files, as `git grep` would give them.
 pub(crate) fn grep_paths(root: &Path, paths: &[String], patterns: &[&str], options: &GrepOptions) -> GrepResult {
     let needles = needles(patterns, options.case_sensitive);
-    let hits = Mutex::new(Vec::new());
-    let full = AtomicBool::new(false);
-    let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).min(8);
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                while !full.load(Ordering::Relaxed) {
-                    let Some(rel) = paths.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                    if collect(&root.join(rel), rel.clone(), &needles, options, &hits) {
-                        full.store(true, Ordering::Relaxed);
+    let mut hits = Vec::new();
+    // Batches searched in parallel, appended in order; stop after the batch that fills the result.
+    for batch in paths.chunks(threads * 32) {
+        let found: Vec<Mutex<Vec<GrepHit>>> = batch.iter().map(|_| Mutex::new(Vec::new())).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(rel) = batch.get(i) else { break };
+                        collect(&root.join(rel), rel.clone(), &needles, options, &found[i]);
                     }
-                }
-            });
+                });
+            }
+        });
+        for file in found {
+            hits.extend(file.into_inner().unwrap_or_else(|e| e.into_inner()));
         }
-    });
-    finish(hits, full, options)
+        if hits.len() > options.max_hits {
+            break;
+        }
+    }
+    let truncated = hits.len() > options.max_hits;
+    hits.truncate(options.max_hits);
+    GrepResult { hits, truncated }
 }
 
 fn needles(patterns: &[&str], case_sensitive: bool) -> Vec<crate::fold::Needle> {
@@ -206,8 +217,8 @@ fn collect(path: &Path, rel: String, needles: &[crate::fold::Needle], options: &
             return false;
         }
     }
-    // Not a file (a submodule, a deleted one still listed), or too large.
-    match std::fs::metadata(path) {
+    // Not a file (a symlink, which may point out of the folder; a submodule; a deleted one still listed), or too large.
+    match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_file() && m.len() <= options.max_bytes => {}
         _ => return false,
     }

@@ -5,7 +5,7 @@
 
 import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { api, type ConflictPick, type ConflictSegment, type OpResult } from "../api";
-import { t } from "../i18n";
+import { contentLang, t } from "../i18n";
 
 interface Chosen {
   pick: ConflictPick;
@@ -28,10 +28,10 @@ function Plain(props: { text: string }) {
   const lines = createMemo(() => props.text.replace(/\n$/, "").split("\n"));
   const KEEP = 3;
   return (
-    <Show when={lines().length > KEEP * 2 + 1} fallback={<pre class="conflict-plain">{props.text}</pre>}>
-      <pre class="conflict-plain">{`${lines().slice(0, KEEP).join("\n")}\n`}</pre>
+    <Show when={lines().length > KEEP * 2 + 1} fallback={<pre class="conflict-plain" lang={contentLang()}>{props.text}</pre>}>
+      <pre class="conflict-plain" lang={contentLang()}>{`${lines().slice(0, KEEP).join("\n")}\n`}</pre>
       <div class="conflict-gap">{t("conflict.lines", { count: lines().length - KEEP * 2 })}</div>
-      <pre class="conflict-plain">{`${lines().slice(-KEEP).join("\n")}\n`}</pre>
+      <pre class="conflict-plain" lang={contentLang()}>{`${lines().slice(-KEEP).join("\n")}\n`}</pre>
     </Show>
   );
 }
@@ -168,15 +168,15 @@ export default function ConflictView(props: Props) {
                           <div class="conflict-sides">
                             <div class="conflict-side ours">
                               <h4>{oursName()}</h4>
-                              <pre>{segment.ours}</pre>
+                              <pre lang={contentLang()}>{segment.ours}</pre>
                             </div>
                             <div class="conflict-side base">
                               <h4>{t("conflict.base")}</h4>
-                              <pre>{segment.base}</pre>
+                              <pre lang={contentLang()}>{segment.base}</pre>
                             </div>
                             <div class="conflict-side theirs">
                               <h4>{theirsName()}</h4>
-                              <pre>{segment.theirs}</pre>
+                              <pre lang={contentLang()}>{segment.theirs}</pre>
                             </div>
                           </div>
                           <div class="conflict-picks segmented" role="group">
@@ -199,7 +199,7 @@ export default function ConflictView(props: Props) {
                                 <Show
                                   when={c().pick === "text"}
                                   fallback={
-                                    <pre>{resultOf(segment, c()) || t("conflict.resultEmpty")}</pre>
+                                    <pre lang={contentLang()}>{resultOf(segment, c()) || t("conflict.resultEmpty")}</pre>
                                   }
                                 >
                                   <textarea

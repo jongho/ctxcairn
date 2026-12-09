@@ -83,9 +83,10 @@ export function formatNumber(n: number): string {
   return numberFormat().format(n);
 }
 
-/// A size in the language's own units and decimal mark (`1.5 MB`, `1,5 Mo`). Counted in 1024s, as before.
+/// A size in the language's own units and decimal mark (`1.5 MB`, `1,5 Mo`). Counted in 1024s.
 export function formatBytes(n: number): string {
-  if (n < 1024) return numberFormat({ style: "unit", unit: "byte", unitDisplay: "short" }).format(n);
+  // CLDR's short form of "byte" is the whole word in some languages; `B` reads alongside `kB` and `MB` everywhere.
+  if (n < 1024) return `${formatNumber(n)} B`;
   const units = ["kilobyte", "megabyte", "gigabyte"];
   let value = n / 1024;
   let unit = 0;

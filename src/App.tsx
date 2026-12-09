@@ -5,7 +5,7 @@ import { dayBefore, textDates, withoutTokens } from "./searchDates";
 import { latestRelease, newer, type Release } from "./updates";
 import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
-import { contentLang, currentLanguage, userLanguages, formatBytes, formatClock, formatNumber, type Language, languages, t } from "./i18n";
+import { currentLanguage, userLanguages, formatBytes, formatClock, formatNumber, type Language, languages, t } from "./i18n";
 import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type HanLang, type Mode, setSettings, settings, type Theme } from "./settings";
 import { isDark } from "./theme";
 import wordmarkDark from "./assets/brand/ctxcairn-wordmark-dark.svg";
@@ -1853,7 +1853,7 @@ export default function App() {
         {(s) => (
           <>
             {/* Switching modes hides screens instead of removing them. The selected commit, scroll, and text being edited stay. */}
-            <div class="mode-pane" lang={contentLang()} classList={{ hidden: settings.mode !== "edit" }}>
+            <div class="mode-pane" classList={{ hidden: settings.mode !== "edit" }}>
               <EditMode
                 session={s().session}
                 repo={s().name}
@@ -1874,7 +1874,7 @@ export default function App() {
                 handle={(h) => (edit = h)}
               />
             </div>
-            <div class="mode-pane" lang={contentLang()} classList={{ hidden: settings.mode !== "git" }}>
+            <div class="mode-pane" classList={{ hidden: settings.mode !== "git" }}>
             <Show when={!isFolder()} fallback={<NoRepo onOpenOther={() => setShowRepos(true)} onInit={() => setInitFor(s().path)} />}>
             <div class="filterbar">
               <span class="field grow" classList={{ active: narrowing() }}>

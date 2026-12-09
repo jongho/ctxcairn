@@ -16,7 +16,7 @@ import { tags } from "@lezer/highlight";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type LinkInfo, type MdRendered, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
-import { formatBytes, type MessageKey, t } from "../i18n";
+import { contentLang, formatBytes, type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { modKey } from "../zoom";
 import type { ConfirmRequest } from "./Confirm";
@@ -2717,6 +2717,7 @@ export default function EditMode(props: Props) {
             {/* The editor is created once and reused. Hidden while viewing. */}
             <div
               class="edit-editor"
+              lang={contentLang()}
               classList={{
                 hidden: !tab() || tab()!.mode === "view",
                 [`edit-bg-${settings.editBackground}`]: !!tab() && isEditingMode(tab()!),
@@ -2724,9 +2725,9 @@ export default function EditMode(props: Props) {
               }}
               ref={editorBox}
             />
-            <div class="edit-editor edit-viewer" classList={{ hidden: !whole() }} ref={viewerBox} onContextMenu={(e) => viewMenu(e, "viewer")} />
+            <div class="edit-editor edit-viewer" lang={contentLang()} classList={{ hidden: !whole() }} ref={viewerBox} onContextMenu={(e) => viewMenu(e, "viewer")} />
             <Show when={tab()?.mode === "split"}>
-              <div class="md-body" ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} onContextMenu={(e) => viewMenu(e, "preview")} />
+              <div class="md-body" lang={contentLang()} ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} onContextMenu={(e) => viewMenu(e, "preview")} />
             </Show>
             <Show when={tab()?.mode === "view" && !whole() && !tab()!.loading ? tab() : undefined}>
               {(x) => (
@@ -2784,6 +2785,7 @@ export default function EditMode(props: Props) {
                       </Show>
                       <div
                         class="md-body"
+                        lang={contentLang()}
                         ref={(el) => {
                           setViewBox(el);
                           onCleanup(() => {

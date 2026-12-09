@@ -1015,7 +1015,8 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
         // Conflicted files are listed once per stage.
         paths.sort_unstable();
         paths.dedup();
-        let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: MAX_EDIT_BYTES, max_hits: MAX_HITS };
+        // No size limit, as `git grep` has none.
+        let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: u64::MAX, max_hits: MAX_HITS };
         return Ok(crate::walk::grep_paths(&w.root, &paths, patterns, &options));
     }
     let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F"];

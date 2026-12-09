@@ -347,6 +347,41 @@ fn names_and_search_agree_with_git() {
 }
 
 #[test]
+fn folded_search_keeps_to_what_git_grep_searches() {
+    let r = open("e-find-bounds");
+    // A link out of the repository is not followed.
+    let outside = std::env::temp_dir().join(format!("ctxcairn-find-outside-{}", std::process::id()));
+    std::fs::write(&outside, "Needle outside\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, r.fixture.dir.join("link.txt")).unwrap();
+    // A large file is searched whole.
+    let mut big = "x".repeat(1023);
+    big.push('\n');
+    let mut text = big.repeat(6 * 1024);
+    text.push_str("Needle at the end\n");
+    r.put("big/large.log", text.as_bytes());
+    // More hits than the limit: the first files in path order are kept, every time.
+    for i in 0..30 {
+        r.put(&format!("many/{i:02}.txt"), "needle\n".repeat(50).as_bytes());
+    }
+    let paths = || -> Vec<String> {
+        let found = r.call("find_in_files", json!({ "query": "NEEDLE" })).unwrap();
+        assert_eq!(found["truncated"], true);
+        found["hits"].as_array().unwrap().iter().map(|h| h["path"].as_str().unwrap().to_owned()).collect()
+    };
+    let first = paths();
+    assert_eq!(first.len(), 1000);
+    assert_eq!(first[0], "big/large.log", "{:?}", &first[..3]);
+    assert!(!first.iter().any(|p| p == "link.txt"));
+    let mut sorted = first.clone();
+    sorted.sort();
+    assert_eq!(first, sorted);
+    assert_eq!(first.last().unwrap(), "many/19.txt");
+    assert_eq!(paths(), first);
+    let _ = std::fs::remove_file(&outside);
+}
+
+#[test]
 fn files_are_created_renamed_moved_and_sent_to_the_trash() {
     let r = open("e-files");
     r.call("file_create", json!({ "path": "notes/새 문서.md" })).unwrap();
