@@ -2,7 +2,7 @@
 
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { api, type FileChangeDto } from "../api";
-import { formatNumber, formatTime, t } from "../i18n";
+import { contentLang, formatNumber, formatTime, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { stableKey } from "./stableKey";
 
@@ -86,14 +86,14 @@ export default function DetailPanel(props: Props) {
         <Show when={detail()}>
           {(d) => (
             <section class="commit-info">
-              <h2>{subject()}</h2>
+              <h2 lang={contentLang()}>{subject()}</h2>
               <Show when={d().refs.length > 0}>
                 <p class="badges">
                   <For each={d().refs}>{(r) => <span class={`badge badge-${r.kind}`} title={r.worktree ?? undefined}>{r.name}</span>}</For>
                 </p>
               </Show>
               <Show when={body()}>
-                <pre class="commit-body">{body()}</pre>
+                <pre class="commit-body" lang={contentLang()}>{body()}</pre>
               </Show>
               <dl>
                 <dt>{t("commit.author")}</dt>

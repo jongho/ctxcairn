@@ -3,6 +3,7 @@
 // Unlike the graph, this isn't a Canvas — text must be drag-selectable and copyable, and browser search and input methods
 // must work. Instead, off-screen lines aren't created.
 
+import { contentLang } from "../i18n";
 import { createMemo, createSignal, For, type JSX, onCleanup, onMount } from "solid-js";
 
 export const LINE_H = 20;
@@ -47,7 +48,7 @@ export default function LineView(props: Props) {
   });
 
   return (
-    <div class={`lines ${props.class ?? ""}`} ref={scroller} onScroll={() => setTop(scroller.scrollTop)} tabIndex={0}>
+    <div class={`lines ${props.class ?? ""}`} lang={contentLang()} ref={scroller} onScroll={() => setTop(scroller.scrollTop)} tabIndex={0}>
       <div class="lines-inner" style={{ height: `${props.count * LINE_H}px` }}>
         <For each={range()}>
           {(line) => (

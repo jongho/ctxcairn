@@ -2,6 +2,7 @@
 // Type to narrow by name and press Enter to switch. Picking a remote-only branch goes to a local branch tracking it.
 // A branch checked out in another worktree can't be checked out here too, so picking it opens that worktree.
 
+import { composing } from "../ime";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { BranchList, Summary } from "../api";
 import { t } from "../i18n";
@@ -71,7 +72,7 @@ export default function BranchSwitch(props: {
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") setAt((i) => Math.min(items().length - 1, i + 1));
             else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
-            else if (e.key === "Enter" && !e.isComposing) pick(items()[at()]);
+            else if (e.key === "Enter" && !composing(e)) pick(items()[at()]);
             else if (e.key === "Escape") props.onClose();
             else return;
             e.preventDefault();

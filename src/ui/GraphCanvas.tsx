@@ -9,7 +9,7 @@
 
 import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { api, isStale, type Row, type Summary } from "../api";
-import { formatTime } from "../i18n";
+import { contentLang, formatTime } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { isDark } from "../theme";
 import { pixelRatio } from "../zoom";
@@ -405,7 +405,7 @@ export default function GraphCanvas(props: Props) {
     // Deferred one frame so the attribute change has reached the computed values before reading.
     createEffect(
       // Same when fonts change. The Canvas reads the font name from the variable and uses it directly.
-      on([isDark, () => settings.fontUi, () => settings.fontCode], () =>
+      on([isDark, () => settings.fontUi, () => settings.fontCode, contentLang], () =>
         requestAnimationFrame(() => {
           theme = readTheme(scroller);
           schedule();
@@ -535,6 +535,7 @@ export default function GraphCanvas(props: Props) {
   return (
     <div
       class="graph-scroller"
+      lang={contentLang()}
       ref={scroller}
       tabIndex={0}
       onKeyDown={onKey}
