@@ -7,18 +7,18 @@
 **Follow your AI's trail.**
 
 A lightweight desktop app to browse, edit, and version any folder — with or without Git.
-It looks and works the same on Windows, macOS, and Linux, stays responsive on very large repositories,
-and needs no sign-in.
+Built to sit alongside AI coding and writing agents: watch changes land in real time, review generated code and documents without a heavy IDE, and commit only what you want.
+It looks and works the same on Windows, macOS, and Linux, stays responsive on very large repositories, and needs no sign-in.
 
-- Two modes — **Git mode** for history, staging, branches, and remotes; **Edit mode** for files, with
-  previews for Markdown, HTML, JSON, XML, images, PDFs, and fonts
-- Any folder — folders Git doesn't manage open too, and can be made a Git repository in a few clicks
-- Goals — open even very large repositories quickly, scroll smoothly, and stay light on memory
-- Architecture — Tauri 2 app shell + Rust core + Solid UI
+- Two modes — **Git mode** for history, staging, branches, worktrees, and remotes; **Edit mode** for files, with
+  previews for Markdown, HTML, JSON, XML, YAML, images, PDFs, and fonts.
+- Any folder — folders Git doesn't manage open too, and can be made into a Git repository in a few clicks.
+- Goals — open even very large repositories quickly, scroll smoothly, and stay light on memory.
+- Architecture — Tauri 2 app shell + Rust core + Solid UI.
 - Performance-critical reads (commit graph, commit details, diffs, file contents) go directly through gitoxide.
   Every write (commit, branch, merge, push, etc.) and status-style queries (working-folder status, ignore rules,
   file history, search) use the git CLI, so hooks, config, and credential helpers behave as they do in the
-  terminal — password prompts appear in an app dialog instead
+  terminal — password prompts appear in an app dialog instead.
 
 > **Note:** Builds are not code-signed yet.
 
@@ -44,48 +44,52 @@ Shown in light or dark to match your GitHub theme.
 
 **Git mode**
 
-- All branches and tags in a single graph, with main pinned to the left, plus filtering and search. Search takes
-  operators: `author:`, `title:`, `id:`, `is:merge`, `after:` / `before:`, `OR`, `-word`, and `"phrases"`
-- Very large histories open at once: the newest commits are drawn first and older ones are added while you work.
-  Commit data of large repositories is cached in the app's cache folder (never inside the repository), so reopening is faster
-- Commit details, diff viewer (unified and side-by-side, syntax highlighting), file viewer
-- Staging by file, hunk, or line; commit and amend
-- Create, switch, rename, and delete branches; fetch, pull, and push
-- Worktrees: create, open, lock, and remove them, and see in the graph and branch lists what each has checked out.
-  New worktrees go in the repository's `.worktrees` folder, which Git is told to ignore through `.git/info/exclude`
-  (nothing is committed). Build tools and file watchers that don't follow Git's ignore rules may still look inside it,
-  so settings offer a folder next to the repository or one you choose instead
-- Merge and rebase, with conflict resolution
-- Undo and redo, with an operation history
-- Register repositories and folders, and switch between them
+- All branches and tags in a single graph, with `main` pinned to the left, plus filtering and search. Search supports
+  operators: `author:`, `title:`, `id:`, `is:merge`, `after:` / `before:` (synced with the date-range fields), `OR`,
+  `-word`, and `"phrases"`.
+- Very large histories open right away: the newest commits are drawn first and older ones are added while you work.
+  Commit data of large repositories is cached in the app's cache folder (never inside the repository), so reopening is faster.
+- Commit details, diff viewer (inline and side-by-side, syntax highlighting), and file viewer.
+- Staging by file, hunk, or line; commit and amend.
+- Create, switch, rename, and delete branches; fetch, pull, and push.
+- Worktrees: create, open, lock/unlock, prune, repair, and remove them, and see in the graph and branch lists what
+  each has checked out. New worktrees go in the repository's `.worktrees` folder, which Git is told to ignore through
+  `.git/info/exclude` (nothing is committed). Build tools and file watchers that don't follow Git's ignore rules may
+  still look inside it, so settings offer a sibling folder next to the repository or a custom folder instead.
+- Merge and rebase, with conflict resolution.
+- Undo and redo, with an operation history.
+- Register repositories and folders, and switch between them quickly.
 
 **Edit mode**
 
-- Working-folder file tree, Markdown and HTML preview (HTML shown as a clean reading view), pretty view for JSON and XML
+- Working-folder file tree with real-time change tracking, quick open (`Ctrl/⌘ P`), and per-file change markers in the gutter.
+- Markdown and HTML preview (split view with synced scrolling, outline, backlinks and wiki links, code-block copy
+  buttons, and a clean reading view for HTML), plus formatted and foldable views for JSON, JSONL/NDJSON, XML, and YAML.
 - Images and PDFs shown in the file viewer, with zoom. PDF text can be selected, copied, and searched, and a side
-  panel shows page thumbnails and the document's outline
-- Font files (TTF, OTF, WOFF, WOFF2, TTC) shown as type samples at any size, with variable-font axes, the font's
-  names, version, and license, and how much of each writing system it covers (Latin, Cyrillic, kana, Hangul, and the
-  Han character sets of JIS X 0208, GB 2312, Big5, and KS X 1001). Fonts with Han characters show them in each
-  language's forms side by side, and in vertical text
-- Editing with an editor (CodeMirror 6), find and replace. Searches ignore case, accents, and full- and half-width
-  forms unless set to match case
-- Text in older encodings (Shift_JIS, EUC-JP, GBK, Big5, EUC-KR, windows-1251, KOI8-R, windows-1252, …) is
-  recognised, leaning toward the encodings of your languages, and saved back in the same encoding
-- Unsaved edits kept across restarts — files change only when you save
-- Per-file change history
+  panel shows page thumbnails and the document's outline.
+- Font files (TTF, OTF, WOFF, WOFF2, TTC) shown as type samples at any size, with variable-font axes, font names,
+  version, and license, and writing-system coverage (Latin, Cyrillic, kana, Hangul including KS X 1001, and the Han
+  character sets of JIS X 0208, GB 2312, Big5, and KS X 1001). Fonts with Han characters show them in each language's
+  forms side by side, and in vertical text.
+- Built-in editor (CodeMirror 6) with find and replace across files, line-ending (LF/CRLF/CR) detection and conversion,
+  and customizable editor backgrounds. Searches ignore case, accents, and full- and half-width forms unless set to match case.
+- Text in legacy encodings (Shift_JIS, EUC-JP, GBK, Big5, EUC-KR, windows-1251, KOI8-R, windows-1252, …) is
+  recognized, leaning toward the encodings of your languages, and saved back in the same encoding.
+- Unsaved edits are kept as drafts across restarts — files on disk change only when you save.
+- Per-file change history.
 - Folders Git doesn't manage open too, for editing and searching (`.gitignore` rules still apply). A folder inside
-  a repository opens that repository, with a choice to open just the folder
-- Make such a folder a Git repository in a few clicks: a suggested `.gitignore`, files better kept out (keys, `.env`,
-  very large files) flagged first, and an optional first commit. New folders can start as repositories too
+  a repository opens that repository, with a choice to open just the folder.
+- Make such a folder into a Git repository in a few clicks: a suggested `.gitignore`, sensitive or oversized files
+  (keys, `.env`, very large files) flagged first, and an optional first commit. New folders can start as repositories too.
 
 **Common**
 
-- Pull from the top bar in either mode, and Auto Pull: turned on for a folder, it checks the remote every 5 minutes by default
-  and fast-forwards when new commits arrive — handy for seeing work pushed or merged elsewhere soon after it lands.
-  It never merges, rebases, or asks for a password; when your commits or edits are in the way it pauses and says why
-- Korean and English (dates and numbers in the language's own form), light and dark themes, command palette, zoom;
-  shortcuts work on any keyboard layout
+- Pull from the top bar in either mode, or turn on Auto Pull per folder: by default, it checks the remote every
+  5 minutes and fast-forwards when new commits arrive — handy for following work pushed or merged elsewhere soon after
+  it lands. It never merges, rebases, or asks for a password; when your commits or unsaved edits are in the way, it
+  pauses and explains why.
+- Korean and English (dates and numbers formatted for the language), light and dark themes, command palette, zoom,
+  and hold-modifier shortcut hints; shortcuts work on any keyboard layout.
 
 ## Install
 
@@ -104,22 +108,22 @@ Builds are not code-signed yet, so the first launch shows a warning:
 - Windows: in the SmartScreen dialog, click **More info → Run anyway**.
 
 The app checks GitHub for a newer release at start and once a day, and shows a "New version" button in the toolbar
-that opens the release page. Nothing is downloaded. Turn it off in **Settings → New version notice**.
+that opens the release page. Nothing is downloaded. Turn it off in **Settings → General → New version notice**.
 
 ## Requirements
 
 **To use**
 
-- [Git](https://git-scm.com/) — every write (commit, branch, merge, push, etc.) runs the git CLI. The app uses the path
-  set in Settings, otherwise git on `PATH` or in a usual install location. If it finds none, it shows how to install
-  git on your OS
-- Windows: WebView2 (included in Windows 10 and 11) · Linux: WebKitGTK
+- [Git](https://git-scm.com/) — required for Git features (every write and status-style query runs the git CLI;
+  browsing and editing plain folders works without Git). The app uses the path set in Settings, otherwise git on
+  `PATH` or in standard install locations. If it finds none, it shows how to install Git on your OS.
+- Windows: WebView2 (included in Windows 10 and 11) · Linux: WebKitGTK.
 
 **To build**
 
 - Rust 1.85 or later (edition 2024)
 - Node.js and [pnpm](https://pnpm.io/)
-- Tauri CLI (`cargo install tauri-cli`) and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS
+- Tauri CLI (`cargo install tauri-cli --locked`) and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS
 - [`just`](https://github.com/casey/just)
 - Git and bash — the tests build their fixture repository with them
 
@@ -129,7 +133,7 @@ that opens the release page. Nothing is downloaded. Turn it off in **Settings �
 
 | Tool | How to get it |
 |---|---|
-| Rust (stable, 1.85+) | [rustup](https://rustup.rs/) — then `rustup update stable` now and then |
+| Rust (stable, 1.85+) | [rustup](https://rustup.rs/) — then `rustup update stable` periodically |
 | Node.js 22 | [nodejs.org](https://nodejs.org/) or your package manager |
 | pnpm | `corepack enable` (ships with Node.js), or see [pnpm.io](https://pnpm.io/installation) |
 | Tauri CLI | `cargo install tauri-cli --locked` |
@@ -182,14 +186,14 @@ just app                  # macOS: CtxCairn.app only
 just install              # macOS: build CtxCairn.app and move it to ~/Applications
 ```
 
-`cargo tauri build` makes the installers of the OS it runs on: `.dmg` and `.app` on macOS, `.msi` and `-setup.exe`
-on Windows, `.deb`, `.rpm`, and `.AppImage` on Linux. It can't build for another OS — for that, use the release
+`cargo tauri build` builds installers for the current OS: `.dmg` and `.app` on macOS, `.msi` and `-setup.exe`
+on Windows, and `.deb`, `.rpm`, and `.AppImage` on Linux. It can't build for another OS — for that, use the release
 workflow below. Builds aren't code-signed.
 
 ### 6. Release builds on GitHub Actions
 
 Pushing a version tag (`v*`) builds macOS, Windows, and Linux on GitHub Actions and uploads the installers
-to a draft release (`.github/workflows/release.yml`). It can also be started by hand from the Actions tab, for all platforms or just one.
+to a draft release (`.github/workflows/release.yml`). It can also be triggered manually from the Actions tab, for all platforms or just one.
 
 ### Disk space
 
