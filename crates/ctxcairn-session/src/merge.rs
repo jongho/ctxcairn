@@ -416,7 +416,8 @@ pub fn conflict_resolve(session: &Session, input: ResolveIn) -> Api<Value> {
             }
         }
     }
-    let target = git.workdir().join(&input.path);
+    // A folder on the way that became a link (to outside, or into `.git`) is refused like any edit's path.
+    let target = crate::edit::inside(&session.workdir()?, &input.path)?;
     // Written through, a link in the conflicted file's place would change whatever it points to — even outside.
     if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(ApiError::new("bad-request", format!("{}: is a symbolic link; resolve it with git", input.path)));

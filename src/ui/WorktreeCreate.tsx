@@ -175,7 +175,7 @@ export default function WorktreeCreate(props: {
           {t("worktree.openAfter")}
         </label>
         <div class="row end">
-          <button type="button" class="secondary" onClick={props.onClose}>
+          <button type="button" class="secondary" disabled={!!busy()} onClick={props.onClose}>
             {t("confirm.cancel")}
           </button>
           <button type="submit" disabled={!ready()}>

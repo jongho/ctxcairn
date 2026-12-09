@@ -500,6 +500,21 @@ fn a_files_history_follows_renames_and_agrees_with_git() {
     let korean = r.call("file_history", json!({ "path": "문서/읽어보기.md" })).unwrap();
     assert!(!korean["commits"].as_array().unwrap().is_empty());
     assert_eq!(korean["commits"][0]["path"], "문서/읽어보기.md");
+    // Names git would quote (`"`, `\`, a tab), across a rename.
+    #[cfg(unix)]
+    {
+        r.put("q\"a\\b\tc.txt", b"one\n");
+        r.fixture.git(&["add", "--", "q\"a\\b\tc.txt"]);
+        r.fixture.git(&["commit", "-q", "-m", "quoted"]);
+        r.fixture.git(&["mv", "--", "q\"a\\b\tc.txt", "q \"moved\".txt"]);
+        r.fixture.git(&["commit", "-q", "-m", "moved"]);
+        let quoted = r.call("file_history", json!({ "path": "q \"moved\".txt" })).unwrap();
+        let commits = quoted["commits"].as_array().unwrap();
+        assert_eq!(commits.len(), 2, "{quoted}");
+        assert_eq!(commits[0]["path"], "q \"moved\".txt");
+        assert_eq!(commits[0]["oldPath"], "q\"a\\b\tc.txt");
+        assert_eq!(commits[1]["path"], "q\"a\\b\tc.txt");
+    }
     r.put("brand-new.txt", b"x");
     assert!(r.call("file_history", json!({ "path": "brand-new.txt" })).unwrap()["commits"].as_array().unwrap().is_empty());
     assert_eq!(r.call("file_history", json!({ "path": "../x" })).unwrap_err().code, "bad-request");
@@ -993,4 +1008,18 @@ fn renaming_a_link_onto_its_target_keeps_the_target() {
     assert_eq!(error.code, "bad-request", "{}", error.message);
     assert!(!std::fs::symlink_metadata(r.fixture.dir.join("digits.txt")).unwrap().file_type().is_symlink());
     assert_eq!(std::fs::read(r.fixture.dir.join("digits.txt")).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn renaming_a_link_onto_its_target_by_case_is_refused() {
+    let r = open("e-case-link");
+    r.put("Target.txt", b"keep me\n");
+    std::os::unix::fs::symlink("Target.txt", r.fixture.dir.join("target.txt")).unwrap();
+    // Only the letter case differs, and both lead to one file, but they are two entries: renaming would replace the
+    // file with the link.
+    let err = r.call("file_rename", json!({ "from": "target.txt", "to": "Target.txt" })).unwrap_err();
+    assert_eq!(err.code, "bad-request", "{}", err.message);
+    assert_eq!(r.bytes("Target.txt"), b"keep me\n");
+    assert!(!std::fs::symlink_metadata(r.fixture.dir.join("Target.txt")).unwrap().file_type().is_symlink());
 }

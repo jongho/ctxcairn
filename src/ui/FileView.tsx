@@ -75,9 +75,15 @@ export default function FileView(props: Props) {
 
   createEffect(on(() => [props.commit, props.path], () => setEncoding(null), { defer: true }));
 
+  let searchTimer: number | undefined;
+  /// Counts searches, so an answer that comes after a newer search's (or after the file changed) is dropped.
+  let searchRun = 0;
   const [info] = createResource(
     stableKey(() => ({ session: props.session, key: key() })),
     async ({ session, key }): Promise<FileInfo> => {
+      // A search typed for the file before (waiting, or its answer on the way) ends with it.
+      window.clearTimeout(searchTimer);
+      searchRun++;
       batch(() => {
         setLines(reconcile({}));
         setTokens(reconcile({}));
@@ -118,9 +124,6 @@ export default function FileView(props: Props) {
     }
   }
 
-  let searchTimer: number | undefined;
-  /// Counts searches, so an answer that comes after a newer search's (or after the file changed) is dropped.
-  let searchRun = 0;
   function search(text: string) {
     setQuery(text);
     window.clearTimeout(searchTimer);
@@ -159,7 +162,8 @@ export default function FileView(props: Props) {
       class="viewer"
       onContextMenu={(e) => props.onContextMenu?.(e)}
       onKeyDown={(e) => {
-        if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === "f") {
+        // Plain ⌘F / Ctrl+F only: with Shift or Alt it is find in files, handled further up.
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && shortcutKey(e) === "f") {
           openFind();
           e.preventDefault();
         }
@@ -473,6 +477,7 @@ function ImageView(props: { src: string; alt: string }) {
           type="button"
           class="secondary small-button"
           title={t("file.zoomOut")}
+          aria-label={t("file.zoomOut")}
           disabled={percent() <= ZOOM_STEPS[0]}
           onClick={() => step(-1)}
         >
@@ -490,6 +495,7 @@ function ImageView(props: { src: string; alt: string }) {
           type="button"
           class="secondary small-button"
           title={t("file.zoomIn")}
+          aria-label={t("file.zoomIn")}
           disabled={percent() >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
           onClick={() => step(1)}
         >

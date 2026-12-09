@@ -42,8 +42,9 @@ const PREVIEW_MS = 300;
 export interface EditHandle {
   /** Opens a file in a tab. Given `line`, goes to that line (1-based). */
   open: (path: string, line?: number) => void;
-  /** Saves all unsaved text. Called before leaving the repository. */
-  flush: () => Promise<void>;
+  /** Saves all unsaved text (or keeps it as drafts). Called before leaving the repository. False when a save
+   * failed: the caller stops, or the edits would be lost under what it does next. */
+  flush: () => Promise<boolean>;
   /** Writes drafts still waiting for their timer right away — before the window closes or loses focus. */
   flushDrafts: () => Promise<void>;
   /** Paths (from the top of the working folder) of open files with unsaved edits. */
@@ -1175,10 +1176,13 @@ export default function EditMode(props: Props) {
     const text = textOf(path);
     if (text == null || (text === now.saved && !now.convert && !force)) return;
     patch(path, { saving: true });
+    // Tabs are those of the repository shown; once another is, an answer for this one must not touch its tabs.
+    const session = props.session;
     try {
       const { file, convert } = now;
       const eol = convert ?? file.eol;
-      const done = await api.textWrite(props.session, { path, text, encoding: file.encoding, eol, bom: file.bom, token: file.token, force });
+      const done = await api.textWrite(session, { path, text, encoding: file.encoding, eol, bom: file.bom, token: file.token, force });
+      if (props.session !== session) return;
       // Typing may have gone on during the write. The editor itself is read (the stored state for the shown tab is
       // the one taken above), so that text stays marked unsaved and its draft is kept.
       const latest = liveText(path) ?? text;
@@ -1197,9 +1201,13 @@ export default function EditMode(props: Props) {
           setTabs((x) => x.path === path, "file", (f) => (f ? { ...f, eol: convert, eolSource: breaks > 0 ? "file" : f.eolSource, eolCounts: counts } : f));
         }
       });
-      if (now.md) patch(path, { rendered: await api.mdRender(props.session, path) });
-      void refreshMarks(path);
+      if (now.md) {
+        const rendered = await api.mdRender(session, path);
+        if (props.session === session) patch(path, { rendered });
+      }
+      if (props.session === session) void refreshMarks(path);
     } catch (e) {
+      if (props.session !== session) return props.onError(e);
       if (e instanceof ApiError && e.code === "changed-on-disk") {
         patch(path, { external: true });
         props.confirm({
@@ -1212,7 +1220,7 @@ export default function EditMode(props: Props) {
         });
       } else props.onError(e);
     } finally {
-      patch(path, { saving: false });
+      if (props.session === session) patch(path, { saving: false });
     }
   }
 
@@ -1707,6 +1715,8 @@ export default function EditMode(props: Props) {
     const replacement = replaceText();
     try {
       for (const x of [...tabs]) if (x.dirty) await save(x.path);
+      // A file still unsaved (its save failed, or asks whether to overwrite) is not replaced on disk under it.
+      if (tabs.some((x) => x.dirty && paths.includes(x.path))) return;
       const counted = await api.replaceInFiles(props.session, { query, replacement, caseSensitive: findCase(), paths, dryRun: true });
       if (counted.total === 0) return props.onNotice(t("edit.replaceNone"));
       props.confirm({
@@ -1970,10 +1980,16 @@ export default function EditMode(props: Props) {
         }
         if (x.file) {
           const file = await api.textRead(session, x.path);
-          if (file.token === x.file.token) continue;
-          // With no text being edited, quietly follow. Otherwise just flag it and ask when saving.
-          if (x.dirty) patch(x.path, { external: true });
-          else await reload(x.path);
+          // The same content can still have new change marks (a commit made in Git mode), so those are reread below.
+          if (file.token !== x.file.token) {
+            // With no text being edited, quietly follow. Otherwise just flag it and ask when saving.
+            if (x.dirty) patch(x.path, { external: true });
+            else {
+              await reload(x.path);
+              // The reading view shows its own copy of the text.
+              if (x.path === tab()?.path) setViewRev((n) => n + 1);
+            }
+          }
         } else if (x.md) {
           const rendered = await api.mdRender(session, x.path);
           if (rendered.token !== x.rendered?.token) patch(x.path, { rendered, backlinksLoaded: false });
@@ -2002,6 +2018,7 @@ export default function EditMode(props: Props) {
         draftTimers.clear();
         states.clear();
         shownPath = "";
+        viewerPath = "";
         stale = false;
         pendingDirs.clear();
         batch(() => {
@@ -2013,6 +2030,12 @@ export default function EditMode(props: Props) {
           setFindText("");
           setNames([]);
           setPicked("");
+          // What was shown of a file there (the same path may exist here), and a diff or history open on it.
+          setViewText(undefined);
+          setFileKind(undefined);
+          setPreview(undefined);
+          setDiffing(undefined);
+          setHistoryOf(undefined);
         });
         namesFor = -1;
         void restore(props.root);
@@ -2299,8 +2322,9 @@ export default function EditMode(props: Props) {
       // Before leaving the repository or switching branches. With drafts kept and autosave off, the files stay as
       // they are and the edits wait as drafts; otherwise they are saved, as before drafts existed.
       flush: async () => {
-        if (settings.keepDrafts && !settings.autoSave) return flushDrafts();
+        if (settings.keepDrafts && !settings.autoSave) return flushDrafts().then(() => true);
         for (const x of [...tabs]) if (x.dirty) await save(x.path);
+        return unsaved().size === 0;
       },
       flushDrafts,
       unsaved: () => [...unsaved()],
@@ -2463,6 +2487,7 @@ export default function EditMode(props: Props) {
               class="find-toggle"
               classList={{ on: showReplace() }}
               title={t("edit.toggleReplace")}
+              aria-label={t("edit.toggleReplace")}
               onClick={() => (setShowReplace((v) => !v), queueMicrotask(() => showReplace() && replaceBox?.focus()))}
             >
               {showReplace() ? "▾" : "▸"}
@@ -2524,6 +2549,7 @@ export default function EditMode(props: Props) {
                         type="button"
                         class="find-file-replace"
                         title={t("edit.replaceFile")}
+                        aria-label={t("edit.replaceFile")}
                         disabled={replacing()}
                         onClick={(e) => (e.stopPropagation(), void replaceIn([path]))}
                       >

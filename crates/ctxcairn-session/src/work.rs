@@ -313,8 +313,10 @@ pub fn stage(session: &Session, mut input: PathsIn) -> Api<Value> {
     checked(&input.paths)?;
     let before = Before::take(git);
     // -A is needed so deletions of removed files are staged too.
-    run_paths(git, &["add", "-A"], &input.paths)?;
+    // Recorded even if a later run of a long list failed: the earlier runs changed the index, and undo must see that.
+    let done = run_paths(git, &["add", "-A"], &input.paths);
     record(session, "stage", &input.paths, before, false, summarize(&input.paths));
+    done?;
     status(session)
 }
 
@@ -329,8 +331,9 @@ pub fn unstage(session: &Session, mut input: PathsIn) -> Api<Value> {
     let before = Before::take(git);
     // With no commits there's no HEAD to go back to, so it's done by removing from the index.
     let head: &[&str] = if before.head.is_some() { &["restore", "--staged"] } else { &["rm", "--cached", "-q"] };
-    run_paths(git, head, &input.paths)?;
+    let done = run_paths(git, head, &input.paths);
     record(session, "unstage", &input.paths, before, false, summarize(&input.paths));
+    done?;
     status(session)
 }
 
@@ -343,13 +346,15 @@ pub fn discard(session: &Session, input: PathsIn) -> Api<Value> {
     let all = status::read(git).map_err(git_error)?;
     let (untracked, tracked): (Vec<String>, Vec<String>) =
         input.paths.iter().cloned().partition(|p| all.untracked.iter().any(|e| &e.path == p));
+    let mut done = Ok(());
     if !tracked.is_empty() {
-        run_paths(git, &["restore", "--worktree"], &tracked)?;
+        done = run_paths(git, &["restore", "--worktree"], &tracked);
     }
-    if !untracked.is_empty() {
-        run_paths(git, &["clean", "-f", "-q"], &untracked)?;
+    if done.is_ok() && !untracked.is_empty() {
+        done = run_paths(git, &["clean", "-f", "-q"], &untracked);
     }
     record(session, "discard", &input.paths, before, true, summarize(&input.paths));
+    done?;
     status(session)
 }
 

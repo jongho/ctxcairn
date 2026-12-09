@@ -128,5 +128,7 @@ fn write<R: Runtime>(window: &Window<R>) {
         && std::fs::rename(&temp, &path).is_ok()
     {
         *saved = Some(bounds);
+    } else {
+        let _ = std::fs::remove_file(&temp);
     }
 }

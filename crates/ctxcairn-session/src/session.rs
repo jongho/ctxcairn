@@ -216,6 +216,13 @@ impl Session {
         Ok(session)
     }
 
+    /// Lets go of every folder this session watches, now rather than when the last reference to it goes: a folder
+    /// about to be deleted can't be while watched on Windows.
+    pub(crate) fn stop_watchers(&self) {
+        *self.watcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.work_watcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub fn snapshot(&self) -> Arc<Snapshot> {
         self.snapshot.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -299,9 +306,12 @@ impl Session {
                     None => current,
                 });
             }
-            self.install(Arc::new(Pack::new(history, layout)), !done, filter, started)
+            let snapshot = self.install(Arc::new(Pack::new(history, layout)), !done, filter, started);
+            // Still under the lock: a later reload can't install in between and then have its load cancelled by
+            // this older one. (The thread started here takes the lock only when it publishes, after this returns.)
+            self.continue_load(loader, done);
+            snapshot
         };
-        self.continue_load(loader, done);
         Ok(snapshot)
     }
 

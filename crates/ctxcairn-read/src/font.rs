@@ -190,7 +190,8 @@ fn sfnt_tables(data: &[u8], at: usize) -> Option<Tables> {
     for i in 0..count {
         let record = at + 12 + i * 16;
         let t = tag(data, record)?;
-        if WANTED.contains(&&t) {
+        // The first record of a tag counts; a file repeating one (thousands of times) is not copied each time.
+        if WANTED.contains(&&t) && !tables.contains_key(&t) {
             let offset = be32(data, record + 8)? as usize;
             let len = be32(data, record + 12)? as usize;
             if let Some(body) = data.get(offset..offset.checked_add(len)?) {
@@ -240,9 +241,14 @@ fn woff_tables(data: &[u8]) -> Option<Tables> {
         let packed = be32(data, record + 8)? as usize;
         let full = be32(data, record + 12)? as usize;
         let Some(body) = data.get(offset..offset.checked_add(packed)?) else { continue };
+        if full > budget {
+            continue;
+        }
         if packed == full {
+            // Stored as is: copied, so it counts against the budget too.
+            budget -= full;
             tables.insert(t, body.to_vec());
-        } else if full <= budget {
+        } else {
             budget -= full;
             // Grown as data actually comes, not reserved up front from the size the file claims.
             let mut out = Vec::new();
@@ -395,9 +401,13 @@ struct Name {
 }
 
 /// Name records by ID: the English (or best available) text, and the text in other languages.
+/// Bytes of name strings decoded at most. Real fonts hold well under 100 KB of names.
+const MAX_NAME_BYTES: usize = 4 * 1024 * 1024;
+
 fn names(t: &[u8]) -> HashMap<u16, Name> {
     let mut out: HashMap<u16, Name> = HashMap::new();
     let (Some(count), Some(strings)) = (be16(t, 2), be16(t, 4)) else { return out };
+    let mut decoded = 0usize;
     for i in 0..count as usize {
         let r = 6 + i * 12;
         let (Some(platform), Some(encoding), Some(language), Some(id), Some(len), Some(offset)) =
@@ -407,6 +417,11 @@ fn names(t: &[u8]) -> HashMap<u16, Name> {
         };
         let start = strings as usize + offset as usize;
         let Some(bytes) = t.get(start..start + len as usize) else { continue };
+        // Records may all point at the same long string; what is decoded in all is bounded.
+        decoded += bytes.len();
+        if decoded > MAX_NAME_BYTES {
+            break;
+        }
         let text = match (platform, encoding) {
             // Unicode and Windows (Unicode BMP or full) use UTF-16BE.
             (0, _) | (3, 1) | (3, 10) => {
@@ -456,6 +471,11 @@ fn embedding(fs_type: u16) -> &'static str {
 fn axes(t: &[u8], names: &HashMap<u16, Name>) -> Vec<Axis> {
     let fixed = |at: usize| be32(t, at).map(|v| v as i32 as f32 / 65536.0);
     let (Some(first), Some(count), Some(size)) = (be16(t, 4), be16(t, 8), be16(t, 10)) else { return Vec::new() };
+    // An axis record is 20 bytes (OpenType `fvar`). A smaller size would read the same record over and over, up to
+    // 65,535 times, each with a copy of its name.
+    if size < 20 {
+        return Vec::new();
+    }
     (0..count as usize)
         .map_while(|i| {
             let r = first as usize + i * size as usize;

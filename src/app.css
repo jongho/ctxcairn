@@ -603,9 +603,10 @@ button.link:active:not(:disabled),
 }
 
 /* A passing message floats over the screen instead of pushing everything below it down and back. */
+/* At the bottom, above the status bar: at the top it lay over the search bar and took its clicks. */
 .notice.flash.toast {
   position: fixed;
-  top: 48px;
+  bottom: 40px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 20;

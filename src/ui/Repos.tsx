@@ -7,7 +7,7 @@
 
 import { composing } from "../ime";
 import { fold as foldText } from "../fold";
-import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, onMount, Show, Switch, untrack } from "solid-js";
 import { api, isTauri, pickFolder, type RepoBadge, type WorktreeInfo } from "../api";
 import { compareText, t } from "../i18n";
 import { copyText } from "./ContextMenu";
@@ -327,7 +327,10 @@ export default function Repos(props: {
       const moving = list.find((r) => r.path === from);
       const dest = list.find((r) => r.path === to);
       if (!moving || !dest) return list;
-      const down = list.indexOf(moving) < list.indexOf(dest);
+      // Up or down as seen on screen: groups are shown in their own order, not the list's.
+      const shown = untrack(sections).flatMap((section) => section.items.map((r) => r.path));
+      const [a, b] = [shown.indexOf(from), shown.indexOf(to)];
+      const down = a >= 0 && b >= 0 ? a < b : list.indexOf(moving) < list.indexOf(dest);
       const rest = list.filter((r) => r.path !== from);
       const index = rest.findIndex((r) => r.path === to) + (down ? 1 : 0);
       rest.splice(index, 0, { ...moving, group: dest.group });
