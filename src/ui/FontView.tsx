@@ -1,5 +1,5 @@
-// Font preview: type samples at a chosen size, sizes side by side, the variable axes, and what the font says about
-// itself. The font is loaded through the FontFace API under a name of its own, and dropped again when the view closes.
+// Font preview: what the font says about itself, then type samples at a chosen size, sizes side by side, and the
+// variable axes. The font is loaded through the FontFace API under a name of its own, and dropped again when the view closes.
 
 import { createEffect, createMemo, createResource, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import { api, type FontInfo } from "../api";
@@ -103,6 +103,7 @@ export default function FontView(props: Props) {
           </For>
         </div>
         <div class="font-body">
+          <FontCard info={props.info} />
           <Show when={face.state === "ready"} fallback={<div class="notice">{t("file.fontLoading")}</div>}>
             <section class="font-samples">
               <Show when={text()} fallback={<For each={samples()}>{(line) => <p style={style(size())}>{line}</p>}</For>}>
@@ -122,7 +123,6 @@ export default function FontView(props: Props) {
               </For>
             </section>
           </Show>
-          <FontCard info={props.info} />
         </div>
       </div>
     </Show>
