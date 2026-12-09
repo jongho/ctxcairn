@@ -129,7 +129,7 @@ export default function GraphCanvas(props: Props) {
   const rowAt = (i: number): Row | undefined => pages.get(Math.floor(i / PAGE))?.[i % PAGE];
   /** For drawing only: falls back to the previous generation's row. Selection always uses `rowAt`. */
   const shownAt = (i: number): Row | undefined => rowAt(i) ?? stale.get(Math.floor(i / PAGE))?.[i % PAGE];
-  const fullGraphW = () => props.summary.maxLanes * LANE_W + GRAPH_PAD;
+  const fullGraphW = () => (props.summary.maxLanes ?? 0) * LANE_W + GRAPH_PAD;
 
   function request(page: number) {
     if (pages.has(page) || pending.has(page)) return;
@@ -172,7 +172,7 @@ export default function GraphCanvas(props: Props) {
     ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, width, height);
 
-    const total = props.summary.rows;
+    const total = (props.summary.rows ?? 0);
     const top = scroller.scrollTop;
     const first = Math.max(0, Math.floor(top / ROW_H));
     const last = Math.min(total, first + Math.ceil(height / ROW_H) + 1);
@@ -348,7 +348,7 @@ export default function GraphCanvas(props: Props) {
   }
 
   function select(row: number, reveal: "center" | "nearest" | "keep" = "nearest", restore = false) {
-    const total = props.summary.rows;
+    const total = (props.summary.rows ?? 0);
     if (total === 0) return;
     selected = Math.max(0, Math.min(total - 1, row));
     const y = selected * ROW_H;
@@ -507,7 +507,7 @@ export default function GraphCanvas(props: Props) {
     const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
     if (e.key in moves) select((selected < 0 ? Math.floor(scroller.scrollTop / ROW_H) - 1 : selected) + moves[e.key]);
     else if (e.key === "Home") select(0);
-    else if (e.key === "End") select(props.summary.rows - 1);
+    else if (e.key === "End") select((props.summary.rows ?? 0) - 1);
     else return;
     e.preventDefault();
   }
@@ -558,7 +558,7 @@ export default function GraphCanvas(props: Props) {
         const row = rowAt(index);
         // A row not received yet has nothing to put in the menu. Just block the default menu.
         e.preventDefault();
-        if (!row || index >= props.summary.rows) return;
+        if (!row || index >= (props.summary.rows ?? 0)) return;
         select(index, "keep");
         props.onContext?.(row, e);
       }}
@@ -566,7 +566,7 @@ export default function GraphCanvas(props: Props) {
       <canvas ref={canvas} class="graph-canvas" />
       <div class="graph-resizer" style={{ "margin-left": `${graphW() - 3}px`, "margin-top": `${-viewH()}px`, height: `${viewH()}px` }} onPointerDown={startResize} />
       {/* An empty box that only creates scroll length. The canvas is sticky, so its height is subtracted. */}
-      <div style={{ height: `${Math.max(0, props.summary.rows * ROW_H - viewH())}px` }} />
+      <div style={{ height: `${Math.max(0, (props.summary.rows ?? 0) * ROW_H - viewH())}px` }} />
     </div>
   );
 }

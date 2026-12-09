@@ -22,11 +22,12 @@ use ctxcairn_write::{Broker, Cancel, Git, OpLog};
 use notify::Watcher;
 
 use crate::dto::{EventDto, Filter};
+use crate::folder::FolderSession;
 use crate::files::{OpenDiff, OpenFile};
 use crate::texts::Texts;
 
 pub type Event = EventDto;
-type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+pub(crate) type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 type Result<T> = std::result::Result<T, ctxcairn_graph::Error>;
 
 /// Commits read before the first rows are shown when a repository opens.
@@ -121,6 +122,17 @@ pub struct Session {
 }
 
 impl Session {
+    /// The working folder and what edit-mode commands need with it. A bare repository has none.
+    pub(crate) fn workdir(&self) -> crate::api::Api<crate::workdir::Workdir<'_>> {
+        Ok(crate::workdir::Workdir {
+            root: crate::edit::session_root(self)?,
+            git: self.git.as_ref(),
+            repo: Some(&self.repo),
+            writing: &self.writing,
+            oplog: Some(&self.oplog),
+        })
+    }
+
     fn open(id: u32, path: &str, broker: Option<&Broker>, helper: Option<PathBuf>, cache_dir: Option<PathBuf>, emit: Emit) -> Result<Arc<Self>> {
         let started = Instant::now();
         let repo = gix::discover(path)?;
@@ -737,7 +749,8 @@ impl Session {
         let (Some(watcher), Some(git)) = (slot.as_mut(), self.git.as_ref()) else { return true };
         // The same spelling as the nested worktrees', so the plan can tell which folders hold them.
         let root = crate::edit::real(git.workdir());
-        let next = work_watch_plan(&root, &crate::edit::nested_worktrees(self));
+        let nested = self.workdir().map(|w| crate::edit::nested_worktrees(&w)).unwrap_or_default();
+        let next = work_watch_plan(&root, &nested);
         // The plan lock is never held while (un)watching: the event handler takes it on notify's thread, which
         // `watch` itself may be waiting on.
         let old = {
@@ -792,7 +805,7 @@ fn work_fingerprint(git: &Git) -> u64 {
 }
 
 /// An event for opening or reading a file, which changes nothing. Closing a file opened for writing does count.
-fn is_read(kind: &notify::EventKind) -> bool {
+pub(crate) fn is_read(kind: &notify::EventKind) -> bool {
     use notify::event::{AccessKind, AccessMode};
     matches!(kind, notify::EventKind::Access(access) if !matches!(access, AccessKind::Close(AccessMode::Write)))
 }
@@ -801,7 +814,7 @@ fn is_read(kind: &notify::EventKind) -> bool {
 ///
 /// On a folder this only means something inside it changed: Windows reports a folder as modified when what's inside it
 /// changes, even under a watch that leaves out what's inside.
-fn is_touch(kind: &notify::EventKind) -> bool {
+pub(crate) fn is_touch(kind: &notify::EventKind) -> bool {
     matches!(kind, notify::EventKind::Modify(m) if !matches!(m, notify::event::ModifyKind::Name(_)))
 }
 
@@ -829,6 +842,8 @@ fn ms(since: Instant) -> f64 {
 /// Open sessions. The app shell and the dev bridge each hold one.
 pub struct Manager {
     sessions: RwLock<HashMap<u32, Arc<Session>>>,
+    /// Folders open in folder mode. They share ids, the recently-used order, and the limit with `sessions`.
+    folders: RwLock<HashMap<u32, Arc<FolderSession>>>,
     next: AtomicU32,
     emit: Emit,
     pub broker: Option<Broker>,
@@ -864,6 +879,7 @@ impl Manager {
         .ok();
         Self {
             sessions: RwLock::new(HashMap::new()),
+            folders: RwLock::new(HashMap::new()),
             next: AtomicU32::new(1),
             emit,
             broker,
@@ -877,6 +893,56 @@ impl Manager {
 
     /// Opens a repository. **If it is already open, that session is returned as is** — switching repositories doesn't
     /// reread history, and hidden refs and filters persist. External changes made in the meantime are caught up here.
+    ///
+    /// A folder that is no repository and lies in none opens in folder mode instead, and so does any folder when
+    /// `as_folder` is set. Only a missing repository leads there: one that can't be opened is reported, never quietly
+    /// shown as a plain folder. The second value is the folder asked for, relative to the repository's working folder,
+    /// when a repository above it opened instead.
+    pub fn open_any(&self, path: &str, as_folder: bool) -> Result<(Opened, Option<String>)> {
+        let dir = std::path::Path::new(path);
+        if !dir.is_dir() {
+            return Err(format!("{path}: no such folder").into());
+        }
+        if as_folder || crate::folder::no_repository(dir) {
+            return Ok((Opened::Folder(self.open_folder(dir)), None));
+        }
+        let session = self.open(path)?;
+        // `git init` ran outside: the folder's session gives way to the repository's.
+        for folder in self.find_folders(&session.path) {
+            self.close(folder.id);
+        }
+        let asked = crate::edit::real(dir);
+        let root = crate::edit::real(&session.path);
+        let from = asked
+            .strip_prefix(&root)
+            .ok()
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .map(|rel| rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
+        Ok((Opened::Repo(session), from))
+    }
+
+    fn open_folder(&self, dir: &std::path::Path) -> Arc<FolderSession> {
+        if let Some(folder) = self.find_folders(dir).into_iter().next() {
+            self.touch(folder.id);
+            return folder;
+        }
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let folder = Arc::new(FolderSession::new(id, dir.to_owned()));
+        self.folders.write().unwrap_or_else(|e| e.into_inner()).insert(id, folder.clone());
+        self.touch(id);
+        folder
+    }
+
+    /// The folder sessions showing this folder, compared with links resolved.
+    pub(crate) fn find_folders(&self, path: &std::path::Path) -> Vec<Arc<FolderSession>> {
+        let path = crate::edit::real(path);
+        self.folders.read().unwrap_or_else(|e| e.into_inner()).values().filter(|f| crate::edit::real(&f.path) == path).cloned().collect()
+    }
+
+    pub(crate) fn get_folder(&self, id: u32) -> Option<Arc<FolderSession>> {
+        self.folders.read().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()
+    }
+
     pub fn open(&self, path: &str) -> Result<Arc<Session>> {
         // Repositories are compared by working folder. A subfolder counts as the same repository, and so does the same
         // folder reached through a link: one folder never gets two sessions.
@@ -921,13 +987,18 @@ impl Manager {
                 break;
             }
             self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&old);
+            self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&old);
         }
     }
 
     /// Paths of open repositories. Most recently used last.
     pub fn open_paths(&self) -> Vec<String> {
         let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        recent.iter().filter_map(|id| self.get(*id)).map(|s| s.path.to_string_lossy().into_owned()).collect()
+        recent
+            .iter()
+            .filter_map(|id| self.get(*id).map(|s| s.path.clone()).or_else(|| self.get_folder(*id).map(|f| f.path.clone())))
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
     }
 
     pub(crate) fn emit(&self, event: Event) {
@@ -965,6 +1036,10 @@ impl Manager {
 
     /// Turns the working-folder watcher on or off. Returns whether it is on.
     pub fn set_work_watch(&self, id: u32, enabled: bool) -> Option<bool> {
+        if let Some(folder) = self.get_folder(id) {
+            folder.set_watch(enabled, self.emit.clone());
+            return Some(folder.watch_enabled());
+        }
         let session = self.get(id)?;
         session.set_work_watch(enabled, self.emit.clone());
         Some(session.work_watch_enabled())
@@ -981,7 +1056,14 @@ impl Manager {
     pub fn close(&self, id: u32) {
         self.recent.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != id);
         self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
     }
+}
+
+/// What `Manager::open_any` opened.
+pub enum Opened {
+    Repo(Arc<Session>),
+    Folder(Arc<FolderSession>),
 }
 
 /// Whether `id` starts with `prefix`, a lowercase hex string. Compared digit by digit so a plain word costs nothing

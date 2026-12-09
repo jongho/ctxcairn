@@ -197,9 +197,21 @@ pub(crate) fn record(session: &Session, kind: &str, paths: &[String], before: Be
 }
 
 pub(crate) fn record_with(session: &Session, kind: &str, paths: &[String], before: Before, irreversible: bool, summary: String, extra: Extra) {
-    let after = session.git.as_ref().map(Before::take).unwrap_or_default();
+    append(&session.oplog, session.git.as_ref(), kind, paths, before, irreversible, summary, extra);
+}
+
+/// Records an edit-mode operation. A plain folder keeps no history, so there nothing is written.
+pub(crate) fn record_in(w: &crate::workdir::Workdir, kind: &str, paths: &[String], before: Before, irreversible: bool, summary: String, extra: Extra) {
+    if let Some(oplog) = w.oplog {
+        append(oplog, w.git, kind, paths, before, irreversible, summary, extra);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append(oplog: &OpLog, git: Option<&Git>, kind: &str, paths: &[String], before: Before, irreversible: bool, summary: String, extra: Extra) {
+    let after = git.map(Before::take).unwrap_or_default();
     // Failing to record doesn't turn an already finished operation into a failure.
-    let _ = session.oplog.append(&Operation {
+    let _ = oplog.append(&Operation {
         time: OpLog::now(),
         kind: kind.to_owned(),
         summary,

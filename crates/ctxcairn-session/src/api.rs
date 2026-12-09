@@ -6,7 +6,7 @@
 //! - An error is a kind (`code`) plus a human-readable sentence (`message`).
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -23,7 +23,9 @@ use serde_json::Value;
 
 use crate::dto::*;
 use crate::files::{OpenDiff, OpenFile};
-use crate::session::{Manager, Session, Snapshot};
+use crate::folder::FolderSession;
+use crate::session::{Manager, Opened, Session, Snapshot};
+use crate::workdir::Workdir;
 
 /// Rows/lines returned at once. Even if the UI asks for everything by mistake, it stops here.
 const MAX_PAGE: usize = 1000;
@@ -41,7 +43,7 @@ const MAX_LINE_BYTES: usize = 5000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
-    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree` · `unsafe-repository`
+    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree` · `unsafe-repository` · `no-repository`
     pub code: &'static str,
     pub message: String,
 }
@@ -77,12 +79,27 @@ struct InSession {
 pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
     if command == "open_repo" {
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct In {
             path: String,
+            #[serde(default)]
+            as_folder: bool,
         }
         let input: In = args(input)?;
-        let session = manager.open(&input.path).map_err(|e| ApiError::new("git", format!("{}: {e}", input.path)))?;
-        return json(summary(&session, &session.snapshot()));
+        let (opened, from) =
+            manager.open_any(&input.path, input.as_folder).map_err(|e| ApiError::new("git", format!("{}: {e}", input.path)))?;
+        return match opened {
+            Opened::Repo(session) => {
+                if let Ok(w) = session.workdir() {
+                    crate::drafts::rebase(manager, &w);
+                }
+                json(Summary { opened_from: from, ..summary(&session, &session.snapshot()) })
+            }
+            Opened::Folder(folder) => {
+                crate::drafts::rebase(manager, &folder.workdir());
+                json(folder.summary())
+            }
+        };
     }
     // Needs no repository: the update notice opens the release page before any is open.
     if command == "open_external" {
@@ -119,6 +136,9 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
             .ok_or_else(|| ApiError::new("not-found", "the repository session is closed or does not exist"))?;
         return Ok(Value::Bool(on));
     }
+    if let Some(folder) = manager.get_folder(session) {
+        return folder_dispatch(manager, &folder, command, input);
+    }
     let session =
         manager.get(session).ok_or_else(|| ApiError::new("not-found", "the repository session is closed or does not exist"))?;
     let s = session.as_ref();
@@ -132,10 +152,10 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "commit_files" => commit_files(s, args(input)?),
         "file_diff" => file_diff(s, args(input)?),
         "diff_tokens" => diff_tokens(s, args(input)?),
-        "file_open" => file_open(s, args(input)?),
-        "file_lines" => file_lines(s, args(input)?),
-        "file_tokens" => file_tokens(s, args(input)?),
-        "file_search" => file_search(s, args(input)?),
+        "file_open" => file_open(&s.viewer(), args(input)?),
+        "file_lines" => file_lines(&s.viewer(), args(input)?),
+        "file_tokens" => file_tokens(&s.viewer(), args(input)?),
+        "file_search" => file_search(&s.viewer(), args(input)?),
         "status" => crate::work::status(s),
         "work_diff" => crate::work::work_diff(s, args(input)?),
         "stage" => crate::work::stage(s, args(input)?),
@@ -162,28 +182,28 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "push" => crate::remote::push(s, args(input)?),
         "cancel_job" => crate::remote::cancel_job(s),
         "auth_reset_remote" => crate::remote::auth_reset_remote(s, args(input)?),
-        "dir_list" => crate::edit::dir_list(s, args(input)?),
-        "link_info" => crate::edit::link_info(s, args(input)?),
-        "md_render" => crate::edit::md_render(s, args(input)?),
+        "dir_list" => crate::edit::dir_list(&s.workdir()?, args(input)?),
+        "link_info" => crate::edit::link_info(&s.workdir()?, args(input)?),
+        "md_render" => crate::edit::md_render(&s.workdir()?, args(input)?),
         "md_preview" => crate::edit::md_preview(args(input)?),
-        "text_view" => crate::edit::text_view(s, args(input)?),
-        "text_read" => crate::edit::text_read(s, args(input)?),
-        "text_write" => crate::edit::text_write(s, args(input)?),
-        "file_names" => crate::edit::file_names(s),
-        "find_in_files" => crate::edit::find(s, args(input)?),
+        "text_view" => crate::edit::text_view(&s.workdir()?, args(input)?),
+        "text_read" => crate::edit::text_read(&s.workdir()?, args(input)?),
+        "text_write" => crate::edit::text_write(&s.workdir()?, args(input)?),
+        "file_names" => crate::edit::file_names(&s.workdir()?),
+        "find_in_files" => crate::edit::find(&s.workdir()?, args(input)?),
         "file_history" => crate::edit::file_history(s, args(input)?),
         "line_marks" => crate::edit::line_marks(s, args(input)?),
-        "local_path" => crate::edit::local_path(s, args(input)?),
+        "local_path" => crate::edit::local_path(&s.workdir()?, args(input)?),
         "text_diff" => crate::edit::text_diff(s, args(input)?),
-        "replace_in_files" => crate::edit::replace_in_files(s, args(input)?),
-        "backlinks" => crate::edit::backlinks(s, args(input)?),
-        "file_create" => crate::edit::file_create(s, args(input)?),
-        "file_rename" => crate::edit::file_rename(s, args(input)?),
-        "file_delete" => crate::edit::file_delete(s, args(input)?),
-        "draft_save" => crate::drafts::save(manager, s, args(input)?),
-        "draft_read" => crate::drafts::read(manager, s, args(input)?),
-        "draft_drop" => crate::drafts::drop(manager, s, args(input)?),
-        "draft_paths" => crate::drafts::paths(manager, s),
+        "replace_in_files" => crate::edit::replace_in_files(&s.workdir()?, args(input)?),
+        "backlinks" => crate::edit::backlinks(&s.workdir()?, args(input)?),
+        "file_create" => crate::edit::file_create(&s.workdir()?, args(input)?),
+        "file_rename" => crate::edit::file_rename(&s.workdir()?, args(input)?),
+        "file_delete" => crate::edit::file_delete(&s.workdir()?, args(input)?),
+        "draft_save" => crate::drafts::save(manager, &s.workdir()?, args(input)?),
+        "draft_read" => crate::drafts::read(manager, &s.workdir()?, args(input)?),
+        "draft_drop" => crate::drafts::drop(manager, &s.workdir()?, args(input)?),
+        "draft_paths" => crate::drafts::paths(manager, &s.workdir()?),
         "op_history" => crate::undo::history(s),
         "op_undo" => crate::undo::undo(s),
         "op_redo" => crate::undo::redo(s),
@@ -197,6 +217,42 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "conflict_resolve" => crate::merge::conflict_resolve(s, args(input)?),
         "conflict_side" => crate::merge::conflict_side(s, args(input)?),
         other => Err(ApiError::new("bad-request", format!("unknown command: {other}"))),
+    }
+}
+
+/// Commands for a folder open in folder mode: edit mode, without anything that needs git.
+fn folder_dispatch(manager: &Manager, f: &FolderSession, command: &str, input: Value) -> Api<Value> {
+    let w = f.workdir();
+    let viewer = || Viewer { slot: &f.open_file, workdir: Some(f.workdir()), repo: None };
+    match command {
+        "summary" => json(f.summary()),
+        "dir_list" => crate::edit::dir_list(&w, args(input)?),
+        "link_info" => crate::edit::link_info(&w, args(input)?),
+        "md_render" => crate::edit::md_render(&w, args(input)?),
+        "md_preview" => crate::edit::md_preview(args(input)?),
+        "text_view" => crate::edit::text_view(&w, args(input)?),
+        "text_read" => crate::edit::text_read(&w, args(input)?),
+        "text_write" => crate::edit::text_write(&w, args(input)?),
+        "file_names" => crate::edit::file_names(&w),
+        "find_in_files" => crate::edit::find(&w, args(input)?),
+        "replace_in_files" => crate::edit::replace_in_files(&w, args(input)?),
+        "backlinks" => crate::edit::backlinks(&w, args(input)?),
+        "local_path" => crate::edit::local_path(&w, args(input)?),
+        "file_create" => crate::edit::file_create(&w, args(input)?),
+        "file_rename" => crate::edit::file_rename(&w, args(input)?),
+        "file_delete" => crate::edit::file_delete(&w, args(input)?),
+        "draft_save" => crate::drafts::save(manager, &w, args(input)?),
+        "draft_read" => crate::drafts::read(manager, &w, args(input)?),
+        "draft_drop" => crate::drafts::drop(manager, &w, args(input)?),
+        "draft_paths" => crate::drafts::paths(manager, &w),
+        "file_open" => file_open(&viewer(), args(input)?),
+        "file_lines" => file_lines(&viewer(), args(input)?),
+        "file_tokens" => file_tokens(&viewer(), args(input)?),
+        "file_search" => file_search(&viewer(), args(input)?),
+        "line_marks" => json(LineMarks { state: "no-repository".to_owned(), marks: Vec::new() }),
+        "op_history" => json(OpHistory { entries: Vec::new(), undo: None, redo: None }),
+        "check_repo" => Ok(Value::Bool(f.became_repo())),
+        _ => Err(ApiError::new("no-repository", "this folder is not managed by git")),
     }
 }
 
@@ -292,6 +348,8 @@ fn summary(session: &Session, snapshot: &Snapshot) -> Summary {
     let t = history.timings;
     Summary {
         session: session.id,
+        kind: "repo".to_owned(),
+        opened_from: None,
         generation: snapshot.generation,
         path: session.path.display().to_string(),
         name: session.name.clone(),
@@ -299,10 +357,10 @@ fn summary(session: &Session, snapshot: &Snapshot) -> Summary {
         main: session.main.as_ref().map(|m| m.display().to_string()),
         linked: session.linked,
         repo_name: session.repo_name.clone(),
-        commits: history.len() as u32,
+        commits: Some(history.len() as u32),
         loading: snapshot.loading,
-        rows: snapshot.view.len() as u32,
-        max_lanes: snapshot.view.layout.max_lanes as u32,
+        rows: Some(snapshot.view.len() as u32),
+        max_lanes: Some(snapshot.view.layout.max_lanes as u32),
         refs: history
             .refs
             .iter()
@@ -756,19 +814,41 @@ fn diff_tokens(session: &Session, input: DiffTokensIn) -> Api<Value> {
     json(DiffTokens { hunks })
 }
 
+/// Where the file viewer reads from: a repository session, or a plain folder (folder mode), which has no commits.
+pub(crate) struct Viewer<'a> {
+    pub slot: &'a Mutex<Option<OpenFile>>,
+    /// None for a bare repository: no working folder, only commits.
+    pub workdir: Option<Workdir<'a>>,
+    pub repo: Option<&'a gix::ThreadSafeRepository>,
+}
+
+impl Session {
+    fn viewer(&self) -> Viewer<'_> {
+        Viewer { slot: &self.open_file, workdir: self.workdir().ok(), repo: Some(&self.repo) }
+    }
+}
+
 /// Passes the open file with the same key to `f`, or reads it fresh if none is open.
-fn with_file<T>(session: &Session, key: &FileKey, f: impl FnOnce(&mut OpenFile) -> Api<T>) -> Api<T> {
-    let mut guard = session.open_file.lock().unwrap_or_else(|e| e.into_inner());
+fn with_file<T>(v: &Viewer, key: &FileKey, f: impl FnOnce(&mut OpenFile) -> Api<T>) -> Api<T> {
+    let mut guard = v.slot.lock().unwrap_or_else(|e| e.into_inner());
     if guard.as_ref().is_none_or(|open| open.key != *key) {
         // Check the path before reading, and follow any WSL link Windows can't traverse while keeping the requested key.
         let target = match &key.commit {
             None => {
-                let checked = crate::edit::inside(session, &key.path)?;
-                FileKey { path: crate::edit::follow(session, &key.path, checked)?.0, ..key.clone() }
+                let w = v.workdir.as_ref().ok_or_else(|| ApiError::new("no-worktree", "the repository has no working folder"))?;
+                let checked = crate::edit::inside(w, &key.path)?;
+                FileKey { path: crate::edit::follow(w, &key.path, checked)?.0, ..key.clone() }
             }
             Some(_) => key.clone(),
         };
-        let mut open = OpenFile::load(&session.repo.to_thread_local(), &target).map_err(git)?;
+        let mut open = match (v.repo, &target.commit) {
+            (Some(repo), _) => OpenFile::load(&repo.to_thread_local(), &target).map_err(git)?,
+            (None, None) => {
+                let w = v.workdir.as_ref().expect("checked above");
+                OpenFile::load_folder(&w.root, &target).map_err(git)?
+            }
+            (None, Some(_)) => return Err(ApiError::new("no-repository", "this folder is not managed by git")),
+        };
         open.key = key.clone();
         *guard = Some(open);
     }
@@ -776,17 +856,17 @@ fn with_file<T>(session: &Session, key: &FileKey, f: impl FnOnce(&mut OpenFile) 
 }
 
 #[derive(Deserialize)]
-struct FileIn {
+pub(crate) struct FileIn {
     file: FileKey,
 }
 
-fn file_open(session: &Session, input: FileIn) -> Api<Value> {
+pub(crate) fn file_open(v: &Viewer, input: FileIn) -> Api<Value> {
     // Working-folder files are read fresh on every open. Reusing a held copy would hide content saved in the
     // meantime (edit mode). Follow-up line requests (`file_lines`) use what was read this time.
     if input.file.commit.is_none() {
-        *session.open_file.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *v.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
-    with_file(session, &input.file, |open| {
+    with_file(v, &input.file, |open| {
         let (kind, image, lfs_size) = match &open.kind {
             Kind::Text => ("text", None, None),
             Kind::Binary => ("binary", None, None),
@@ -857,14 +937,14 @@ fn file_open(session: &Session, input: FileIn) -> Api<Value> {
 }
 
 #[derive(Deserialize)]
-struct FileRange {
+pub(crate) struct FileRange {
     file: FileKey,
     start: usize,
     count: usize,
 }
 
-fn file_lines(session: &Session, input: FileRange) -> Api<Value> {
-    with_file(session, &input.file, |open| {
+pub(crate) fn file_lines(v: &Viewer, input: FileRange) -> Api<Value> {
+    with_file(v, &input.file, |open| {
         let end = input.start.saturating_add(input.count.min(MAX_PAGE)).min(open.index.len());
         let start = input.start.min(end);
         let lines = (start..end)
@@ -877,8 +957,8 @@ fn file_lines(session: &Session, input: FileRange) -> Api<Value> {
     })
 }
 
-fn file_tokens(session: &Session, input: FileRange) -> Api<Value> {
-    with_file(session, &input.file, |open| {
+pub(crate) fn file_tokens(v: &Viewer, input: FileRange) -> Api<Value> {
+    with_file(v, &input.file, |open| {
         let end = input.start.saturating_add(input.count.min(MAX_PAGE)).min(open.index.len());
         let start = input.start.min(end);
         let tokens = match open.highlighter.as_mut() {
@@ -890,13 +970,13 @@ fn file_tokens(session: &Session, input: FileRange) -> Api<Value> {
 }
 
 #[derive(Deserialize)]
-struct FileSearchIn {
+pub(crate) struct FileSearchIn {
     file: FileKey,
     query: String,
 }
 
-fn file_search(session: &Session, input: FileSearchIn) -> Api<Value> {
-    with_file(session, &input.file, |open| {
+pub(crate) fn file_search(v: &Viewer, input: FileSearchIn) -> Api<Value> {
+    with_file(v, &input.file, |open| {
         let query = input.query.to_lowercase();
         let mut lines = Vec::new();
         let mut truncated = false;
