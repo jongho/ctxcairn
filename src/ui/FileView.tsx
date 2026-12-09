@@ -192,10 +192,10 @@ export default function FileView(props: Props) {
             <Show when={query()}>
               <span class="dim">{hits().length ? t("search.count", { current: hitAt() + 1, total: hits().length }) : t("search.none")}</span>
               <span class="find">
-                <button class="quiet" title={t("search.prev")} disabled={hits().length === 0} onClick={() => step(-1)}>
+                <button class="quiet" title={t("search.prev")} aria-label={t("search.prev")} disabled={hits().length === 0} onClick={() => step(-1)}>
                   ↑
                 </button>
-                <button class="quiet" title={t("search.next")} disabled={hits().length === 0} onClick={() => step(1)}>
+                <button class="quiet" title={t("search.next")} aria-label={t("search.next")} disabled={hits().length === 0} onClick={() => step(1)}>
                   ↓
                 </button>
               </span>

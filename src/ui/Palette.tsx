@@ -4,6 +4,7 @@ import { fold } from "../fold";
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { type MessageKey, t } from "../i18n";
 import Icon, { type IconName } from "./Icon";
+import { followCursor } from "./followCursor";
 
 export interface Command {
   title: MessageKey;
@@ -15,6 +16,8 @@ export interface Command {
 export default function Palette(props: { commands: Command[]; onClose: () => void }) {
   const [query, setQuery] = createSignal("");
   const [at, setAt] = createSignal(0);
+  let list: HTMLUListElement | undefined;
+  followCursor(at, () => list);
   let input!: HTMLInputElement;
   onMount(() => input.focus());
 
@@ -56,7 +59,7 @@ export default function Palette(props: { commands: Command[]; onClose: () => voi
             e.preventDefault();
           }}
         />
-        <ul>
+        <ul ref={list}>
           <For each={found()}>
             {(command, i) => (
               <li classList={{ on: i() === at() }} onMouseEnter={() => setAt(i())} onClick={() => run(command)}>

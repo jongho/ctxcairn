@@ -133,7 +133,12 @@ pub fn parse(raw: &[u8]) -> Status {
                     status.conflicted.push(Entry { path: fields[10].to_owned(), old_path: None, code: 'U' });
                 }
             }
-            Some('?') => status.untracked.push(Entry { path: record[2..].to_owned(), old_path: None, code: '?' }),
+            // `? path`; a record cut short (`?` alone) is skipped rather than sliced past its end.
+            Some('?') => {
+                if let Some(path) = record.strip_prefix("? ").filter(|p| !p.is_empty()) {
+                    status.untracked.push(Entry { path: path.to_owned(), old_path: None, code: '?' });
+                }
+            }
             _ => {}
         }
     }

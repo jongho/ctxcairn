@@ -3,11 +3,12 @@
 import { For } from "solid-js";
 import { t } from "../i18n";
 import { GROUPS, SHORTCUTS } from "../shortcuts";
+import { holdFocus } from "./dialogFocus";
 
 export default function Shortcuts(props: { onClose: () => void }) {
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div class="dialog shortcuts" role="dialog" aria-label={t("keys.title")} onClick={(e) => e.stopPropagation()}>
+      <div ref={holdFocus} class="dialog shortcuts" role="dialog" aria-label={t("keys.title")} onClick={(e) => e.stopPropagation()}>
         <h2>{t("keys.title")}</h2>
         <div class="shortcut-groups">
           <For each={GROUPS}>

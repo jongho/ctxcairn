@@ -38,7 +38,9 @@ fn reveal(session: u32, path: String, manager: State<'_, Manager>) -> Result<(),
 /// Reports the repository given via `CTXCAIRN_REPO` or the first argument, so benchmarks don't need picking by hand.
 #[tauri::command]
 fn initial_repo() -> Option<String> {
-    std::env::var("CTXCAIRN_REPO").ok().or_else(|| std::env::args().nth(1)).filter(|s| !s.is_empty())
+    // An empty variable counts as unset. macOS may pass `-psn_…` when started from Finder; options aren't paths.
+    let from_env = std::env::var("CTXCAIRN_REPO").ok().filter(|s| !s.is_empty());
+    from_env.or_else(|| std::env::args().nth(1).filter(|s| !s.is_empty() && !s.starts_with('-')))
 }
 
 /// Localizes the text of items we added to the app menu to the UI language. The menu is built on the Rust side and doesn't know the UI's language setting.

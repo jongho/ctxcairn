@@ -192,14 +192,17 @@ fn a_failed_save_leaves_the_original_whole() {
     assert_eq!(r.bytes("legacy.c"), before);
     assert!(r.temp_files().is_empty());
 
-    // A temp file left by a crash mid-save doesn't block the next save. The original stays intact until then.
-    let stale = format!(".digits.txt.ctxcairn-{}.tmp", std::process::id());
+    // A temp file left by a crash mid-save doesn't block the next save, and is never taken for the file. The original
+    // stays intact until then.
+    let stale = format!(".ctxcairn-{}-0.tmp", std::process::id());
     r.put(&stale, b"half written");
     let original = r.bytes("digits.txt");
     assert!(!original.starts_with(b"half"));
     r.edit("digits.txt", |text| text.replacen("one", "ONE", 1)).unwrap();
     assert!(r.bytes("digits.txt").starts_with(b"ONE\n"));
-    assert!(r.temp_files().is_empty(), "{:?}", r.temp_files());
+    // (Gone already if this save happened to pick the same name, which it then wrote over whole.)
+    let _ = std::fs::remove_file(r.fixture.dir.join(&stale));
+    assert!(r.temp_files().is_empty(), "the save left {:?}", r.temp_files());
 
     // The executable bit isn't lost.
     #[cfg(unix)]

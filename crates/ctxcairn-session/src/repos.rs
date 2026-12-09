@@ -178,6 +178,14 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
         }
         *job = Some(cancel.clone());
     }
+    // Cleared however this ends — a panic too — or no clone could start again until restart.
+    struct Clear<'a>(&'a std::sync::Mutex<Option<Cancel>>);
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+    let _clear = Clear(&manager.clone_job);
     let mut op = None;
     let envs = match (manager.broker.as_ref(), std::env::current_exe()) {
         (Some(broker), Ok(exe)) => {

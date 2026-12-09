@@ -13,7 +13,8 @@ export const ZOOM_MIN = 0.7;
 export const ZOOM_MAX = 2;
 const STEP = 0.1;
 
-const clamp = (value: number) => Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value)) * 10) / 10;
+/// A stored value that isn't a number (edited settings) reads as 100%.
+const clamp = (value: number) => (Number.isFinite(value) ? Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value)) * 10) / 10 : 1);
 
 export const zoomIn = () => setSettings("zoom", (z) => clamp(z + STEP));
 export const zoomOut = () => setSettings("zoom", (z) => clamp(z - STEP));

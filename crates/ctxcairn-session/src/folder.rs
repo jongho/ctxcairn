@@ -106,7 +106,7 @@ impl FolderSession {
                 let _ = tx.send(Signal::BecameRepo);
                 return;
             }
-            if event.paths.iter().all(|p| p.components().any(|c| c.as_os_str() == ".git")) {
+            if event.paths.iter().all(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))) {
                 return;
             }
             if is_touch(&event.kind) && event.paths.iter().all(|p| p.is_dir()) {

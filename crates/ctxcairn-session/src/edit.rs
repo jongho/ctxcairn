@@ -524,11 +524,16 @@ fn token(bytes: &[u8]) -> String {
 }
 
 /// An empty stamp if the file doesn't exist — meaning "a file that doesn't exist yet".
-fn token_of(path: &Path) -> String {
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-        return String::new();
+/// The token of the file now on disk; empty when there is none. A file that is there but can't be read (no permission)
+/// is an error, not "no file": a save meant for a new file must not overwrite it.
+fn token_of(path: &Path) -> std::io::Result<String> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_file() => return Ok(String::new()),
+        Ok(_) => {}
     }
-    std::fs::read(path).map(|bytes| token(&bytes)).unwrap_or_default()
+    std::fs::read(path).map(|bytes| token(&bytes))
 }
 
 /// Converts Markdown, or an HTML file, into HTML for preview.
@@ -943,19 +948,25 @@ pub struct WriteIn {
 /// Writes a temp file in the same folder and renames it over. A crash midway leaves only the temp file; the original is intact.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().ok_or_else(|| std::io::Error::other("no parent folder"))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let temp = dir.join(format!(".{name}.ctxcairn-{}.tmp", std::process::id()));
+    // A short name of its own: the file's name in it could pass the length limit, and two saves at once (the editor and
+    // a replace) would share one temporary file.
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = dir.join(format!(".ctxcairn-{}-{seq}.tmp", std::process::id()));
+    let permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
     let result = (|| {
         let mut file = std::fs::File::create(&temp)?;
         file.write_all(bytes)?;
         // Make sure the content reaches disk before renaming. Otherwise a power loss could leave an empty file.
         file.sync_all()?;
         drop(file);
-        // Copy the original's permissions so things like the executable bit aren't lost.
-        if let Ok(meta) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&temp, meta.permissions());
+        std::fs::rename(&temp, path)?;
+        // The original's permissions (the executable bit), set once in place: set on the temporary file, a read-only one
+        // couldn't be removed again on Windows if the rename failed.
+        if let Some(permissions) = permissions {
+            let _ = std::fs::set_permissions(path, permissions);
         }
-        std::fs::rename(&temp, path)
+        Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
@@ -977,7 +988,7 @@ pub fn text_write(w: &Workdir, input: WriteIn) -> Api<Value> {
         return Err(bad("is a folder"));
     }
     let _writing = w.writing.lock().unwrap_or_else(|e| e.into_inner());
-    let current = token_of(&path);
+    let current = token_of(&path).map_err(|e| io(&input.path, e))?;
     if !input.force && current != input.token {
         return Err(ApiError::new("changed-on-disk", "the file changed on disk after it was opened; it was not overwritten"));
     }
@@ -1016,14 +1027,14 @@ pub struct GrepIn {
     dir: String,
 }
 
-fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspecs: &[&str]) -> Api<GrepResult> {
+fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspecs: &[&str], keep: &(dyn Fn(&str) -> bool + Sync)) -> Api<GrepResult> {
     if !dir.is_empty() {
         inside(w, dir)?;
     }
     let Some(git) = w.git else {
         // Without git, the only pathspecs used here (`:(icase)*.md` and the like) become an extension filter.
         let extensions: Vec<String> = pathspecs.iter().filter_map(|p| p.strip_prefix(":(icase)*.")).map(str::to_lowercase).collect();
-        let options = crate::walk::GrepOptions { case_sensitive, dir: dir.trim_matches('/'), extensions: &extensions, max_bytes: MAX_EDIT_BYTES, max_hits: MAX_HITS };
+        let options = crate::walk::GrepOptions { case_sensitive, dir: dir.trim_matches('/'), extensions: &extensions, max_bytes: MAX_EDIT_BYTES, max_hits: MAX_HITS, keep };
         return Ok(crate::walk::grep(&w.root, patterns, &options));
     };
     if !case_sensitive {
@@ -1042,7 +1053,7 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
         // No size limit, as `git grep` has none.
         // Folding reads each file whole, on several threads at once: very large files (data dumps, minified bundles)
         // are left out, as in a plain folder.
-        let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: MAX_GREP_BYTES, max_hits: MAX_HITS };
+        let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: MAX_GREP_BYTES, max_hits: MAX_HITS, keep };
         return Ok(crate::walk::grep_paths(&w.root, &paths, patterns, &options));
     }
     let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F"];
@@ -1067,6 +1078,9 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
     for row in text.split('\n') {
         let mut parts = row.splitn(3, '\0');
         let (Some(path), Some(line), Some(content)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        if !keep(content) {
+            continue;
+        }
         if hits.len() >= MAX_HITS {
             truncated = true;
             break;
@@ -1083,7 +1097,7 @@ pub fn find(w: &Workdir, input: GrepIn) -> Api<Value> {
     if input.query.is_empty() {
         return json(GrepResult::default());
     }
-    json(grep(w, &[&input.query], input.case_sensitive, &input.dir, &[])?)
+    json(grep(w, &[&input.query], input.case_sensitive, &input.dir, &[], &|_| true)?)
 }
 
 /// Places (byte ranges) where `query` occurs in the text. Literal match — not a regex. Case-insensitive search
@@ -1307,19 +1321,28 @@ pub fn backlinks(w: &Workdir, input: PathIn) -> Api<Value> {
     if stem.is_empty() {
         return json(GrepResult::default());
     }
+    // Names compare in composed form: a name read from a macOS disk may be decomposed (`하` as `ㅎ` + `ㅏ`) while the
+    // links typed in notes are composed. Both forms are searched for, and lines are compared composed.
+    use unicode_normalization::UnicodeNormalization;
+    let (file, stem): (String, String) = (file.nfc().collect(), stem.nfc().collect());
     let wiki = format!("[[{stem}");
-    let mut found = grep(w, &[&wiki, &file], false, "", &[":(icase)*.md", ":(icase)*.markdown", ":(icase)*.mdx", ":(icase)*.mkd"])?;
-    // Exclude itself and lines where the name merely appears (not links).
-    let link = format!("{file})");
-    found.hits.retain(|hit| {
-        let lower = hit.text.to_lowercase();
-        hit.path != input.path
-            && (lower.contains(&format!("{}]]", wiki.to_lowercase()))
-                || lower.contains(&format!("{}|", wiki.to_lowercase()))
-                || lower.contains(&format!("{}#", wiki.to_lowercase()))
-                || lower.contains(&link.to_lowercase())
-                || lower.contains(&format!("{}#", file.to_lowercase())))
-    });
+    let (wiki_nfd, file_nfd): (String, String) = (wiki.nfd().collect(), file.nfd().collect());
+    let mut patterns = vec![wiki.as_str(), file.as_str()];
+    if wiki_nfd != wiki {
+        patterns.extend([wiki_nfd.as_str(), file_nfd.as_str()]);
+    }
+    // Lines where the name merely appears (not links) are left out, judged on the whole line: a link far along a long
+    // line is still one, though the line is cut for the screen.
+    let wiki_lower = wiki.to_lowercase();
+    let file_lower = file.to_lowercase();
+    let endings = [format!("{wiki_lower}]]"), format!("{wiki_lower}|"), format!("{wiki_lower}#"), format!("{file_lower})"), format!("{file_lower}#")];
+    let is_link = move |line: &str| {
+        let lower = line.nfc().collect::<String>().to_lowercase();
+        endings.iter().any(|e| lower.contains(e.as_str()))
+    };
+    let mut found = grep(w, &patterns, false, "", &[":(icase)*.md", ":(icase)*.markdown", ":(icase)*.mdx", ":(icase)*.mkd"], &is_link)?;
+    // Not itself.
+    found.hits.retain(|hit| hit.path != input.path);
     json(found)
 }
 

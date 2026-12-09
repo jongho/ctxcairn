@@ -5,6 +5,7 @@
 import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { api, type WorktreeInfo } from "../api";
 import { t } from "../i18n";
+import { holdFocus } from "./dialogFocus";
 
 export default function WorktreeRemove(props: {
   session: number;
@@ -50,7 +51,7 @@ export default function WorktreeRemove(props: {
 
   return (
     <div class="overlay" onClick={close}>
-      <div class="dialog worktree-remove" role="alertdialog" aria-label={t("worktree.removeTitle")} onClick={(e) => e.stopPropagation()}>
+      <div ref={holdFocus} class="dialog worktree-remove" role="alertdialog" aria-label={t("worktree.removeTitle")} onClick={(e) => e.stopPropagation()}>
         <h2>{t("worktree.removeTitle")}</h2>
         <p class="confirm-body">{t("worktree.removeBody", { path: props.path })}</p>
         <Show when={preview()} fallback={<p class="dim">{t(failed() ? "worktree.previewFailed" : "worktree.loading")}</p>}>

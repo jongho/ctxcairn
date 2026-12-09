@@ -4,6 +4,7 @@
 import { For, Show } from "solid-js";
 import type { OpHistory } from "../api";
 import { formatTime, type MessageKey, t } from "../i18n";
+import { holdFocus } from "./dialogFocus";
 
 const KINDS: Record<string, MessageKey> = {
   stage: "opkind.stage",
@@ -70,7 +71,7 @@ export default function History(props: {
 }) {
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div class="dialog history" role="dialog" aria-label={t("undo.history")} onClick={(e) => e.stopPropagation()}>
+      <div ref={holdFocus} class="dialog history" role="dialog" aria-label={t("undo.history")} onClick={(e) => e.stopPropagation()}>
         <h2>{t("undo.history")}</h2>
         <div class="row history-actions">
           <button type="button" class="secondary" disabled={props.busy || !props.history.undo} onClick={props.onUndo}>
