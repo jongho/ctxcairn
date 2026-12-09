@@ -7,6 +7,7 @@ import { createStore, reconcile } from "solid-js/store";
 import { api, type BinaryInfo, type FileInfo, type FileKey, type LineMark } from "../api";
 import { formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
+import FontView from "./FontView";
 import PdfView, { type PdfHandle } from "./PdfView";
 import { stableKey } from "./stableKey";
 import { nextZoomStep, ZOOM_STEPS } from "./zoom";
@@ -26,7 +27,7 @@ interface Props {
   hidePath?: boolean;
   /** Optional SVG image data URL used when previewing unsaved edits. */
   imageOverride?: string;
-  /** Reports the loaded file kind (`text`, `binary`, `image`, `pdf`, `lfs`, `too-large`). */
+  /** Reports the loaded file kind (`text`, `binary`, `image`, `pdf`, `font`, `lfs`, `too-large`). */
   onKind?: (kind: string) => void;
   onContextMenu?: (event: MouseEvent) => void;
   /** Receives a function that opens this view's find box. It returns false when the file has none (images, binaries). */
@@ -91,7 +92,7 @@ export default function FileView(props: Props) {
   createEffect(() => {
     const file = info();
     // A binary shown as an info card reports "binary" even when it is also too large to read whole.
-    if (file) props.onKind?.(file.binary && file.kind !== "image" && file.kind !== "pdf" ? "binary" : file.kind);
+    if (file) props.onKind?.(file.binary && !["image", "pdf", "font"].includes(file.kind) ? "binary" : file.kind);
   });
 
   const showBar = () => Boolean(props.onBack || props.commit || !props.hidePath || info()?.kind === "text");
@@ -269,6 +270,15 @@ export default function FileView(props: Props) {
                     </Show>
                   }
                 />
+              </Match>
+              <Match when={file().kind === "font" && file().font}>
+                {(font) => (
+                  <FontView
+                    src={file().image ?? ""}
+                    info={font()}
+                    fallback={<Show when={file().binary}>{(bin) => <BinaryCard info={bin()} size={file().size} />}</Show>}
+                  />
+                )}
               </Match>
               <Match when={file().kind === "lfs"}>
                 <div class="notice">{t("file.lfs", { size: formatBytes(file().lfsSize ?? 0) })}</div>
