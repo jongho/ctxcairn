@@ -3,6 +3,16 @@ import type { DiffHunk } from "./DiffHunk";
 
 export type FileDiffDto = { path: string, oldPath: string | null, status: string, binary: boolean, submodule: boolean, 
 /**
+ * For a submodule: the commit it pointed to before, and after. `None` where there was none (added, removed), or
+ * for the working folder when the submodule isn't checked out.
+ */
+submoduleOld: string | null, submoduleNew: string | null, 
+/**
+ * For a submodule's working changes: `S` then `C` (checked out at another commit), `M` (tracked files inside
+ * changed), `U` (untracked files inside), each `.` when not.
+ */
+submoduleState: string | null, 
+/**
  * Collapsed for exceeding the limit. Calling again with `force` expands it.
  */
 tooLarge: boolean, oldSize: number, newSize: number, oldLines: number, newLines: number, added: number, removed: number, hunks: Array<DiffHunk>, encoding: string, 

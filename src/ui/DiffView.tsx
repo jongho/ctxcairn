@@ -488,6 +488,17 @@ export function DiffSide(p: {
   );
 }
 
+/// What changed in a submodule, in words. For working changes the state flags say more than the commit ids alone.
+function submoduleSummary(d: FileDiffDto): string {
+  const state = d.submoduleState;
+  if (!state) return t("diff.submodule");
+  const parts: string[] = [];
+  if (state[1] === "C") parts.push(t("diff.submoduleCommit"));
+  if (state[2] === "M") parts.push(t("diff.submoduleModified"));
+  if (state[3] === "U") parts.push(t("diff.submoduleUntracked"));
+  return parts.length > 0 ? `${t("diff.submoduleWork")} ${parts.join(" · ")}` : t("diff.submodule");
+}
+
 /// The diff has no lines to draw, only a message (submodule, binary, collapsed, or no content change).
 export const hasNotice = (d: FileDiffDto) => d.submodule || d.binary || d.tooLarge || d.hunks.length === 0;
 
@@ -496,7 +507,14 @@ export function DiffNotice(p: { diff: FileDiffDto; onExpand: () => void }) {
   return (
     <Switch>
       <Match when={p.diff.submodule}>
-        <div class="notice">{t("diff.submodule")}</div>
+        <div class="notice">
+          <div>{submoduleSummary(p.diff)}</div>
+          <Show when={p.diff.submoduleOld || p.diff.submoduleNew}>
+            <div class="submodule-ids">
+              {p.diff.submoduleOld?.slice(0, 10) ?? "—"} → {p.diff.submoduleNew?.slice(0, 10) ?? t("diff.submoduleNotCheckedOut")}
+            </div>
+          </Show>
+        </div>
       </Match>
       <Match when={p.diff.binary}>
         <div class="notice">{t("diff.binary", sizes())}</div>

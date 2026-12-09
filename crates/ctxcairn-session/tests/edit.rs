@@ -1032,3 +1032,73 @@ fn renaming_a_link_onto_its_target_by_case_is_refused() {
     assert_eq!(r.bytes("Target.txt"), b"keep me\n");
     assert!(!std::fs::symlink_metadata(r.fixture.dir.join("Target.txt")).unwrap().file_type().is_symlink());
 }
+
+/// Runs git in `dir` without the user's settings.
+fn git_in(dir: &std::path::Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(["-c", "user.name=Hana Kim", "-c", "user.email=hana@example.test", "-c", "protocol.file.allow=always"])
+        .args(args)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+#[test]
+fn repositories_inside_are_listed_marked_and_kept_apart() {
+    let r = open("e-nested");
+    let root = r.fixture.dir.clone();
+    // A repository of its own under `vendor/` (ignored), one in the open, and a submodule recorded but not checked out.
+    for rel in ["vendor/lib", "tools/helper", "deep/a/b/c/far"] {
+        std::fs::create_dir_all(root.join(rel)).unwrap();
+        std::fs::write(root.join(rel).join("x.txt"), "x\n").unwrap();
+        git_in(&root.join(rel), &["init", "-q"]);
+        git_in(&root.join(rel), &["add", "-A"]);
+        git_in(&root.join(rel), &["commit", "-q", "-m", "x"]);
+    }
+    std::fs::write(root.join(".gitignore"), "vendor/\n").unwrap();
+    let head = r.fixture.git_text(&["-C", "tools/helper", "rev-parse", "HEAD"]);
+    r.fixture.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},libs/gone", head.trim())]);
+    std::fs::create_dir_all(root.join("libs/gone")).unwrap();
+    std::fs::write(root.join(".gitmodules"), "[submodule \"gone\"]\n\tpath = libs/gone\n\turl = https://example.test/gone.git\n").unwrap();
+
+    let list = r.call("nested_list", json!({})).unwrap();
+    let kinds: Vec<(String, String, bool)> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["path"].as_str().unwrap().to_owned(), n["kind"].as_str().unwrap().to_owned(), n["ignored"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("libs/gone".to_owned(), "submodule-missing".to_owned(), false),
+            ("tools/helper".to_owned(), "repo".to_owned(), false),
+            ("vendor/lib".to_owned(), "repo".to_owned(), true),
+        ],
+        "deeper than four folders isn't looked for up front"
+    );
+    assert_eq!(list[0]["registered"], true);
+
+    // The explorer marks them, and adds the deep one once its folder is listed.
+    let tools = r.call("dir_list", json!({ "path": "tools" })).unwrap();
+    assert_eq!(tools["entries"][0]["nested"], "repo");
+    r.call("dir_list", json!({ "path": "deep/a/b/c" })).unwrap();
+    let list = r.call("nested_list", json!({})).unwrap();
+    assert!(list.as_array().unwrap().iter().any(|n| n["path"] == "deep/a/b/c/far"), "{list}");
+
+    // Its files are its own repository's: no marks or history from this one.
+    let marks = r.call("line_marks", json!({ "path": "tools/helper/x.txt" })).unwrap();
+    assert_eq!(marks["state"], "nested-repository");
+    let history = r.call("file_history", json!({ "path": "tools/helper/x.txt" })).unwrap_err();
+    assert_eq!(history.code, "nested-repository");
+
+    // A submodule (or a folder holding one) isn't trashed or moved from here; a repository of its own may be.
+    assert_eq!(r.call("file_rename", json!({ "from": "libs", "to": "libs2" })).unwrap_err().code, "holds-submodule");
+    r.call("file_rename", json!({ "from": "tools", "to": "tools2" })).unwrap();
+    let list = r.call("nested_list", json!({})).unwrap();
+    assert!(list.as_array().unwrap().iter().any(|n| n["path"] == "tools2/helper"), "{list}");
+}

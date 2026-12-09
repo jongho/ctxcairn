@@ -168,6 +168,10 @@ pub fn preview(input: PathIn) -> Api<Value> {
     ];
     templates.extend(detected.iter().filter(|(_, on)| *on).map(|(id, _)| (*id).to_owned()));
     let first_commit = risky.is_empty() && !warnings.iter().any(|w| w == "many-files") && count > 0;
+    let nested = if already_repo { Vec::new() } else { crate::nested::own_repos(&real, &Default::default()) };
+    if !nested.is_empty() {
+        warnings.push("nested-repos".to_owned());
+    }
     json(InitPreview {
         path: real.display().to_string(),
         git: version.is_some(),
@@ -182,6 +186,7 @@ pub fn preview(input: PathIn) -> Api<Value> {
         risky,
         warnings,
         first_commit,
+        nested,
     })
 }
 

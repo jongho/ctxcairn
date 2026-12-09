@@ -24,6 +24,7 @@ import type { ConflictFile } from "./bindings/ConflictFile";
 import type { MergePreview } from "./bindings/MergePreview";
 import type { OpHistory } from "./bindings/OpHistory";
 import type { DirEntryDto } from "./bindings/DirEntryDto";
+import type { NestedRepo } from "./bindings/NestedRepo";
 import type { LinkInfo } from "./bindings/LinkInfo";
 import type { FileCommit } from "./bindings/FileCommit";
 import type { FileHistory } from "./bindings/FileHistory";
@@ -67,6 +68,7 @@ export type { BranchInfo } from "./bindings/BranchInfo";
 export type { ConflictSegment } from "./bindings/ConflictSegment";
 export type { RepoState } from "./bindings/RepoState";
 export type { GitInfo, WorktreeInfo, WorktreeRemovePreview };
+export type { NestedRepo };
 export type { BranchList, CommitResult, ConflictFile, MergePreview, DirEntryDto, FileCommit, FileHistory, GrepResult, LinkInfo, MdRendered, OpHistory, OpResult, RememberedAuth, LineMark, LineMarks, RepoBadge, ReplaceResult, Draft, DraftUsage, TextFile, TextFormat, TextView, UndoResult, WorkStatus };
 
 export type ConflictPick = "ours" | "theirs" | "both" | "both-theirs-first" | "base" | "text";
@@ -136,6 +138,8 @@ export const api = {
   }) => rpc<InitResult>("repo_init", input),
   folderCreate: (parent: string, name: string) => rpc<{ path: string }>("folder_create", { parent, name }),
   repoBadges: (paths: string[]) => rpc<RepoBadge[]>("repo_badges", { paths }),
+  /// Badges read from files only: branch, commit, and its time, without counting changes (`light`).
+  repoHeads: (paths: string[]) => rpc<RepoBadge[]>("repo_heads", { paths }),
   repoScan: (dir: string) => rpc<string[]>("repo_scan", { dir }),
   repoClone: (url: string, dir: string) => rpc<string>("repo_clone", { url, dir }),
   repoCloneCancel: () => rpc<boolean>("repo_clone_cancel", {}),
@@ -219,6 +223,10 @@ export const api = {
   merge: (session: number, name: string) => rpc<OpResult>("merge", { session, name }),
   rebase: (session: number, name: string) => rpc<OpResult>("rebase", { session, name }),
   dirList: (session: number, path: string) => rpc<{ entries: DirEntryDto[]; truncated: boolean }>("dir_list", { session, path }),
+  /// Repositories inside the open folder: submodules, other worktrees, and repositories of their own.
+  nestedList: (session: number) => rpc<NestedRepo[]>("nested_list", { session }),
+  /// Watches these open files where they are inside repositories within the folder (outside its own watch).
+  watchOpenFiles: (session: number, paths: string[]) => rpc<null>("watch_open_files", { session, paths }),
   linkInfo: (session: number, path: string) => rpc<LinkInfo | null>("link_info", { session, path }),
   mdRender: (session: number, path: string) => rpc<MdRendered>("md_render", { session, path }),
   mdPreview: (session: number, text: string, html = false) => rpc<MdRendered>("md_preview", { session, text, html }),

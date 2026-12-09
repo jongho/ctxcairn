@@ -230,6 +230,7 @@ pub fn dir_list(w: &Workdir, input: PathIn) -> Api<Value> {
     let (dir_rel, dir) = follow(w, &input.path, inside(w, &input.path)?)?;
     let prefix = input.path.trim_matches('/');
     let nested = nested_worktrees(w);
+    let repos_inside = crate::nested::list(w);
     struct RawEntry {
         name: String,
         path: String,
@@ -293,9 +294,20 @@ pub fn dir_list(w: &Workdir, input: PathIn) -> Api<Value> {
             false
         };
         let worktree = if is_dir { nested.iter().find(|w| w.as_path() == item.entry_path).map(|w| w.display().to_string()) } else { None };
-        let repo = is_dir && worktree.is_none() && item.entry_path.join(".git").exists();
-        entries.push(DirEntryDto { name: item.name, path: item.path, dir: is_dir, symlink: item.symlink, ignored: false, worktree, repo });
+        let repo = is_dir && worktree.is_none() && !item.symlink && item.entry_path.join(".git").exists();
+        let kind = repos_inside.iter().find(|n| n.path == item.path).map(|n| n.kind);
+        let kind = kind.or(repo.then_some(crate::nested::NestedKind::Repo));
+        entries.push(DirEntryDto { name: item.name, path: item.path, dir: is_dir, symlink: item.symlink, ignored: false, worktree, repo, nested: kind });
     }
+    // Repositories the list missed (deeper than it looks, or made since) or that are gone are put right, so watches and
+    // searches follow what the explorer shows.
+    let seen: Vec<(String, bool)> = entries
+        .iter()
+        .filter(|e| e.dir && e.worktree.is_none())
+        .filter(|e| e.repo || repos_inside.iter().any(|n| n.path == e.path && n.kind == crate::nested::NestedKind::Repo))
+        .map(|e| (e.path.clone(), e.repo))
+        .collect();
+    crate::nested::notice(w, &seen);
     // Asked without a trailing `/`: git still finds out a folder is one and applies folder-only rules, while a blank
     // line in a CRLF `.gitignore` (the usual checkout on Windows) becomes an empty rule that matches every path asked
     // with a trailing `/`.
@@ -1234,7 +1246,9 @@ pub struct TextDiffIn {
 /// `line_marks`, so the diff shows exactly the lines marked beside the editor, unsaved edits included.
 /// Line endings are compared as `\n` on both sides, the way the editor holds text.
 pub fn text_diff(session: &Session, input: TextDiffIn) -> Api<Value> {
-    inside(&session.workdir()?, &input.path)?;
+    let w = session.workdir()?;
+    inside(&w, &input.path)?;
+    not_nested(&w, &input.path)?;
     let repo = session.repo.to_thread_local();
     let base = repo
         .head_id()
@@ -1275,7 +1289,12 @@ pub fn local_path(w: &Workdir, input: LocalPathIn) -> Api<Value> {
 /// Uncommitted lines — compared with the last commit (HEAD), returns added lines, modified lines, and deletion spots.
 /// Old content is not returned — marking only. Compared with HEAD regardless of staging.
 pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {
-    let path = inside(&session.workdir()?, &input.path)?;
+    let w = session.workdir()?;
+    let path = inside(&w, &input.path)?;
+    // This repository knows nothing of a file in another one: every line would show as added.
+    if crate::nested::containing(&w, &input.path).is_some() {
+        return json(LineMarks { state: "nested-repository".to_owned(), marks: Vec::new() });
+    }
     let normalize = |bytes: &[u8]| {
         let forced = (!input.encoding.is_empty()).then_some(input.encoding.as_str());
         normalize_eol(&text::decode(bytes, forced).text)
@@ -1376,6 +1395,7 @@ pub struct HistoryIn {
 pub fn file_history(session: &Session, input: HistoryIn) -> Api<Value> {
     inside(&session.workdir()?, &input.path)?;
     let w = session.workdir()?;
+    not_nested(&w, &input.path)?;
     let git = w.runner()?;
     // `--skip` combined with `--follow` starts from the wrong commit (it skips before filtering).
     // So everything is fetched from the start and skipped here. Asking for one extra tells whether more follow.
@@ -1485,6 +1505,28 @@ fn no_worktree_inside(w: &Workdir, full: &Path, rel: &str) -> Api<()> {
     }
 }
 
+/// Refuses a file of another repository inside this one, for features that ask this repository's git about it.
+fn not_nested(w: &Workdir, rel: &str) -> Api<()> {
+    match crate::nested::containing(w, rel) {
+        Some(n) => Err(ApiError::new("nested-repository", format!("{rel} belongs to the repository {} inside this one", n.path))),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a path that is a submodule, or a folder holding one. `.gitmodules` and the index record where it is, so
+/// renaming, moving, or trashing it here would leave the repository pointing at a missing folder.
+fn no_submodule_inside(w: &Workdir, rel: &str) -> Api<()> {
+    let rel = rel.trim_matches('/');
+    let held = crate::nested::list(w).into_iter().find(|n| {
+        matches!(n.kind, crate::nested::NestedKind::Submodule | crate::nested::NestedKind::SubmoduleMissing)
+            && (n.path == rel || n.path.starts_with(&format!("{rel}/")))
+    });
+    match held {
+        Some(n) => Err(ApiError::new("holds-submodule", format!("{rel} holds the submodule {}; change submodules with git", n.path))),
+        None => Ok(()),
+    }
+}
+
 /// Whether two names are one directory entry, links not followed.
 fn same_entry(a: &Path, b: &Path) -> bool {
     let (Ok(x), Ok(y)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else { return false };
@@ -1532,6 +1574,7 @@ pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
         return Err(bad("the name is empty"));
     }
     no_worktree_inside(w, &from, &input.from)?;
+    no_submodule_inside(w, &input.from)?;
     if std::fs::symlink_metadata(&from).is_err() {
         return Err(ApiError::new("not-found", format!("no such file: {}", input.from)));
     }
@@ -1554,6 +1597,8 @@ pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
         std::fs::create_dir_all(parent).map_err(|e| io(&input.to, e))?;
     }
     std::fs::rename(&from, &to).map_err(|e| io(&input.from, e))?;
+    // A repository inside may have moved with it.
+    w.nested.clear();
     log(w, "file-rename", &[input.from.clone(), input.to.clone()], format!("{} → {}", input.from, input.to));
     Ok(Value::Null)
 }
@@ -1565,10 +1610,12 @@ pub fn file_delete(w: &Workdir, input: PathIn) -> Api<Value> {
         return Err(bad("the working tree itself is not deleted"));
     }
     no_worktree_inside(w, &path, &input.path)?;
+    no_submodule_inside(w, &input.path)?;
     if std::fs::symlink_metadata(&path).is_err() {
         return Err(ApiError::new("not-found", format!("no such file: {}", input.path)));
     }
     to_trash(&path).map_err(|e| ApiError::new("io", format!("could not move to the trash: {e}")))?;
+    w.nested.clear();
     log(w, "file-delete", std::slice::from_ref(&input.path), input.path.clone());
     Ok(Value::Null)
 }

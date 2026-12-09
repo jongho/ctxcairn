@@ -590,6 +590,12 @@ button.link:active:not(:disabled),
   -webkit-user-select: text;
 }
 
+/* The commits a submodule pointed to before and after. */
+.submodule-ids {
+  margin-top: 4px;
+  font-family: var(--mono);
+}
+
 /* A repository of its own picked in the changes list: what it is, and buttons to open or ignore it. */
 .nested-notice {
   max-width: 640px;
@@ -4688,6 +4694,105 @@ kbd {
   white-space: nowrap;
 }
 
+/* Into a repository inside the open one, or back out. Narrow: an icon and a count, or the name it goes back to. */
+.nested-button {
+  max-width: 220px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Repositories inside a plain folder: a foldable list above the explorer, or the Git-mode overview. */
+/* Repositories inside a folder about to become a repository. */
+.init-nested-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  max-height: 72px;
+  overflow: auto;
+}
+
+.nested-repos {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.nested-panel {
+  margin: 0 6px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  max-height: 40%;
+}
+
+.nested-overview {
+  margin-top: 16px;
+  text-align: left;
+  max-height: 50vh;
+}
+
+.nested-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 4px;
+}
+
+.nested-head h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.nested-head .small-button {
+  white-space: nowrap;
+}
+
+.nested-toggle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nested-list {
+  overflow: auto;
+}
+
+.nested-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 24px;
+  padding: 0 6px;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 0;
+  color: inherit;
+  line-height: 1;
+}
+
+.nested-row:hover:not(:disabled) {
+  background: var(--row-alt);
+}
+
+.nested-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nested-branch {
+  font-family: var(--mono);
+}
+
+.nested-panel .nested-time {
+  display: none;
+}
+
 .branch-button .icon {
   color: var(--ref-branch);
 }
@@ -5260,6 +5365,11 @@ kbd {
   color: var(--badge-fg);
   background: var(--ref-worktree);
   border-radius: 3px;
+}
+
+/* A submodule that isn't checked out: there, but nothing in it yet. */
+.tree-worktree.dim {
+  opacity: 0.55;
 }
 
 /* Editing background color choices in settings: each swatch is the color itself, with a sample letter on it. */

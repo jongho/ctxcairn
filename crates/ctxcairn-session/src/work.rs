@@ -80,6 +80,8 @@ struct Sides {
     old_path: Option<String>,
     /// The file isn't in the index (untracked). The patch needs a "new file" header.
     untracked: bool,
+    /// A submodule: its state flags. `old` and `new` then hold the commit ids it points to, not file contents.
+    submodule: Option<String>,
 }
 
 fn sides(session: &Session, path: &str, staged: bool) -> Api<Sides> {
@@ -89,12 +91,23 @@ fn sides(session: &Session, path: &str, staged: bool) -> Api<Sides> {
     if staged {
         let entry = find(&all.staged).ok_or_else(|| gone(path))?;
         let from = entry.old_path.as_deref().unwrap_or(path);
+        if entry.submodule.is_some() {
+            return Ok(Sides {
+                old: object_id(git, &format!("HEAD:{from}")),
+                new: object_id(git, &format!(":{path}")),
+                code: entry.code,
+                old_path: entry.old_path,
+                untracked: false,
+                submodule: entry.submodule,
+            });
+        }
         Ok(Sides {
             old: blob(git, &format!("HEAD:{from}")),
             new: blob(git, &format!(":{path}")),
             code: entry.code,
             old_path: entry.old_path,
             untracked: false,
+            submodule: None,
         })
     } else {
         let (entry, untracked) = match find(&all.unstaged) {
@@ -102,6 +115,11 @@ fn sides(session: &Session, path: &str, staged: bool) -> Api<Sides> {
             None => (find(&all.untracked).ok_or_else(|| gone(path))?, true),
         };
         let file = git.workdir().join(path);
+        if entry.submodule.is_some() {
+            // What it is checked out at now, if it is checked out at all.
+            let now = if file.join(".git").exists() { Git::new(&file).head().map(String::into_bytes).unwrap_or_default() } else { Vec::new() };
+            return Ok(Sides { old: object_id(git, &format!(":{path}")), new: now, code: entry.code, old_path: None, untracked: false, submodule: entry.submodule });
+        }
         Ok(Sides {
             old: if untracked { Vec::new() } else { blob(git, &format!(":{path}")) },
             // For a deleted file the new side is empty.
@@ -109,7 +127,16 @@ fn sides(session: &Session, path: &str, staged: bool) -> Api<Sides> {
             code: if untracked { 'A' } else { entry.code },
             old_path: None,
             untracked,
+            submodule: None,
         })
+    }
+}
+
+/// `git rev-parse` of `spec` (a gitlink in a tree or the index gives the commit it points to). Empty if there is none.
+fn object_id(git: &Git, spec: &str) -> Vec<u8> {
+    match git.run_raw(&["rev-parse", "-q", "--verify", spec], None) {
+        Ok((Some(0), out)) => String::from_utf8_lossy(&out.stdout).trim().as_bytes().to_vec(),
+        _ => Vec::new(),
     }
 }
 
@@ -175,6 +202,15 @@ pub fn work_diff(session: &Session, input: WorkDiffIn) -> Api<Value> {
         untracked: sides.untracked,
         ..Default::default()
     };
+    if sides.submodule.is_some() {
+        let id = |bytes: &[u8]| (!bytes.is_empty()).then(|| String::from_utf8_lossy(bytes).into_owned());
+        dto.submodule = true;
+        dto.submodule_old = id(&sides.old);
+        dto.submodule_new = id(&sides.new);
+        // The flags describe the working folder against the index, so they belong to the unstaged side only.
+        dto.submodule_state = if input.staged { None } else { sides.submodule.clone() };
+        return json(dto);
+    }
     let owner = if input.staged { STAGED } else { UNSTAGED };
     fill_diff(session, &mut dto, &sides.old, &sides.new, owner, &input.path, input.context, input.force);
     json(dto)

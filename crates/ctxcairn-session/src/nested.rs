@@ -1,0 +1,306 @@
+//! Repositories inside the open folder: other worktrees, submodules, and repositories of their own.
+//!
+//! Git's boundary is a folder holding a `.git` (a folder or a file): what is below it belongs to that repository, and
+//! `git status`, `git ls-files`, and `git grep` don't go in. Watching, searching, and the explorer follow the same
+//! boundary, from this one list, whether the open folder is a repository or a plain folder.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Serialize;
+use ts_rs::TS;
+
+use crate::workdir::Workdir;
+
+/// How deep below the top repositories of their own are looked for. Submodules and worktrees are found at any depth,
+/// from the index and the worktree list. A deeper repository is added when the explorer lists the folder holding it.
+const MAX_DEPTH: usize = 4;
+/// Stops looking after this many.
+const MAX_FOUND: usize = 500;
+/// Folders not looked into: full of files, and next to never holding a repository.
+const SKIP: [&str; 2] = ["node_modules", "target"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum NestedKind {
+    /// Another worktree of the open repository.
+    Worktree,
+    /// A submodule that is checked out.
+    Submodule,
+    /// A submodule recorded in the index but not checked out (an empty folder, or none).
+    SubmoduleMissing,
+    /// A repository of its own: not a submodule of the open one.
+    Repo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct NestedRepo {
+    /// Relative to the top, `/`-separated.
+    pub path: String,
+    pub kind: NestedKind,
+    /// The open repository's ignore rules leave it out (it doesn't show in the changes list).
+    pub ignored: bool,
+    /// For a submodule: whether `.gitmodules` has it. One without can't be checked out.
+    pub registered: bool,
+}
+
+/// The list for one open folder, found when first asked for and kept until something may have changed it.
+#[derive(Default)]
+pub(crate) struct Cache {
+    found: Mutex<Option<Vec<NestedRepo>>>,
+    /// Watches the folders of open files inside repositories here, which the folder's own watch leaves out.
+    open_files: Mutex<Option<notify::RecommendedWatcher>>,
+    /// The explorer changed the list (see [`notice`]) and watches made from it are out of date.
+    changed: AtomicBool,
+}
+
+impl Cache {
+    pub(crate) fn clear(&self) {
+        *self.found.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(crate) fn stop_watching(&self) {
+        *self.open_files.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Whether [`notice`] changed the list since last asked.
+    pub(crate) fn take_changed(&self) -> bool {
+        self.changed.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// The repositories inside `w`, sorted by path.
+pub(crate) fn list(w: &Workdir) -> Vec<NestedRepo> {
+    if let Some(found) = w.nested.found.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return found.clone();
+    }
+    let found = find(w);
+    *w.nested.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.clone());
+    found
+}
+
+/// Adds repositories the explorer came across that the list doesn't have (deeper than [`MAX_DEPTH`], or made since),
+/// and drops ones whose `.git` is gone. True if the list changed.
+pub(crate) fn notice(w: &Workdir, seen: &[(String, bool)]) -> bool {
+    let mut slot = w.nested.found.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(found) = slot.as_mut() else { return false };
+    let mut changed = false;
+    for (path, repo) in seen {
+        let at = found.iter().position(|n| &n.path == path);
+        match (at, repo) {
+            (None, true) => {
+                found.push(NestedRepo { path: path.clone(), kind: NestedKind::Repo, ignored: false, registered: false });
+                changed = true;
+            }
+            (Some(i), false) if found[i].kind == NestedKind::Repo => {
+                found.remove(i);
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    if changed {
+        // Whether a newly seen one is ignored is worked out on the next full look.
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        w.nested.changed.store(true, Ordering::Relaxed);
+    }
+    changed
+}
+
+/// The real paths of everything in the list, for leaving them out of watches.
+pub(crate) fn real_paths(w: &Workdir) -> Vec<PathBuf> {
+    let root = crate::edit::real(&w.root);
+    list(w).iter().map(|n| crate::edit::real(&root.join(&n.path))).collect()
+}
+
+/// The entry `rel` is, or is inside, if any.
+pub(crate) fn containing(w: &Workdir, rel: &str) -> Option<NestedRepo> {
+    let rel = rel.trim_matches('/');
+    list(w).into_iter().find(|n| rel == n.path || rel.starts_with(&format!("{}/", n.path)))
+}
+
+/// Watches the open files (`rels`) that are inside repositories here, and reports them as `OpenFilesChanged` when they
+/// change. Each file's folder is watched, not the file: an editor saving by writing a new file and renaming it over the
+/// old one, or a checkout replacing it, would end a watch on the file itself. Replaces what was watched before; an empty
+/// list stops watching.
+pub(crate) fn watch_open_files(w: &Workdir, session: u32, rels: &[String], emit: crate::session::Emit) {
+    let root = crate::edit::real(&w.root);
+    let mut files: std::collections::HashMap<PathBuf, Vec<(std::ffi::OsString, String)>> = Default::default();
+    for rel in rels {
+        if containing(w, rel).is_none() {
+            continue;
+        }
+        let full = root.join(rel);
+        let (Some(dir), Some(name)) = (full.parent(), full.file_name()) else { continue };
+        files.entry(crate::edit::real(dir)).or_default().push((name.to_owned(), rel.clone()));
+    }
+    let mut slot = w.nested.open_files.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = None;
+    if files.is_empty() {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let watched = files.clone();
+    let handler = move |event: notify::Result<notify::Event>| {
+        let Ok(event) = event else { return };
+        if crate::session::is_read(&event.kind) {
+            return;
+        }
+        for path in &event.paths {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { continue };
+            if let Some(names) = watched.get(dir) {
+                for (_, rel) in names.iter().filter(|(n, _)| n == name) {
+                    let _ = tx.send(rel.clone());
+                }
+            }
+        }
+    };
+    let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
+    for dir in files.keys() {
+        let _ = notify::Watcher::watch(&mut watcher, dir, notify::RecursiveMode::NonRecursive);
+    }
+    *slot = Some(watcher);
+    // Ends when the watcher, holding the sender, is dropped.
+    std::thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let mut paths = std::collections::BTreeSet::from([first]);
+            paths.extend(rx.try_iter());
+            emit(crate::session::Event::OpenFilesChanged { session, paths: paths.into_iter().collect() });
+        }
+    });
+}
+
+fn find(w: &Workdir) -> Vec<NestedRepo> {
+    let root = crate::edit::real(&w.root);
+    let mut out: Vec<NestedRepo> = Vec::new();
+    for path in crate::edit::nested_worktrees(w) {
+        if let Some(rel) = relative(&root, &path) {
+            out.push(NestedRepo { path: rel, kind: NestedKind::Worktree, ignored: false, registered: false });
+        }
+    }
+    let registered = registered_submodules(&root);
+    for rel in gitlinks(w) {
+        if out.iter().any(|n| n.path == rel) {
+            continue;
+        }
+        let checked_out = root.join(&rel).join(".git").exists();
+        let kind = if checked_out { NestedKind::Submodule } else { NestedKind::SubmoduleMissing };
+        out.push(NestedRepo { registered: registered.contains(&rel), path: rel, kind, ignored: false });
+    }
+    let known: HashSet<String> = out.iter().map(|n| n.path.clone()).collect();
+    let own = own_repos(&root, &known);
+    let ignored = ignored(w, &root, &own);
+    for rel in own {
+        out.push(NestedRepo { ignored: ignored.contains(&rel), path: rel, kind: NestedKind::Repo, registered: false });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// Folders below `root` (relative paths) holding a repository, other than those in `known`, as deep as [`MAX_DEPTH`].
+/// A repository found isn't looked into.
+pub(crate) fn own_repos(root: &Path, known: &HashSet<String>) -> Vec<String> {
+    let mut own = Vec::new();
+    let mut stack = vec![(root.to_owned(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if own.len() >= MAX_FOUND {
+            break;
+        }
+        if depth > 0 {
+            let Some(rel) = relative(root, &dir) else { continue };
+            if known.contains(&rel) {
+                continue;
+            }
+            if dir.join(".git").exists() {
+                own.push(rel);
+                continue;
+            }
+        }
+        if depth >= MAX_DEPTH {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.eq_ignore_ascii_case(".git") || SKIP.iter().any(|s| name == *s) {
+                continue;
+            }
+            // Links aren't followed: they could loop, or lead out of the folder.
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    own.sort();
+    own
+}
+
+fn relative(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Paths of gitlinks (mode 160000) in the index: the submodules, checked out or not.
+fn gitlinks(w: &Workdir) -> Vec<String> {
+    let Some(repo) = w.repo else { return Vec::new() };
+    let repo = repo.to_thread_local();
+    let Ok(index) = repo.index_or_empty() else { return Vec::new() };
+    index
+        .entries()
+        .iter()
+        .filter(|e| e.mode == gix::index::entry::Mode::COMMIT)
+        .map(|e| e.path(&index).to_string())
+        .collect()
+}
+
+/// The `path = …` values of `.gitmodules`.
+fn registered_submodules(root: &Path) -> HashSet<String> {
+    let Ok(text) = std::fs::read_to_string(root.join(".gitmodules")) else { return HashSet::new() };
+    text.lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "path").then(|| value.trim().trim_matches('"').trim_end_matches('/').to_owned())
+        })
+        .collect()
+}
+
+/// Which of `rels` (folders) the ignore rules leave out: git's own in a repository, the `.gitignore` files otherwise.
+fn ignored(w: &Workdir, root: &Path, rels: &[String]) -> HashSet<String> {
+    if rels.is_empty() {
+        return HashSet::new();
+    }
+    match w.git {
+        Some(git) => {
+            let input: Vec<u8> = rels.iter().flat_map(|r| format!("{r}/\0").into_bytes()).collect();
+            // Exit code 1 means none is ignored, which `run` reports as an error; the output is empty then anyway.
+            let Ok((_, out)) = git.run_raw(&["check-ignore", "-z", "--stdin"], Some(&input)) else { return HashSet::new() };
+            out.stdout
+                .split(|&b| b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| String::from_utf8_lossy(p).trim_end_matches('/').to_owned())
+                .collect()
+        }
+        None => crate::walk::ignored(root, rels),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gitmodules_paths() {
+        let dir = std::env::temp_dir().join(format!("ctxcairn-nested-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".gitmodules"), "[submodule \"foo\"]\n\tpath = libs/foo\n\turl = https://example.test/foo.git\n").unwrap();
+        assert_eq!(registered_submodules(&dir), HashSet::from(["libs/foo".to_owned()]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

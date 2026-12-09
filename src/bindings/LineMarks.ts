@@ -3,6 +3,7 @@ import type { LineMark } from "./LineMark";
 
 export type LineMarks = { 
 /**
- * `tracked` compared · `new` never-committed new file · `binary` · `too-large` · `no-repository` (a plain folder)
+ * `tracked` compared · `new` never-committed new file · `binary` · `too-large` · `no-repository` (a plain folder) ·
+ * `nested-repository` (a file of another repository inside this one)
  */
 state: string, marks: Array<LineMark>, };
