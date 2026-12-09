@@ -123,7 +123,7 @@ pub fn branch_list(session: &Session) -> Api<BranchList> {
         .lines()
         .map(|name| {
             let url = git
-                .run(&["remote", "get-url", name], None)
+                .run(&["remote", "get-url", "--", name], None)
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
                 .unwrap_or_default();
             RemoteInfo { name: name.to_owned(), url: redact(&url) }
@@ -180,6 +180,10 @@ pub fn branch_create(session: &Session, input: CreateIn) -> Api<Value> {
     let before = Before::take(git);
     let mut args = if input.switch { vec!["switch", "-c", &input.name] } else { vec!["branch", &input.name] };
     if let Some(at) = &input.at {
+        // A commit, never an option: `-D` or `--discard-changes` here would be taken as one.
+        if at.starts_with('-') {
+            return Err(ApiError::new("bad-request", format!("not a commit: {at}")));
+        }
         args.push(at);
     }
     let out = git.run(&args, None).map_err(classify)?;
@@ -562,7 +566,7 @@ pub struct RemoteIn {
 pub fn auth_reset_remote(session: &Session, input: RemoteIn) -> Api<Value> {
     let git = runner(session)?;
     let url = git
-        .run(&["remote", "get-url", &input.remote], None)
+        .run(&["remote", "get-url", "--", &input.remote], None)
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         .map_err(classify)?;
     let Some((protocol, rest)) = url.split_once("://") else {

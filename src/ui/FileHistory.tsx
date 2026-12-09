@@ -43,8 +43,10 @@ export default function FileHistory(props: Props) {
 
   createEffect(
     on(
-      () => [props.session, props.path],
-      () => {
+      () => [props.session, props.path] as const,
+      (now, before) => {
+        // Set again to the same values (a new summary object upstream) is not a new history.
+        if (before && now[0] === before[0] && now[1] === before[1]) return;
         setCommits([]);
         setAt(0);
         setWhole(false);

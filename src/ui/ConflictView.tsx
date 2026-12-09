@@ -56,11 +56,17 @@ function resultOf(segment: ConflictSegment, chosen: Chosen): string {
 export default function ConflictView(props: Props) {
   const [chosen, setChosen] = createSignal<Record<number, Chosen>>({});
   const [busy, setBusy] = createSignal(false);
+  // The picks and hand edits belong to one version of the conflicted file. Rereading (on focus, any status change)
+  // keeps them while the file is the same — only another file, repository, or changed conflict starts over.
+  let loaded = "";
   const [file] = createResource(
     () => ({ session: props.session, path: props.path, rev: props.rev }),
     async (key) => {
-      setChosen({});
-      return api.conflictFile(key.session, key.path);
+      const next = await api.conflictFile(key.session, key.path);
+      const id = `${key.session}\0${key.path}\0${next.token}`;
+      if (id !== loaded) setChosen({});
+      loaded = id;
+      return next;
     },
   );
 

@@ -25,11 +25,17 @@ export default function AuthDialog(props: { request: AuthRequest; onDone: (answe
   const kind = () => props.request.kind;
   const ready = () => (kind() === "username" ? name().trim() !== "" && secret() !== "" : kind() === "confirm" || secret() !== "");
 
+  // One answer per prompt: a double click or Enter during the round trip must not answer (or cancel) twice.
+  let sent = false;
   async function answer(value: string, password: string | null) {
+    if (sent) return;
+    sent = true;
     await api.authAnswer(props.request.id, value, password, remember()).catch(() => undefined);
     props.onDone(true);
   }
   async function cancel() {
+    if (sent) return;
+    sent = true;
     await api.authCancel(props.request.id).catch(() => undefined);
     props.onDone(false);
   }

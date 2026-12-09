@@ -956,3 +956,38 @@ fn renaming_never_replaces_a_link_that_points_nowhere() {
     assert!(std::fs::symlink_metadata(r.fixture.dir.join("notes.md")).unwrap().file_type().is_symlink());
     assert_eq!(r.bytes("draft.md"), b"draft\n");
 }
+
+/// A link inside the working folder that leads into `.git` reaches no further than typing `.git` would.
+#[cfg(unix)]
+#[test]
+fn links_inside_the_folder_cannot_reach_git() {
+    let r = open("e-git-link");
+    std::os::unix::fs::symlink(".git", r.fixture.dir.join("sneaky")).unwrap();
+    std::os::unix::fs::symlink(".git/config", r.fixture.dir.join("config-link")).unwrap();
+    let config = std::fs::read_to_string(r.fixture.dir.join(".git/config")).unwrap();
+    for path in ["sneaky/config", "sneaky/hooks/pre-commit", "config-link"] {
+        for command in ["text_read", "file_delete"] {
+            let error = r.call(command, json!({ "path": path })).unwrap_err();
+            assert_eq!(error.code, "bad-request", "{command} {path}: {}", error.message);
+        }
+        let write = r.call("text_write", json!({ "path": path, "text": "x", "force": true })).unwrap_err();
+        assert_eq!(write.code, "bad-request", "text_write {path}");
+        assert_eq!(r.call("file_create", json!({ "path": path })).unwrap_err().code, "bad-request", "file_create {path}");
+    }
+    assert_eq!(r.call("dir_list", json!({ "path": "sneaky" })).unwrap_err().code, "bad-request");
+    assert_eq!(std::fs::read_to_string(r.fixture.dir.join(".git/config")).unwrap(), config);
+    assert!(!r.fixture.dir.join(".git/hooks/pre-commit").exists());
+}
+
+/// Renaming a link onto the name of the file it points to is "already exists", not a case-only rename of one file.
+#[cfg(unix)]
+#[test]
+fn renaming_a_link_onto_its_target_keeps_the_target() {
+    let r = open("e-rename-onto-target");
+    std::os::unix::fs::symlink("digits.txt", r.fixture.dir.join("link.txt")).unwrap();
+    let before = std::fs::read(r.fixture.dir.join("digits.txt")).unwrap();
+    let error = r.call("file_rename", json!({ "from": "link.txt", "to": "digits.txt" })).unwrap_err();
+    assert_eq!(error.code, "bad-request", "{}", error.message);
+    assert!(!std::fs::symlink_metadata(r.fixture.dir.join("digits.txt")).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(r.fixture.dir.join("digits.txt")).unwrap(), before);
+}

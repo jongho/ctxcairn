@@ -122,7 +122,7 @@ export default function WorktreeCreate(props: {
           </For>
         </div>
         <Show when={mode() === "new"}>
-          <label class="field">
+          <label class="wt-field">
             <span>{t("worktree.branchName")}</span>
             <input
               type="text"
@@ -134,7 +134,7 @@ export default function WorktreeCreate(props: {
           </label>
         </Show>
         <Show when={mode() === "existing"}>
-          <label class="field">
+          <label class="wt-field">
             <span>{t("worktree.pickBranch")}</span>
             <Show when={free().length > 0} fallback={<p class="dim">{t("worktree.noFreeBranch")}</p>}>
               <select value={existing()} onChange={(e) => setExisting(e.currentTarget.value)}>
@@ -146,7 +146,7 @@ export default function WorktreeCreate(props: {
         <Show when={mode() !== "existing"}>
           <p class="dim worktree-start">{t("worktree.startAt", { at: props.request.startLabel ?? t("worktree.startHead") })}</p>
         </Show>
-        <label class="field">
+        <label class="wt-field">
           <span>{t("worktree.path")}</span>
           <input
             ref={pathBox}

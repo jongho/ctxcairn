@@ -211,6 +211,10 @@ fn standalone(data: &[u8], at: usize) -> Option<Vec<u8>> {
         let offset = be32(data, record + 8)? as usize;
         let len = be32(data, record + 12)? as usize;
         let body = data.get(offset..offset.checked_add(len)?)?;
+        // Tables may all point at the same bytes: the copy is bounded, not the sum of what they claim.
+        if out.len() + len > MAX_FONT_BYTES {
+            return None;
+        }
         let new_offset = u32::try_from(out.len()).ok()?;
         out[12 + i * 16 + 8..12 + i * 16 + 12].copy_from_slice(&new_offset.to_be_bytes());
         out.extend_from_slice(body);
@@ -224,10 +228,12 @@ fn standalone(data: &[u8], at: usize) -> Option<Vec<u8>> {
 fn woff_tables(data: &[u8]) -> Option<Tables> {
     let count = be16(data, 12)? as usize;
     let mut tables = Tables::new();
+    // What all tables together may unpack to — each one's own limit alone would allow many times that.
+    let mut budget = MAX_UNPACKED;
     for i in 0..count {
         let record = 44 + i * 20;
         let t = tag(data, record)?;
-        if !WANTED.contains(&&t) {
+        if !WANTED.contains(&&t) || tables.contains_key(&t) {
             continue;
         }
         let offset = be32(data, record + 4)? as usize;
@@ -236,8 +242,10 @@ fn woff_tables(data: &[u8]) -> Option<Tables> {
         let Some(body) = data.get(offset..offset.checked_add(packed)?) else { continue };
         if packed == full {
             tables.insert(t, body.to_vec());
-        } else if full <= MAX_UNPACKED {
-            let mut out = Vec::with_capacity(full);
+        } else if full <= budget {
+            budget -= full;
+            // Grown as data actually comes, not reserved up front from the size the file claims.
+            let mut out = Vec::new();
             if flate2::read::ZlibDecoder::new(body).take(full as u64).read_to_end(&mut out).is_ok() && out.len() == full {
                 tables.insert(t, out);
             }
@@ -498,6 +506,9 @@ fn format4(t: &[u8], at: usize) -> Vec<(u32, u32)> {
     let starts = ends + segments * 2 + 2;
     let deltas = starts + segments * 2;
     let range_offsets = deltas + segments * 2;
+    // Segments should not overlap, but a crafted table can repeat the whole range in each of its 32k segments. The
+    // BMP holds 65,536 code points: once that many have been looked at, the rest can only repeat them.
+    let mut budget = 0x1_0000u32;
     for s in 0..segments {
         let (Some(end), Some(start), Some(delta), Some(range_offset)) =
             (be16(t, ends + s * 2), be16(t, starts + s * 2), be16(t, deltas + s * 2), be16(t, range_offsets + s * 2))
@@ -507,6 +518,11 @@ fn format4(t: &[u8], at: usize) -> Vec<(u32, u32)> {
         if start > end || start == 0xffff {
             continue;
         }
+        let span = u32::from(end - start) + 1;
+        if span > budget {
+            break;
+        }
+        budget -= span;
         let mut run: Option<(u32, u32)> = None;
         for c in start..=end {
             let glyph = if range_offset == 0 {
