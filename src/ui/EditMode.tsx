@@ -1167,11 +1167,16 @@ export default function EditMode(props: Props) {
       const { file, convert } = now;
       const eol = convert ?? file.eol;
       const done = await api.textWrite(props.session, { path, text, encoding: file.encoding, eol, bom: file.bom, token: file.token, force });
-      const latest = textOf(path) ?? text;
-      if (latest === text) dropDraft(path);
+      // Typing may have gone on during the write. The editor itself is read (the stored state for the shown tab is
+      // the one taken above), so that text stays marked unsaved and its draft is kept.
+      const latest = liveText(path) ?? text;
+      const after = tabs.find((x) => x.path === path);
+      // A line-ending choice made during the write is still to be saved.
+      const pending = after && after.convert !== convert ? after.convert : undefined;
+      if (latest === text && !pending) dropDraft(path);
       else scheduleDraft(path);
       batch(() => {
-        patch(path, { saved: text, dirty: latest !== text, external: false, convert: undefined });
+        patch(path, { saved: text, dirty: latest !== text || !!pending, external: false, convert: pending });
         setTabs((x) => x.path === path, "file", "token", done.token);
         if (convert) {
           // The whole file now has one kind of line ending: the one chosen.
@@ -1955,7 +1960,9 @@ export default function EditMode(props: Props) {
   createEffect(
     on(
       () => props.session,
-      () => {
+      (session, before) => {
+        // `on` runs whenever what it reads is set, even to the same value: only a different repository starts over.
+        if (session === before) return;
         for (const timer of timers.values()) window.clearTimeout(timer);
         timers.clear();
         for (const timer of draftTimers.values()) window.clearTimeout(timer);
@@ -2249,7 +2256,8 @@ export default function EditMode(props: Props) {
         }
         if (!x?.file || x.file.reason || x.mode === "view") return;
         const convert = eol === x.file.eol ? undefined : eol;
-        const text = textOf(x.path);
+        // What the editor holds now: for the shown tab the stored state is only updated when it is left.
+        const text = liveText(x.path);
         const changed = text != null && text !== x.saved;
         patch(x.path, { convert, dirty: !!convert || changed, ...(convert ? { pinned: true } : {}) });
         if (convert && settings.autoSave) schedule(x.path);
