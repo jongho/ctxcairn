@@ -309,6 +309,14 @@ impl Git {
         if code == Some(0) {
             return Ok(Output { stdout, stderr: log });
         }
+        // As in `run`: conflicts (`CONFLICT (content): …`) and hook output come on stdout. Show both.
+        let printed = String::from_utf8_lossy(&stdout);
+        if !printed.trim().is_empty() {
+            if !log.is_empty() && !log.ends_with('\n') {
+                log.push('\n');
+            }
+            log.push_str(&printed);
+        }
         Err(GitError::Failed { args: redact(&args.join(" ")), code, output: redact(&log) })
     }
 }

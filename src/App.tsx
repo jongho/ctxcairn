@@ -1445,7 +1445,9 @@ export default function App() {
       }
     });
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
+      // With Alt the key is someone else's: ⌥⌘F is the editor's replace on Mac, and Windows reports AltGr, which types
+      // characters (`@`, `}`, `ś`), as Ctrl+Alt.
+      const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
       const key = shortcutKey(e);
       // Command palette — Ctrl/⌘ K is the native one; Ctrl/⌘ Shift P and F1 are for hands used to other editors.
       if ((mod && key === "k") || (mod && e.shiftKey && key === "p") || e.key === "F1") {
@@ -1455,7 +1457,8 @@ export default function App() {
         // Windows and Linux app. On Mac the menu receives ⌘W first and reports it as `close-tab`.
         closeCurrent();
         e.preventDefault();
-      } else if (mod && e.key === ",") {
+      } else if (mod && (e.key === "," || e.code === "Comma")) {
+        // By place too: Cyrillic layouts type `б` there.
         refreshRemembered();
         setShowSettings((v) => !v);
         e.preventDefault();
@@ -1472,11 +1475,12 @@ export default function App() {
         setSettings("mode", "edit");
         edit?.find(true);
         e.preventDefault();
-      } else if (mod && e.shiftKey && key === "g" && summary()) {
+      } else if (e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && key === "g" && summary()) {
+        // Ctrl even on Mac, as listed: ⌘⇧G there is the editor's "find previous".
         batch(() => (setSettings("mode", "git"), setWorkMode(true)));
         e.preventDefault();
-      } else if (e.altKey && !mod && e.code === "KeyZ") {
-        // Some keyboard layouts change the character with Alt (Ω on Mac), so check the key position, not the character.
+      } else if (e.altKey && !e.metaKey && !e.ctrlKey && key === "z") {
+        // By the letter typed, or by place where Alt turns it into another character (Ω on Mac).
         setSettings("viewWrap", (v) => !v);
         e.preventDefault();
       } else if (e.ctrlKey && e.key === "Tab" && settings.mode === "edit") {
@@ -1485,17 +1489,18 @@ export default function App() {
       } else if (e.ctrlKey && e.shiftKey && (e.key === "PageUp" || e.key === "PageDown") && settings.mode === "edit") {
         edit?.moveTab(e.key === "PageUp" ? -1 : 1);
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && (["=", "+", "-", "_"].includes(e.key) || shortcutDigit(e) === 0)) {
-        // Zoom. Depending on keyboard layout + is Shift+=, so = is accepted too.
-        if (shortcutDigit(e) === 0) zoomReset();
-        else if (e.key === "-" || e.key === "_") zoomOut();
-        else zoomIn();
+      } else if (mod && (["=", "+", "-", "_"].includes(e.key) || shortcutDigit(e) === 0)) {
+        // Zoom. Depending on keyboard layout + is Shift+=, so = is accepted too. The character comes first: on German
+        // layouts `=` is Shift+0, which by place alone would read as "reset".
+        if (e.key === "-" || e.key === "_") zoomOut();
+        else if (e.key === "=" || e.key === "+") zoomIn();
+        else zoomReset();
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && MODES[(shortcutDigit(e) ?? 0) - 1]) {
+      } else if (mod && MODES[(shortcutDigit(e) ?? 0) - 1]) {
         // Ctrl/⌘ 1 · 2 switch modes.
         setSettings("mode", MODES[(shortcutDigit(e) ?? 0) - 1].id);
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && shortcutKey(e) === "f") {
+      } else if (mod && !e.shiftKey && shortcutKey(e) === "f") {
         // In edit mode it's find in the current file (the same box whether editing or viewing).
         if (settings.mode === "edit") {
           if (!summary()) {
@@ -1517,7 +1522,7 @@ export default function App() {
         searchBox?.focus();
         searchBox?.select();
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && shortcutKey(e) === "f" && summary()) {
+      } else if (mod && e.shiftKey && shortcutKey(e) === "f" && summary()) {
         // Find in folder belongs to edit mode. Pressing it anywhere goes there.
         setSettings("mode", "edit");
         edit?.find();
@@ -1525,11 +1530,11 @@ export default function App() {
       } else if (mod && !e.shiftKey && settings.mode === "edit" && key === "p" && summary()) {
         edit?.quickOpen();
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && shortcutKey(e) === "s") {
+      } else if (mod && !e.shiftKey && shortcutKey(e) === "s") {
         // Save even when focus is outside the editor. Also keeps the browser's "Save Page" from appearing anywhere in the app.
         if (settings.mode === "edit") edit?.save();
         if (settings.mode === "edit" || isTauri) e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && (shortcutKey(e) === "o" || (shortcutKey(e) === "p" && settings.mode === "git"))) {
+      } else if (mod && (shortcutKey(e) === "o" || (shortcutKey(e) === "p" && settings.mode === "git"))) {
         // Quick repository switch. In edit mode Ctrl/⌘ P is quick file open, so P is taken only in Git mode (O works anywhere).
         setShowRepos((v) => !v);
         e.preventDefault();
@@ -1538,11 +1543,11 @@ export default function App() {
         if (!e.defaultPrevented) e.preventDefault();
       } else if (e.key === "F3" && isTauri) {
         if (!e.defaultPrevented) e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && shortcutKey(e) === "b") {
+      } else if (mod && e.shiftKey && shortcutKey(e) === "b") {
         // For measurement. Also in the command palette.
         void benchScroll();
         e.preventDefault();
-      } else if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === "z") {
+      } else if (mod && shortcutKey(e) === "z") {
         // In a text field, that field's own undo comes first. Editing a commit message must not undo a commit.
         const el = e.target as HTMLElement | null;
         if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
@@ -1587,7 +1592,8 @@ export default function App() {
       const mod = e.metaKey || e.ctrlKey;
       const key = shortcutKey(e);
       if (
-        (mod && (key === "r" || key === "u" || key === "j")) ||
+        // Not Ctrl+Shift+U: Linux input methods (IBus) use it to type a character by its code.
+        (mod && (key === "r" || (key === "u" && !e.shiftKey) || key === "j")) ||
         e.key === "F5" ||
         e.key === "F7" ||
         (e.altKey && !mod && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !isEditableTarget(e.target))
