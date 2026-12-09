@@ -3,6 +3,7 @@
 import { createSignal, Show } from "solid-js";
 import { api, isTauri, pickFolder } from "../api";
 import { t } from "../i18n";
+import { modal } from "./dialogFocus";
 
 export default function NewFolder(props: {
   /** The parent folder to suggest. */
@@ -50,6 +51,7 @@ export default function NewFolder(props: {
   return (
     <div class="overlay" onClick={() => !busy() && props.onClose()}>
       <form
+        ref={modal}
         class="dialog worktree-create"
         role="dialog"
         aria-label={t("newFolder.title")}

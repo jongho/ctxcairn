@@ -9,6 +9,7 @@ import { t } from "../i18n";
 import Icon from "./Icon";
 import { fuzzy } from "./Repos";
 import { followCursor } from "./followCursor";
+import { modal } from "./dialogFocus";
 
 interface Item {
   name: string;
@@ -65,7 +66,7 @@ export default function BranchSwitch(props: {
 
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div class="dialog palette branch-switch" role="dialog" aria-label={t("branch.switchTitle")} onClick={(e) => e.stopPropagation()}>
+      <div ref={modal} class="dialog palette branch-switch" role="dialog" aria-label={t("branch.switchTitle")} onClick={(e) => e.stopPropagation()}>
         <input
           type="text"
           placeholder={t("branch.switchPlaceholder")}

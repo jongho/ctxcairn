@@ -38,6 +38,7 @@ import { keyOf, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./sho
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
+import { modal } from "./ui/dialogFocus";
 
 const TEXT_INPUT_TYPES = new Set(["", "text", "search", "url", "email", "password", "tel"]);
 
@@ -2582,7 +2583,7 @@ export default function App() {
       </Show>
       <Show when={showSettings()}>
         <div class="overlay" onClick={() => setShowSettings(false)}>
-          <div class="dialog settings" role="dialog" aria-label={t("app.settings")} onClick={(e) => e.stopPropagation()}>
+          <div ref={modal} class="dialog settings" role="dialog" aria-label={t("app.settings")} onClick={(e) => e.stopPropagation()}>
             <div class="row settings-head">
               <h2>{t("app.settings")}</h2>
               {/* Which build is running. A dev build says so, so it isn't mistaken for a release. */}
