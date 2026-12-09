@@ -70,7 +70,7 @@ export default function BranchSwitch(props: {
           ref={(el) => queueMicrotask(() => el.focus())}
           onInput={(e) => (setQuery(e.currentTarget.value), setAt(0))}
           onKeyDown={(e) => {
-            if (e.key === "ArrowDown") setAt((i) => Math.min(items().length - 1, i + 1));
+            if (e.key === "ArrowDown") setAt((i) => Math.max(0, Math.min(items().length - 1, i + 1)));
             else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
             else if (e.key === "Enter" && !composing(e)) pick(items()[at()]);
             else if (e.key === "Escape") props.onClose();

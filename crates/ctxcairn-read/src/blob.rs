@@ -74,7 +74,12 @@ pub fn read_worktree(root: &Path, path: &str) -> Result<Blob> {
         if real.strip_prefix(&real_root).is_ok_and(|rest| rest.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))) {
             return Err(format!("{path}: paths inside `.git` are not handled").into());
         }
-        let size = std::fs::metadata(&real)?.len();
+        let meta = std::fs::metadata(&real)?;
+        // A named pipe or device would block the read forever.
+        if !meta.is_file() {
+            return Err(format!("{path}: not a regular file").into());
+        }
+        let size = meta.len();
         if size > MAX_BYTES {
             // Read a small header sample so large binaries can still be identified without loading the whole file.
             let mut sample = Vec::new();

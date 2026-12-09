@@ -1050,7 +1050,15 @@ export default function App() {
 
   const branchActions = {
     create: (name: string, doSwitch: boolean) => void runOp((s) => api.branchCreate(s, name, selected()?.id ?? null, doSwitch)),
-    switchTo: (name: string) => void runOp((s) => api.branchSwitch(s, name)),
+    // Also reached by double-clicking a branch, with no menu to disable it: checked here. Edits are saved (or kept as
+    // drafts) first, as when switching from the branch list.
+    switchTo: (name: string) => {
+      if (opBusy() || switchBlocked()) return;
+      void (async () => {
+        await edit?.flush().catch(fail);
+        await runOp((s) => api.branchSwitch(s, name));
+      })();
+    },
     rename: (name: string, to: string) => void runOp((s) => api.branchRename(s, name, to)),
     combine: (name: string) => void combine(name),
     remove: (name: string) =>
@@ -2016,7 +2024,7 @@ export default function App() {
               <span class="pill" classList={{ idle: !isFiltered() }}>
                 {isFiltered()
                   ? t("filter.active", { rows: formatNumber(s().rows ?? 0), commits: formatNumber(s().commits ?? 0) })
-                  : t("filter.total", { commits: formatNumber(s().commits ?? 0) })}
+                  : t("filter.total", { count: formatNumber(s().commits ?? 0) })}
               </span>
               <button class="quiet" disabled={hiddenRefs().length === 0} title={t("refs.showAllHint")} onClick={() => void applyView([], s().filter)}>
                 {hiddenRefs().length ? t("refs.showHidden", { count: formatNumber(hiddenRefs().length) }) : t("refs.noneHidden")}

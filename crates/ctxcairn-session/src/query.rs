@@ -104,7 +104,8 @@ fn test(test: &Test, history: &History, texts: Option<&Texts>, i: usize) -> bool
         Test::Author(s) => author().contains(s.as_str()),
         Test::Subject(s) => subject().contains(s.as_str()),
         Test::Id(s) => crate::session::id_starts_with(&history.ids[i], s),
-        Test::Merge => history.parents.row(i).len() > 1,
+        // Counting parents not read yet too: while history is still loading, a merge's second parent may not be.
+        Test::Merge => history.parent_count(i) > 1,
         Test::After(t) => history.time[i] >= *t,
         Test::Before(t) => history.time[i] < *t,
     }
@@ -211,7 +212,8 @@ fn tokenize(input: &str) -> Vec<Token> {
                 k = end;
             } else {
                 let value_start = k;
-                while k < chars.len() && !chars[k].is_whitespace() {
+                // `|` ends the value as it ends a plain word: `author:hana|author:min` is two alternatives.
+                while k < chars.len() && !chars[k].is_whitespace() && chars[k] != '|' {
                     k += 1;
                 }
                 value = chars[value_start..k].iter().collect();

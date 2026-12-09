@@ -122,6 +122,9 @@ export default function ShortcutHints() {
     window.addEventListener("keyup", onUp, true);
     window.addEventListener("pointerdown", hide, true);
     window.addEventListener("wheel", hide, true);
+    // Keys during an IME composition never reach `onDown` (the composition guard stops them first), so starting one
+    // hides the hints too.
+    window.addEventListener("compositionstart", hide, true);
     window.addEventListener("blur", hide);
     document.addEventListener("visibilitychange", hide);
   });
@@ -131,6 +134,7 @@ export default function ShortcutHints() {
     window.removeEventListener("keyup", onUp, true);
     window.removeEventListener("pointerdown", hide, true);
     window.removeEventListener("wheel", hide, true);
+    window.removeEventListener("compositionstart", hide, true);
     window.removeEventListener("blur", hide);
     document.removeEventListener("visibilitychange", hide);
   });

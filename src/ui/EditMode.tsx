@@ -27,6 +27,7 @@ import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
 import Icon, { iconElement } from "./Icon";
+import { findFolded } from "../fold";
 import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./Repos";
@@ -329,6 +330,16 @@ const slug = (text: string) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s-]/gu, "")
     .replace(/\s+/g, "-");
+
+/// Decodes `%xx` in a link, or leaves it as written when it isn't valid escaping (`growth_100%.png`), instead of
+/// throwing and stopping the image or link from loading.
+function safeDecode(text: string, decode: (s: string) => string): string {
+  try {
+    return decode(text);
+  } catch {
+    return text;
+  }
+}
 
 export default function EditMode(props: Props) {
   // ── Tree ─────────────────────────────────────────
@@ -1331,7 +1342,7 @@ export default function EditMode(props: Props) {
       { label: t("edit.closeSaved"), disabled: saved.length === 0, run: () => void closeMany(saved) },
       { label: t("edit.closeAll"), run: () => void closeMany(paths) },
       null,
-      { label: t("fh.title"), run: () => setHistoryOf(x.path) },
+      { label: t("fh.title"), disabled: !!props.folder, run: () => setHistoryOf(x.path) },
       ...copyItems(x.path),
       null,
       ...revealItems(x.path),
@@ -1450,27 +1461,35 @@ export default function EditMode(props: Props) {
     const query = mdQuery();
     const box = viewBox();
     if (!box || !query) return void (setMdCount(0), setMdAt(0));
-    const needle = mdCase() ? query : query.toLowerCase();
+    // Without "match case", the same folding as everywhere else (accents, `ß`, full width). Ranges are found in the
+    // text itself, never in a lowercased copy whose length can differ (`İ`).
+    const nextHit = (text: string, from: number): [number, number] | undefined => {
+      if (mdCase()) {
+        const at = text.indexOf(query, from);
+        return at >= 0 ? [at, at + query.length] : undefined;
+      }
+      const hit = findFolded(text.slice(from), query);
+      return hit && [hit[0] + from, hit[1] + from];
+    };
     const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
     const nodes: Text[] = [];
     while (walker.nextNode()) nodes.push(walker.currentNode as Text);
     let count = 0;
     for (const node of nodes) {
       const text = node.data;
-      const hay = mdCase() ? text : text.toLowerCase();
       let from = 0;
-      let at = hay.indexOf(needle, from);
-      if (at < 0) continue;
+      let hit = nextHit(text, from);
+      if (!hit) continue;
       const pieces = document.createDocumentFragment();
-      while (at >= 0) {
-        pieces.append(text.slice(from, at));
+      while (hit && hit[1] > hit[0]) {
+        pieces.append(text.slice(from, hit[0]));
         const mark = document.createElement("mark");
         mark.className = "md-hit";
-        mark.textContent = text.slice(at, at + needle.length);
+        mark.textContent = text.slice(hit[0], hit[1]);
         pieces.append(mark);
         count++;
-        from = at + needle.length;
-        at = hay.indexOf(needle, from);
+        from = hit[1];
+        hit = nextHit(text, from);
       }
       pieces.append(text.slice(from));
       node.replaceWith(pieces);
@@ -1570,7 +1589,7 @@ export default function EditMode(props: Props) {
     if (box === viewBox() && mdFindOpen()) queueMicrotask(() => runMdFind(false));
     const session = props.session;
     for (const img of box.querySelectorAll<HTMLImageElement>("img.md-image")) {
-      const path = resolvePath(from, decodeURI(img.dataset.path ?? "").split("#")[0]);
+      const path = resolvePath(from, safeDecode(img.dataset.path ?? "", decodeURI).split("#")[0]);
       if (!path) continue;
       void api
         .fileOpen(session, { commit: null, path, encoding: null })
@@ -1588,7 +1607,7 @@ export default function EditMode(props: Props) {
     const [raw, fragment] = target.split("#");
     if (!raw) return jump(fragment ?? "");
     const all = await loadNames();
-    const decoded = decodeURI(raw);
+    const decoded = safeDecode(raw, decodeURI);
     const direct = resolvePath(from, decoded);
     // As written, then with `.md` appended, and failing that, a document with the same name anywhere (wiki link).
     const candidates = [direct, direct && `${direct}.md`].filter((p): p is string => !!p);
@@ -1611,7 +1630,7 @@ export default function EditMode(props: Props) {
     const box = x?.mode === "split" ? previewBox : viewBox();
     if (!x || !box || !fragment) return;
     const headings = (x.mode === "split" ? preview() : x.rendered)?.headings ?? [];
-    const wanted = slug(decodeURIComponent(fragment));
+    const wanted = slug(safeDecode(fragment, decodeURIComponent));
     const id = headings.find((h) => h.id === fragment)?.id ?? headings.find((h) => slug(h.text) === wanted)?.id ?? fragment;
     if (id) box.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView({ block: "start" });
   }
@@ -1667,6 +1686,15 @@ export default function EditMode(props: Props) {
   const [replaceText, setReplaceText] = createSignal("");
   const [replacing, setReplacing] = createSignal(false);
   let findTimer = 0;
+  /// Timers that only update the screen (unlike saves and drafts, which still write when they fire).
+  function stopViewTimers() {
+    window.clearTimeout(previewTimer);
+    window.clearTimeout(findTimer);
+    window.clearTimeout(refreshTimer);
+    for (const timer of markTimers.values()) window.clearTimeout(timer);
+    markTimers.clear();
+  }
+  onCleanup(stopViewTimers);
   let findSeq = 0;
   /// Replace in files. First counts the places and asks for confirmation, then replaces.
   /// Text being edited is saved first — files on disk are changed, so unsaved text would diverge from them.
@@ -1963,6 +1991,8 @@ export default function EditMode(props: Props) {
       (session, before) => {
         // `on` runs whenever what it reads is set, even to the same value: only a different repository starts over.
         if (session === before) return;
+        // Pending previews, marks, and a find typed a moment ago belong to the repository left.
+        stopViewTimers();
         for (const timer of timers.values()) window.clearTimeout(timer);
         timers.clear();
         for (const timer of draftTimers.values()) window.clearTimeout(timer);
@@ -2917,7 +2947,7 @@ export default function EditMode(props: Props) {
               ref={(el) => queueMicrotask(() => el.focus())}
               onInput={(e) => (setQuickText(e.currentTarget.value), setQuickAt(0))}
               onKeyDown={(e) => {
-                if (e.key === "ArrowDown") setQuickAt((i) => Math.min(quickHits().length - 1, i + 1));
+                if (e.key === "ArrowDown") setQuickAt((i) => Math.max(0, Math.min(quickHits().length - 1, i + 1)));
                 else if (e.key === "ArrowUp") setQuickAt((i) => Math.max(0, i - 1));
                 else if (e.key === "Enter" && !composing(e)) {
                   const pick = quickHits()[quickAt()];

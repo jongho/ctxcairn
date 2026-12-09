@@ -291,9 +291,16 @@ impl Git {
             let mut guard = cancel.child.lock().unwrap_or_else(|e| e.into_inner());
             let Some(child) = guard.as_mut() else { break None };
             match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
+                // Cleared under the same lock: once reaped, its process id may be reused, and `cancel` must not kill that.
+                Ok(Some(status)) => {
+                    *guard = None;
+                    break Some(status);
+                }
                 Ok(None) => {}
-                Err(e) => return Err(GitError::Spawn(e.to_string())),
+                Err(e) => {
+                    *guard = None;
+                    return Err(GitError::Spawn(e.to_string()));
+                }
             }
         };
         *cancel.child.lock().unwrap_or_else(|e| e.into_inner()) = None;

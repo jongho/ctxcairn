@@ -90,8 +90,10 @@ fn remember<R: Runtime>(window: &Window<R>) {
     let maximized = window.is_maximized().unwrap_or(false);
     // The size while maximized, fullscreen, or minimized isn't the "normal size". Then only the flag changes and
     // size and position keep their previous values — where it returns when unmaximized.
-    if maximized || window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
-        if let Some(bounds) = now.as_mut() {
+    let hidden = window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false);
+    if maximized || hidden {
+        // Minimized or fullscreen says nothing about maximized (a maximized window reports false then): the flag stays.
+        if !hidden && let Some(bounds) = now.as_mut() {
             bounds.maximized = maximized;
         }
         return;

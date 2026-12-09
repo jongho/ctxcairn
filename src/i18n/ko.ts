@@ -19,7 +19,7 @@ export const ko = {
   "filter.lockedSince": "검색어의 {words}(으)로 정해졌습니다. 바꾸려면 검색어를 고치거나 ×로 지우세요",
   "filter.lockedUntil": "검색어의 {words}(으)로 정해졌습니다(그 전날까지). 바꾸려면 검색어를 고치거나 ×로 지우세요",
   "filter.dropWords": "검색어에서 {words} 지우기",
-  "filter.total": "커밋 {commits}개",
+  "filter.total": "커밋 {count}개",
   "filter.since": "시작일",
   "filter.until": "종료일",
   "filter.clear": "필터 지우기",
@@ -288,7 +288,7 @@ export const ko = {
   "file.tooLarge": "파일이 너무 커서 열지 않습니다. ({size})",
   "file.search": "찾기",
   "file.goto": "줄 번호로 이동",
-  "file.cut": "… {bytes}바이트 더 있음",
+  "file.cut": "… {count}바이트 더 있음",
   "file.backToDiff": "변경 내용으로 돌아가기",
   "file.atCommit": "{id} 시점",
 

@@ -260,10 +260,12 @@ fn apply(session: &Session, git: &Git, op: &Operation, way: Way) -> Api<()> {
                 git.run(&["branch", "-D", name], None).map_err(classify)?;
             } else {
                 expect(tip_of(git, name).is_none(), "a branch with that name exists")?;
-                git.run(&["branch", name, op.tip.as_deref().unwrap_or_default()], None).map_err(classify)?;
-                if op.switched {
-                    git.run(&["switch", name], None).map_err(classify)?;
-                }
+                let tip = op.tip.as_deref().unwrap_or_default();
+                // One command when it also switches: if switching fails (changes in the way), no branch is left behind
+                // to block the next try.
+                let args = if op.switched { ["switch", "-c", name, tip] } else { ["branch", name, tip, ""] };
+                let args: Vec<&str> = args.into_iter().filter(|a| !a.is_empty()).collect();
+                git.run(&args, None).map_err(classify)?;
             }
         }
         Plan::BranchDelete => {

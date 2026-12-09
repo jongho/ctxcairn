@@ -753,7 +753,7 @@ impl Session {
             const BASE: Duration = Duration::from_millis(500);
             const SLOWEST: Duration = Duration::from_secs(4);
             let mut interval = BASE;
-            let mut last = work_fingerprint(&git);
+            let mut last = work_fingerprint(&git).unwrap_or(0);
             let mut checked = Instant::now();
             while let Ok(first) = rx.recv() {
                 std::thread::sleep(QUIET);
@@ -773,7 +773,11 @@ impl Session {
                 if replan {
                     session.replan_work_watch();
                 }
-                let now = work_fingerprint(&git);
+                // A status that couldn't be read this time (index locked by another git) says nothing: compare next time.
+                let Some(now) = work_fingerprint(&git) else {
+                    checked = Instant::now();
+                    continue;
+                };
                 checked = Instant::now();
                 if now == last {
                     interval = (interval * 2).min(SLOWEST);
@@ -835,17 +839,17 @@ impl Session {
 
 /// Same value while the working-folder status is unchanged. The size and modification time of changed files are added
 /// to the `git status` output — editing an already "modified" file again leaves the output the same but changes the diff.
-fn work_fingerprint(git: &Git) -> u64 {
+fn work_fingerprint(git: &Git) -> Option<u64> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let Ok(status) = ctxcairn_write::status::read(git) else { return 0 };
+    let status = ctxcairn_write::status::read(git).ok()?;
     for entry in status.staged.iter().chain(&status.unstaged).chain(&status.untracked).chain(&status.conflicted).take(500) {
         (&entry.path, entry.code).hash(&mut hasher);
         if let Ok(meta) = std::fs::metadata(git.workdir().join(&entry.path)) {
             (meta.len(), meta.modified().ok()).hash(&mut hasher);
         }
     }
-    (status.staged.len(), status.unstaged.len(), status.untracked.len(), &status.head, &status.branch).hash(&mut hasher);
-    hasher.finish()
+    (status.staged.len(), status.unstaged.len(), status.untracked.len(), status.conflicted.len(), &status.head, &status.branch).hash(&mut hasher);
+    Some(hasher.finish())
 }
 
 /// An event for opening or reading a file, which changes nothing. Closing a file opened for writing does count.
@@ -897,6 +901,9 @@ pub struct Manager {
     draft_dir: Mutex<Option<PathBuf>>,
     /// Most-recently-used order (last is most recent). When sessions exceed the limit, they are evicted from the front.
     recent: Mutex<Vec<u32>>,
+    /// One open at a time: two opens of the same folder (a double click) would otherwise both miss the other's
+    /// session and make two.
+    opening: Mutex<()>,
     /// The clone currently running.
     pub(crate) clone_job: Mutex<Option<ctxcairn_write::Cancel>>,
 }
@@ -931,6 +938,7 @@ impl Manager {
             cache_dir: Mutex::new(None),
             draft_dir: Mutex::new(None),
             recent: Mutex::new(Vec::new()),
+            opening: Mutex::new(()),
             clone_job: Mutex::new(None),
         }
     }
@@ -966,6 +974,7 @@ impl Manager {
     }
 
     fn open_folder(&self, dir: &std::path::Path) -> Arc<FolderSession> {
+        let _opening = self.opening.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(folder) = self.find_folders(dir).into_iter().next() {
             self.touch(folder.id);
             return folder;
@@ -988,6 +997,7 @@ impl Manager {
     }
 
     pub fn open(&self, path: &str) -> Result<Arc<Session>> {
+        let _opening = self.opening.lock().unwrap_or_else(|e| e.into_inner());
         // Repositories are compared by working folder. A subfolder counts as the same repository, and so does the same
         // folder reached through a link: one folder never gets two sessions.
         let shown = gix::discover(path).map(|repo| repo.workdir().unwrap_or(repo.path()).to_owned()).ok();
@@ -1023,13 +1033,18 @@ impl Manager {
                     .position(|id| sessions.get(id).is_some_and(|s| s.linked && shared(s)))
                     .unwrap_or(0)
             };
+            let busy = |id: &u32| self.get(*id).is_some_and(|s| s.job.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+            // Sessions with a remote operation running are not evicted: the next idle one goes instead. If all are busy,
+            // checked again on the next overflow.
+            let at = if busy(&recent[at]) {
+                match recent[..recent.len() - 1].iter().position(|id| !busy(id)) {
+                    Some(free) => free,
+                    None => break,
+                }
+            } else {
+                at
+            };
             let old = recent.remove(at);
-            // Sessions with a remote operation running are not evicted. Checked again on the next overflow.
-            let busy = self.get(old).is_some_and(|s| s.job.lock().unwrap_or_else(|e| e.into_inner()).is_some());
-            if busy {
-                recent.insert(at, old);
-                break;
-            }
             self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&old);
             self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&old);
         }

@@ -202,6 +202,9 @@ pub struct NameIn {
 /// Working changes are carried along. If they collide with the target branch, git refuses and nothing changes.
 pub fn branch_switch(session: &Session, input: NameIn) -> Api<Value> {
     let git = runner(session)?;
+    if input.name.starts_with('-') {
+        return Err(ApiError::new("bad-request", format!("not a branch name: {}", input.name)));
+    }
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
     let before = Before::take(git);
     let is_local = git.run_raw(&["show-ref", "--verify", "-q", &format!("refs/heads/{}", input.name)], None)
@@ -212,7 +215,13 @@ pub fn branch_switch(session: &Session, input: NameIn) -> Api<Value> {
         git.run(&["switch", &input.name], None)
     } else if is_remote {
         // If a local branch with the same name already exists, go there. Otherwise create a tracking branch.
-        let local = input.name.split_once('/').map_or(input.name.as_str(), |(_, rest)| rest);
+        // The remote's own name may hold `/` (`team/origin`): the longest remote the name starts with is it.
+        let remotes = git.run(&["remote"], None).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let remote = remotes.lines().filter(|r| input.name.starts_with(&format!("{r}/"))).max_by_key(|r| r.len());
+        let local = match remote {
+            Some(r) => &input.name[r.len() + 1..],
+            None => input.name.split_once('/').map_or(input.name.as_str(), |(_, rest)| rest),
+        };
         let exists = git.run_raw(&["show-ref", "--verify", "-q", &format!("refs/heads/{local}")], None)
             .is_ok_and(|(code, _)| code == Some(0));
         if exists { git.run(&["switch", local], None) } else { git.run(&["switch", "--track", &input.name], None) }
