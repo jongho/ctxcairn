@@ -431,6 +431,7 @@ export default function PdfView(props: Props) {
             classList={{ on: side() }}
             aria-pressed={side()}
             title={t("file.pdfSide")}
+            aria-label={t("file.pdfSide")}
             onClick={() => setSide(!side())}
           >
             ☰
@@ -452,6 +453,7 @@ export default function PdfView(props: Props) {
             type="button"
             class="secondary small-button"
             title={t("file.zoomOut")}
+            aria-label={t("file.zoomOut")}
             disabled={percent() <= ZOOM_STEPS[0]}
             onClick={() => step(-1)}
           >
@@ -469,6 +471,7 @@ export default function PdfView(props: Props) {
             type="button"
             class="secondary small-button"
             title={t("file.zoomIn")}
+            aria-label={t("file.zoomIn")}
             disabled={percent() >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
             onClick={() => step(1)}
           >

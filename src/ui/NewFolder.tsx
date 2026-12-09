@@ -9,7 +9,8 @@ export default function NewFolder(props: {
   parent: string;
   /** Git can be run: starting as a repository is offered. */
   git: boolean;
-  onCreated: (path: string, repo: boolean, parent: string) => void;
+  /** `initError`: making it a repository failed; shown once the folder is open (opening clears the error line). */
+  onCreated: (path: string, repo: boolean, parent: string, initError?: unknown) => void;
   onError: (e: unknown) => void;
   onClose: () => void;
 }) {
@@ -25,6 +26,7 @@ export default function NewFolder(props: {
     try {
       const { path } = await api.folderCreate(parent().trim(), name().trim());
       let made = false;
+      let initError: unknown;
       if (repo()) {
         try {
           // An empty folder: only the .gitignore, nothing worth a first commit yet.
@@ -34,10 +36,10 @@ export default function NewFolder(props: {
         } catch (e) {
           // The folder exists now, so trying again here would fail on "already exists": it opens as a plain folder,
           // where it can still be made a repository.
-          props.onError(e);
+          initError = e;
         }
       }
-      props.onCreated(path, made, parent().trim());
+      props.onCreated(path, made, parent().trim(), initError);
     } catch (e) {
       props.onError(e);
     } finally {
@@ -88,7 +90,7 @@ export default function NewFolder(props: {
           </label>
         </Show>
         <div class="row end">
-          <button type="button" class="secondary" onClick={props.onClose}>
+          <button type="button" class="secondary" disabled={!!busy()} onClick={props.onClose}>
             {t("confirm.cancel")}
           </button>
           <button type="submit" disabled={!ready()}>

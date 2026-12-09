@@ -4,7 +4,7 @@
 // only that segment turns into a text box. Once everything is picked, "Mark resolved" writes the file and marks it resolved.
 
 import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
-import { api, type ConflictPick, type ConflictSegment, type OpResult } from "../api";
+import { api, type ConflictFile, type ConflictPick, type ConflictSegment, type OpResult } from "../api";
 import { contentLang, t } from "../i18n";
 
 interface Chosen {
@@ -59,12 +59,19 @@ export default function ConflictView(props: Props) {
   // The picks and hand edits belong to one version of the conflicted file. Rereading (on focus, any status change)
   // keeps them while the file is the same — only another file, repository, or changed conflict starts over.
   let loaded = "";
+  // Requests in order; an answer overtaken by a later one (another file) changes nothing.
+  let asked = 0;
   const [file] = createResource(
     () => ({ session: props.session, path: props.path, rev: props.rev }),
-    async (key) => {
+    async (key, info: { value?: ConflictFile }): Promise<ConflictFile> => {
+      const run = ++asked;
       const next = await api.conflictFile(key.session, key.path);
+      if (run !== asked) return info.value ?? next;
       const id = `${key.session}\0${key.path}\0${next.token}`;
-      if (id !== loaded) setChosen({});
+      // The same version as shown: the shown object is kept, so the text boxes (and what is being typed in them,
+      // with the cursor and undo) aren't made again.
+      if (id === loaded && info.value) return info.value;
+      setChosen({});
       loaded = id;
       return next;
     },

@@ -301,7 +301,8 @@ fn decode_entities(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let end = rest[1..].find(';').map(|i| i + 1).filter(|&i| i <= 12);
+        // Only the next few bytes are looked at: a long run of `&` without `;` must not be scanned to its end each time.
+        let end = rest.as_bytes()[1..rest.len().min(13)].iter().position(|&b| b == b';').map(|i| i + 1);
         let decoded = end.and_then(|end| {
             let name = &rest[1..end];
             let c = match name {
@@ -313,8 +314,9 @@ fn decode_entities(text: &str) -> String {
                 _ => {
                     let number = name.strip_prefix('#')?;
                     let code = match number.strip_prefix(['x', 'X']) {
-                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                        None => number.parse().ok()?,
+                        Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => u32::from_str_radix(hex, 16).ok()?,
+                        None if number.bytes().all(|b| b.is_ascii_digit()) => number.parse().ok()?,
+                        _ => return None,
                     };
                     char::from_u32(code)
                 }
@@ -510,7 +512,7 @@ fn emit_layout_tag(inner: &str, out: &mut Vec<Event<'_>>, links: &mut Vec<String
 
 fn trim_autolink_tail(s: &str) -> &str {
     let mut end = s.len();
-    // Counted once and kept up to date as `)` are dropped: recounting for each one was quadratic in a run of them.
+    // Counted once and kept up to date as `)` are dropped: recounting for each one would be quadratic in a run of them.
     let opens = s.bytes().filter(|&b| b == b'(').count();
     let mut closes = s.bytes().filter(|&b| b == b')').count();
     loop {

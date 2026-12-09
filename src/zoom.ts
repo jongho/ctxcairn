@@ -16,8 +16,8 @@ const STEP = 0.1;
 /// A stored value that isn't a number (edited settings) reads as 100%.
 const clamp = (value: number) => (Number.isFinite(value) ? Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value)) * 10) / 10 : 1);
 
-export const zoomIn = () => setSettings("zoom", (z) => clamp(z + STEP));
-export const zoomOut = () => setSettings("zoom", (z) => clamp(z - STEP));
+export const zoomIn = () => setSettings("zoom", (z) => clamp(clamp(z) + STEP));
+export const zoomOut = () => setSettings("zoom", (z) => clamp(clamp(z) - STEP));
 export const zoomReset = () => setSettings("zoom", 1);
 
 /// Drawing the Canvas sharply requires knowing how many device pixels one CSS pixel is.

@@ -13,7 +13,7 @@ function continues(c: string): boolean {
 }
 
 /// Clusters as [start, end) UTF-16 offsets.
-function clusters(text: string): [number, number][] {
+export function clusters(text: string): [number, number][] {
   const out: [number, number][] = [];
   let at = 0;
   for (const c of text) {
@@ -26,7 +26,8 @@ function clusters(text: string): [number, number][] {
 
 const ASCII = /^[\x00-\x7f]*$/;
 
-function foldCluster(s: string): string {
+/// One cluster folded.
+export function foldCluster(s: string): string {
   if (ASCII.test(s)) return s.toLowerCase();
   return s
     .normalize("NFKD")

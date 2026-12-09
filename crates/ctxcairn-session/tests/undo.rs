@@ -425,6 +425,27 @@ fn undoing_a_merge_never_overwrites_uncommitted_work() {
 }
 
 #[test]
+fn undoing_a_fast_forward_never_drops_a_staged_version() {
+    let r = open("u-staged");
+    r.commit_on("ahead", "ahead.txt", "x\n", "앞선 커밋");
+    r.call("merge", json!({ "name": "ahead" })).unwrap();
+    // Staged once, then changed again: the staged version exists only in the index.
+    r.write("digits.txt", &BASE.replace("one", "STAGED"));
+    r.fixture.git(&["add", "digits.txt"]);
+    r.write("digits.txt", &BASE.replace("one", "STAGED").replace("twelve", "WORKING"));
+    let state = r.state();
+    let refused = r.call("op_undo", json!({})).unwrap_err();
+    assert_eq!(refused.code, "local-changes", "{}", refused.message);
+    assert_eq!(r.state(), state);
+
+    // Staged as it is in the working folder, nothing is lost: the content stays, only unstaged.
+    r.fixture.git(&["add", "digits.txt"]);
+    r.call("op_undo", json!({})).unwrap();
+    assert!(!r.fixture.dir.join("ahead.txt").exists());
+    assert!(std::fs::read_to_string(r.fixture.dir.join("digits.txt")).unwrap().contains("WORKING"));
+}
+
+#[test]
 fn what_cannot_be_undone_says_so_and_does_not_block_the_rest() {
     let r = open("u-reasons");
     r.write("keep.txt", "keep\n");

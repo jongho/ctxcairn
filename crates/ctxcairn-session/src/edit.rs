@@ -523,7 +523,6 @@ fn token(bytes: &[u8]) -> String {
     format!("{:x}-{:016x}", bytes.len(), hasher.finish())
 }
 
-/// An empty stamp if the file doesn't exist — meaning "a file that doesn't exist yet".
 /// The token of the file now on disk; empty when there is none. A file that is there but can't be read (no permission)
 /// is an error, not "no file": a save meant for a new file must not overwrite it.
 fn token_of(path: &Path) -> std::io::Result<String> {
@@ -960,15 +959,21 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         // Make sure the content reaches disk before renaming. Otherwise a power loss could leave an empty file.
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&temp, path)?;
-        // The original's permissions (the executable bit), set once in place: set on the temporary file, a read-only one
-        // couldn't be removed again on Windows if the rename failed.
+        // The original's permissions (the executable bit, a private `0600`) are on the new file before it takes the
+        // name, so it is never there with wider ones.
         if let Some(permissions) = permissions {
-            let _ = std::fs::set_permissions(path, permissions);
+            let _ = std::fs::set_permissions(&temp, permissions);
         }
-        Ok(())
+        std::fs::rename(&temp, path)
     })();
     if result.is_err() {
+        // A read-only temporary file can't be removed on Windows until it is writable again.
+        if let Ok(meta) = std::fs::metadata(&temp) {
+            let mut writable = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            writable.set_readonly(false);
+            let _ = std::fs::set_permissions(&temp, writable);
+        }
         let _ = std::fs::remove_file(&temp);
     }
     result
@@ -1050,7 +1055,6 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
         // Conflicted files are listed once per stage.
         paths.sort_unstable();
         paths.dedup();
-        // No size limit, as `git grep` has none.
         // Folding reads each file whole, on several threads at once: very large files (data dumps, minified bundles)
         // are left out, as in a plain folder.
         let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: MAX_GREP_BYTES, max_hits: MAX_HITS, keep };
@@ -1125,10 +1129,15 @@ pub struct ReplaceIn {
 /// Files that can't be edited (binary, too large, mixed line endings, etc.) or written (read-only, etc.) are skipped with
 /// the reason returned. Files already changed are not rolled back — each file is saved separately, and the result and the
 /// operation log list everything changed.
-pub fn replace_in_files(w: &Workdir, input: ReplaceIn) -> Api<Value> {
+pub fn replace_in_files(w: &Workdir, mut input: ReplaceIn) -> Api<Value> {
     if input.query.is_empty() {
         return Err(bad("the search text is empty"));
     }
+    // A path given twice is one file: counted, and replaced, once (a replacement holding the text would grow again).
+    let mut seen = HashSet::new();
+    input.paths.retain(|p| seen.insert(p.clone()));
+    // Text is edited with `\n` line breaks and written back with the file's own; a pasted `\r\n` would become `\r\r\n`.
+    input.replacement = input.replacement.replace("\r\n", "\n").replace('\r', "\n");
     let _writing = (!input.dry_run).then(|| w.writing.lock().unwrap_or_else(|e| e.into_inner()));
     let mut files = Vec::new();
     let mut skipped = Vec::new();
@@ -1377,6 +1386,8 @@ pub fn file_history(session: &Session, input: HistoryIn) -> Api<Value> {
         "--follow",
         "-M",
         "--name-status",
+        // Names NUL-separated and never quoted, whatever they hold (`"`, `\\`, tabs, newlines).
+        "-z",
         "--no-color",
         "--date-order",
         &count,
@@ -1388,12 +1399,11 @@ pub fn file_history(session: &Session, input: HistoryIn) -> Api<Value> {
     let text = String::from_utf8_lossy(&out.stdout);
     let mut commits = Vec::new();
     for record in text.split('\u{1e}').skip(1 + input.skip) {
-        let (head, rest) = record.split_once('\n').unwrap_or((record, ""));
+        // `header\0`, then `M\0path\0` or `R100\0old path\0new path\0`. With `--follow`, only the one file's entry.
+        let (head, rest) = record.split_once('\0').unwrap_or((record, ""));
         let mut cells = head.split('\u{1f}');
         let (Some(id), Some(author), Some(time), Some(subject)) = (cells.next(), cells.next(), cells.next(), cells.next()) else { continue };
-        // `M\tpath` or `R100\told path\tnew path`. With `--follow`, only the one file's line appears.
-        let change = rest.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
-        let mut parts = change.split('\t');
+        let mut parts = rest.trim_start_matches('\n').split('\0').filter(|p| !p.is_empty());
         let status = parts.next().unwrap_or_default();
         let (first, second) = (parts.next(), parts.next());
         let (path, old_path) = match (first, second) {
@@ -1472,6 +1482,26 @@ fn no_worktree_inside(w: &Workdir, full: &Path, rel: &str) -> Api<()> {
 }
 
 /// Renames or moves to another folder. Never overwrites something that exists.
+/// Whether two names are one directory entry, links not followed.
+fn same_entry(a: &Path, b: &Path) -> bool {
+    let (Ok(x), Ok(y)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        x.dev() == y.dev() && x.ino() == y.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows: names differing only in case are one entry unless the folder is case-sensitive. A link and a file
+        // are never the same entry, and two links lead elsewhere only if they are two.
+        x.file_type().is_symlink() == y.file_type().is_symlink()
+            && x.len() == y.len()
+            && x.modified().ok() == y.modified().ok()
+            && x.created().ok() == y.created().ok()
+            && (x.file_type().is_symlink() || a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b))
+    }
+}
+
 pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
     let from = inside(w, &input.from)?;
     let to = inside(w, &input.to)?;
@@ -1488,7 +1518,8 @@ pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
     let parent = |p: &Path| p.parent().and_then(|d| dunce::canonicalize(d).ok());
     let case_only = from.file_name().zip(to.file_name()).is_some_and(|(a, b)| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
         && parent(&from).is_some_and(|a| parent(&to).is_some_and(|b| a == b));
-    let same = case_only && from.canonicalize().ok().zip(to.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    // The same directory entry, not two that lead to one file: `foo` a link to `Foo` must not replace `Foo`.
+    let same = case_only && same_entry(&from, &to);
     // `symlink_metadata`, not `exists`: a link pointing nowhere is still something rename would replace.
     if std::fs::symlink_metadata(&to).is_ok() && !same {
         return Err(bad(format!("already exists: {}", input.to)));

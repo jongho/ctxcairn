@@ -209,7 +209,8 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
             last = Some(progress);
         }
     });
-    *manager.clone_job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // The slot is freed here, once: freeing it again later (on drop) could clear a clone started meanwhile.
+    drop(_clear);
     if let (Some(broker), Some(op)) = (&manager.broker, op) {
         broker.cancel_all(op);
     }
