@@ -46,8 +46,10 @@ pub struct Decoded {
 
 pub fn decode(bytes: &[u8], forced: Option<&str>) -> Decoded {
     if let Some(encoding) = forced.and_then(|label| Encoding::for_label(label.as_bytes())) {
-        let (text, _, had_errors) = encoding.decode(bytes);
-        return Decoded { text: text.into_owned(), encoding: encoding.name(), guessed: false, had_errors };
+        // A BOM still wins (encoding_rs follows it): report the encoding actually used, not the one asked for, or
+        // saving would write the file in an encoding it was never read in.
+        let (text, used, had_errors) = encoding.decode(bytes);
+        return Decoded { text: text.into_owned(), encoding: used.name(), guessed: false, had_errors };
     }
     // Follow the BOM if there is one (UTF-8, UTF-16).
     if let Some((encoding, bom)) = Encoding::for_bom(bytes) {

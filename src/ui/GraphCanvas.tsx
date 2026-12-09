@@ -9,7 +9,7 @@
 
 import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { api, isStale, type Row, type Summary } from "../api";
-import { contentLang, formatTime } from "../i18n";
+import { contentLang, currentLanguage, formatTime } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { isDark } from "../theme";
 import { pixelRatio } from "../zoom";
@@ -312,7 +312,13 @@ export default function GraphCanvas(props: Props) {
       }
       ctx.font = theme.mono;
       if (dateW) {
+        // Clipped like the author: a language's own date format can be longer than the ISO one the column fits.
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, rowY(i), dateW - 8, ROW_H);
+        ctx.clip();
         ctx.fillText(formatTime(row.time), x, mid);
+        ctx.restore();
         x += dateW;
       }
       ctx.fillText(row.id.slice(0, 8), x, mid);
@@ -406,7 +412,8 @@ export default function GraphCanvas(props: Props) {
     // Deferred one frame so the attribute change has reached the computed values before reading.
     createEffect(
       // Same when fonts change. The Canvas reads the font name from the variable and uses it directly.
-      on([isDark, () => settings.fontUi, () => settings.fontCode, contentLang], () =>
+      // The date format and language change what each row's date reads.
+      on([isDark, () => settings.fontUi, () => settings.fontCode, contentLang, () => settings.dateFormat, currentLanguage], () =>
         requestAnimationFrame(() => {
           theme = readTheme(scroller);
           schedule();

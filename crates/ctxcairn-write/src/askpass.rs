@@ -91,16 +91,21 @@ type Key = (Kind, String, Option<String>);
 /// own dialogs, its own password typed for the next question, and its own list of what it used.
 pub type Op = u64;
 
+/// Where an open question's answer goes, with the operation that asked.
+type Waiting = HashMap<u32, (Op, mpsc::Sender<Option<Answer>>)>;
+/// A password typed with a username, per operation, target, and user, with when it was typed.
+type OneShot = HashMap<(Op, String, Option<String>), (String, Instant)>;
+
 struct Inner {
     port: u16,
     token: String,
     next: AtomicU32,
     next_op: std::sync::atomic::AtomicU64,
-    waiting: Mutex<HashMap<u32, (Op, mpsc::Sender<Option<Answer>>)>>,
+    waiting: Mutex<Waiting>,
     memory: Mutex<HashMap<Key, String>>,
     /// The password typed with a username, for git's next question in the same operation. Keyed by operation, target,
     /// and user, so it never answers another operation or another account on the same host.
-    one_shot: Mutex<HashMap<(Op, String, Option<String>), (String, Instant)>>,
+    one_shot: Mutex<OneShot>,
     /// Credentials used in each operation — ones auto-answered from memory and ones just collected and remembered.
     /// If authentication fails they were wrong, so these are forgotten.
     used: Mutex<HashMap<Op, Vec<Key>>>,

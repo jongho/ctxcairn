@@ -100,6 +100,18 @@ export default function Sidebar(props: Props) {
       }
     }, { defer: true }),
   );
+  // Another repository: its refs have other names, so neither the remembered hidden list nor a pending update applies.
+  createEffect(
+    on(
+      () => props.summary.session,
+      (session, previous) => {
+        if (previous === undefined || session === previous) return;
+        clearTimeout(typing);
+        before = undefined;
+        setOnlyFound(false);
+      },
+    ),
+  );
   const info = (ref: RefDto): BranchInfo | undefined => props.branches?.branches.find((b) => b.fullName === ref.fullName);
   /// Another worktree has this branch checked out, so git won't switch to or delete it here.
   const elsewhere = (ref: RefDto) => (ref.kind === "branch" ? ref.worktree : null);

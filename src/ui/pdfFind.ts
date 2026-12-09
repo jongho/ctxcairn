@@ -14,12 +14,15 @@ export interface PdfMatch {
   end: TextAt;
 }
 
+import { fold as foldText } from "../fold";
+
 const SPACE = /\s/;
 
 /// The matches of `query` in one page's text items. Whitespace is ignored, so a phrase broken across lines, or spaced
 /// differently in the PDF (common in Korean documents), still matches. Case is ignored unless `matchCase`.
 export function findInPage(strs: string[], query: string, page: number, matchCase = false): PdfMatch[] {
-  const fold = (s: string) => (matchCase ? s : s.toLowerCase());
+  // Unless matching case, folded as every other search is (case, accents, width, `ß`).
+  const fold = (s: string) => (matchCase ? s : foldText(s));
   const needle = fold(query.replace(/\s+/g, ""));
   if (!needle) return [];
   let hay = "";
@@ -28,10 +31,11 @@ export function findInPage(strs: string[], query: string, page: number, matchCas
     for (let at = 0; at < str.length; at++) {
       const ch = str[at];
       if (SPACE.test(ch)) continue;
-      // Lowercasing a few characters changes their length; those are compared as they are so positions stay one-to-one.
+      // Each folded unit keeps the position of the character it came from: `ß` → `ss` is two units at one spot, and a
+      // combining accent folds to nothing and is passed over like a space.
       const folded = fold(ch);
-      hay += folded.length === 1 ? folded : ch;
-      where.push({ item, at });
+      for (let k = 0; k < folded.length; k++) where.push({ item, at });
+      hay += folded;
     }
   });
   const out: PdfMatch[] = [];

@@ -80,7 +80,7 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
   }
 
   return (
-    <div class="overlay" onClick={props.onClose}>
+    <div class="overlay" onClick={() => !busy() && props.onClose()}>
       <form
         class="dialog worktree-create init-repo"
         role="dialog"
@@ -90,7 +90,7 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
           e.preventDefault();
           void create();
         }}
-        onKeyDown={(e) => e.key === "Escape" && props.onClose()}
+        onKeyDown={(e) => e.key === "Escape" && !busy() && props.onClose()}
       >
         <h2>{t("init.title")}</h2>
         <Show when={preview()} fallback={<p class="dim">{t("init.reading")}</p>}>

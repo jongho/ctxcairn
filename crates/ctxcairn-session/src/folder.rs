@@ -134,10 +134,11 @@ impl FolderSession {
         if watcher.watch(&root, notify::RecursiveMode::NonRecursive).is_err() {
             return;
         }
-        let mut watched = 1;
+        // The folders watched, so the limit counts each once and lets go of ones since deleted (their watch ends with them).
+        let mut watched: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::from([root.clone()]);
         for dir in folders.iter().filter(|d| **d != root) {
             if watcher.watch(dir, notify::RecursiveMode::NonRecursive).is_ok() {
-                watched += 1;
+                watched.insert(dir.clone());
             }
         }
         self.watch_limited.store(limited, Ordering::Relaxed);
@@ -173,18 +174,26 @@ impl FolderSession {
                 if !new_folders.is_empty() {
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(watcher) = slot.as_mut() {
+                        watched.retain(|d| d.is_dir());
                         for folder in new_folders {
                             let rel = folder.strip_prefix(&root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
                             if rel.is_empty() || !crate::walk::ignored(&root, std::slice::from_ref(&rel)).is_empty() {
                                 continue;
                             }
                             for dir in crate::walk::folders(&folder, MAX_WATCHED).0 {
-                                if watched >= MAX_WATCHED {
+                                if watched.contains(&dir) {
+                                    continue;
+                                }
+                                if watched.len() >= MAX_WATCHED {
                                     session.watch_limited.store(true, Ordering::Relaxed);
                                     break;
                                 }
-                                if watcher.watch(&dir, notify::RecursiveMode::NonRecursive).is_ok() {
-                                    watched += 1;
+                                match watcher.watch(&dir, notify::RecursiveMode::NonRecursive) {
+                                    Ok(()) => {
+                                        watched.insert(dir);
+                                    }
+                                    // Out of system watches (inotify's limit): say so, as when the folder is too large.
+                                    Err(_) => session.watch_limited.store(true, Ordering::Relaxed),
                                 }
                             }
                         }
