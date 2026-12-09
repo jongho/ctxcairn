@@ -280,7 +280,7 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
         let scope = if identity.global { "--global" } else { "--local" };
         for (key, value) in [("user.name", &identity.name), ("user.email", &identity.email)] {
             let Some(value) = value.as_deref().filter(|v| !v.trim().is_empty()) else { continue };
-            if let Err(e) = git.run(&["config", scope, key, value], None) {
+            if let Err(e) = git.run(&["config", scope, "--", key, value], None) {
                 failed = Some(("identity", e.to_string()));
                 break;
             }
@@ -288,7 +288,7 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
     }
     if failed.is_none()
         && let Some(url) = &input.remote
-        && let Err(e) = git.run(&["remote", "add", "origin", url.trim()], None)
+        && let Err(e) = git.run(&["remote", "add", "--", "origin", url.trim()], None)
     {
         failed = Some(("remote", e.to_string()));
     }

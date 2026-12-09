@@ -344,7 +344,8 @@ export default function GraphCanvas(props: Props) {
       const y = selected * ROW_H;
       if (y < scroller.scrollTop || y + ROW_H > scroller.scrollTop + height) scroller.scrollTop = y - height / 2 + ROW_H / 2;
     }
-    schedule();
+    // Setting the buffer size clears it. Drawn now, not on the next frame, or the graph shows blank for one frame.
+    draw();
   }
 
   function select(row: number, reveal: "center" | "nearest" | "keep" = "nearest", restore = false) {
