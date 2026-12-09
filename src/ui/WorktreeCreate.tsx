@@ -4,6 +4,7 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { api, type BranchList } from "../api";
 import { t } from "../i18n";
+import { modal } from "./dialogFocus";
 
 export type WorktreeMode = "new" | "existing" | "detached";
 
@@ -101,6 +102,7 @@ export default function WorktreeCreate(props: {
   return (
     <div class="overlay" onClick={() => !busy() && props.onClose()}>
       <form
+        ref={modal}
         class="dialog worktree-create"
         role="dialog"
         aria-label={t("worktree.createTitle")}
