@@ -59,8 +59,13 @@ Shown in light or dark to match your GitHub theme.
 - Images and PDFs shown in the file viewer, with zoom. PDF text can be selected, copied, and searched, and a side
   panel shows page thumbnails and the document's outline
 - Font files (TTF, OTF, WOFF, WOFF2, TTC) shown as type samples at any size, with variable-font axes, the font's
-  names, version, and license, and how much Latin, Hangul, and Hanja it covers
-- Editing with an editor (CodeMirror 6), find and replace
+  names, version, and license, and how much of each writing system it covers (Latin, Cyrillic, kana, Hangul, and the
+  Han character sets of JIS X 0208, GB 2312, Big5, and KS X 1001). Fonts with Han characters show them in each
+  language's forms side by side, and in vertical text
+- Editing with an editor (CodeMirror 6), find and replace. Searches ignore case, accents, and full- and half-width
+  forms unless set to match case
+- Text in older encodings (Shift_JIS, EUC-JP, GBK, Big5, EUC-KR, windows-1251, KOI8-R, windows-1252, …) is
+  recognised, leaning toward the encodings of your languages, and saved back in the same encoding
 - Unsaved edits kept across restarts — files change only when you save
 - Per-file change history
 - Folders Git doesn't manage open too, for editing and searching (`.gitignore` rules still apply). A folder inside

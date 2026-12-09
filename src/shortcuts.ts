@@ -109,3 +109,19 @@ export function shortcutAttrs(id: ShortcutId, index = 0) {
     "aria-keyshortcuts": shortcut.aria?.[index] ?? shortcut.aria?.[0],
   };
 }
+
+/// The letter a shortcut key stands for, lowercase. The character typed when it is a Latin letter, so shortcuts follow
+/// the layout (Ctrl+Z is where Z is on a QWERTZ or AZERTY keyboard); otherwise the key's place on a US keyboard, so
+/// Ctrl+S still saves while a Cyrillic or Greek layout is on. Other keys come back as `e.key`, lowercased.
+export function shortcutKey(e: KeyboardEvent): string {
+  if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase();
+  if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(3).toLowerCase();
+  return e.key.toLowerCase();
+}
+
+/// The digit of a number key, by its place: on AZERTY the top row types `&`, `é`, … without Shift.
+export function shortcutDigit(e: KeyboardEvent): number | undefined {
+  const m = /^(?:Digit|Numpad)([0-9])$/.exec(e.code);
+  if (m) return Number(m[1]);
+  return /^[0-9]$/.test(e.key) ? Number(e.key) : undefined;
+}

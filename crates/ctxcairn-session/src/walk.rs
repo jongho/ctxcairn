@@ -148,11 +148,11 @@ pub(crate) struct GrepOptions<'a> {
 /// Lines holding any of `patterns` (literal, not regex), sorted by path and line, like `git grep -n -I -F --untracked`.
 pub(crate) fn grep(root: &Path, patterns: &[&str], options: &GrepOptions) -> GrepResult {
     let start = if options.dir.is_empty() { root.to_owned() } else { root.join(options.dir) };
+    let needles = needles(patterns, options.case_sensitive);
     let hits = Mutex::new(Vec::new());
     let full = AtomicBool::new(false);
     walker(root, &start).build_parallel().run(|| {
-        let hits = &hits;
-        let full = &full;
+        let (hits, full, needles) = (&hits, &full, &needles);
         Box::new(move |entry| {
             if full.load(Ordering::Relaxed) {
                 return WalkState::Quit;
@@ -161,43 +161,80 @@ pub(crate) fn grep(root: &Path, patterns: &[&str], options: &GrepOptions) -> Gre
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 return WalkState::Continue;
             }
-            let path = entry.path();
-            if !options.extensions.is_empty() {
-                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                if !options.extensions.contains(&ext) {
-                    return WalkState::Continue;
-                }
-            }
-            if entry.metadata().map(|m| m.len()).unwrap_or(u64::MAX) > options.max_bytes {
-                return WalkState::Continue;
-            }
-            let Ok(bytes) = std::fs::read(path) else { return WalkState::Continue };
-            // A NUL near the start marks a binary file, as `git grep -I` treats it.
-            if bytes[..bytes.len().min(8000)].contains(&0) {
-                return WalkState::Continue;
-            }
-            let Some(rel) = rel_of(root, path) else { return WalkState::Continue };
-            let text = ctxcairn_read::text::decode(&bytes, None).text;
-            let mut found = Vec::new();
-            for (k, line) in text.lines().enumerate() {
-                if patterns.iter().any(|p| !crate::edit::find_matches(line, p, options.case_sensitive).is_empty()) {
-                    // Cut so files with very long lines (minified JS) don't flood the screen.
-                    found.push(GrepHit { path: rel.clone(), line: k as u32 + 1, text: line.chars().take(300).collect() });
-                }
-            }
-            if !found.is_empty() {
-                let mut all = hits.lock().unwrap_or_else(|e| e.into_inner());
-                all.extend(found);
-                if all.len() >= options.max_hits {
-                    full.store(true, Ordering::Relaxed);
-                    return WalkState::Quit;
-                }
+            let Some(rel) = rel_of(root, entry.path()) else { return WalkState::Continue };
+            if collect(entry.path(), rel, needles, options, hits) {
+                full.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
             }
             WalkState::Continue
         })
     });
+    finish(hits, full, options)
+}
+
+/// Like [`grep`], over files already listed (relative paths, as `git ls-files` gives them).
+pub(crate) fn grep_paths(root: &Path, paths: &[String], patterns: &[&str], options: &GrepOptions) -> GrepResult {
+    let needles = needles(patterns, options.case_sensitive);
+    let hits = Mutex::new(Vec::new());
+    let full = AtomicBool::new(false);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).min(8);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while !full.load(Ordering::Relaxed) {
+                    let Some(rel) = paths.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    if collect(&root.join(rel), rel.clone(), &needles, options, &hits) {
+                        full.store(true, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    finish(hits, full, options)
+}
+
+fn needles(patterns: &[&str], case_sensitive: bool) -> Vec<crate::fold::Needle> {
+    patterns.iter().map(|p| crate::fold::Needle::new(p, case_sensitive)).filter(|n| !n.is_empty()).collect()
+}
+
+/// Adds the matching lines of one file to `hits`. True once there are enough.
+fn collect(path: &Path, rel: String, needles: &[crate::fold::Needle], options: &GrepOptions, hits: &Mutex<Vec<GrepHit>>) -> bool {
+    if !options.extensions.is_empty() {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !options.extensions.contains(&ext) {
+            return false;
+        }
+    }
+    // Not a file (a submodule, a deleted one still listed), or too large.
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() && m.len() <= options.max_bytes => {}
+        _ => return false,
+    }
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    // A NUL near the start marks a binary file, as `git grep -I` treats it.
+    if bytes[..bytes.len().min(8000)].contains(&0) {
+        return false;
+    }
+    let text = ctxcairn_read::text::decode(&bytes, None).text;
+    let mut found = Vec::new();
+    for (k, line) in text.lines().enumerate() {
+        if needles.iter().any(|n| n.is_match(line)) {
+            // Cut so files with very long lines (minified JS) don't flood the screen.
+            found.push(GrepHit { path: rel.clone(), line: k as u32 + 1, text: line.chars().take(300).collect() });
+        }
+    }
+    if found.is_empty() {
+        return false;
+    }
+    let mut all = hits.lock().unwrap_or_else(|e| e.into_inner());
+    all.extend(found);
+    all.len() >= options.max_hits
+}
+
+fn finish(hits: Mutex<Vec<GrepHit>>, full: AtomicBool, options: &GrepOptions) -> GrepResult {
     let mut hits = hits.into_inner().unwrap_or_else(|e| e.into_inner());
-    // The walk runs on several threads, so results come in any order.
+    // The search runs on several threads, so results come in any order.
     hits.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
     let truncated = hits.len() > options.max_hits || full.into_inner();
     hits.truncate(options.max_hits);

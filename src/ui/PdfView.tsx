@@ -5,6 +5,7 @@
 // scripting, form filling, link layer, or WebAssembly (the app's CSP doesn't allow it; pdf.js falls back to plain
 // JavaScript decoders). The files pdf.js reads at run time are served under `/pdfjs/` (see vite.config.ts).
 
+import { composing } from "../ime";
 import { batch, createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
@@ -353,7 +354,7 @@ export default function PdfView(props: Props) {
             value={query()}
             onInput={(e) => (setQuery(e.currentTarget.value), searchSoon())}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.isComposing) stepMatch(e.shiftKey ? -1 : 1);
+              if (e.key === "Enter" && !composing(e)) stepMatch(e.shiftKey ? -1 : 1);
               else if (e.key === "Escape") closeFind();
               else return;
               e.preventDefault();

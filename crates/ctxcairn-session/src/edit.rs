@@ -1002,10 +1002,23 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
         let options = crate::walk::GrepOptions { case_sensitive, dir: dir.trim_matches('/'), extensions: &extensions, max_bytes: MAX_EDIT_BYTES, max_hits: MAX_HITS };
         return Ok(crate::walk::grep(&w.root, patterns, &options));
     };
-    let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F"];
     if !case_sensitive {
-        args.push("-i");
+        // `git grep -i` folds case only, so the files git would search are listed and searched here, folding as every
+        // search does (accents, widths, `ß` = `ss`).
+        let mut args = vec!["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"];
+        if !dir.is_empty() {
+            args.push(dir);
+        }
+        args.extend(pathspecs.iter().copied());
+        let out = git.run(&args, None).map_err(classify)?;
+        let mut paths: Vec<String> = String::from_utf8_lossy(&out.stdout).split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+        // Conflicted files are listed once per stage.
+        paths.sort_unstable();
+        paths.dedup();
+        let options = crate::walk::GrepOptions { case_sensitive, dir: "", extensions: &[], max_bytes: MAX_EDIT_BYTES, max_hits: MAX_HITS };
+        return Ok(crate::walk::grep_paths(&w.root, &paths, patterns, &options));
     }
+    let mut args = vec!["grep", "-n", "-I", "-z", "--untracked", "--no-color", "-F"];
     for pattern in patterns {
         args.push("-e");
         args.push(pattern);
@@ -1046,40 +1059,10 @@ pub fn find(w: &Workdir, input: GrepIn) -> Api<Value> {
     json(grep(w, &[&input.query], input.case_sensitive, &input.dir, &[])?)
 }
 
-/// Places (byte ranges) where `query` occurs in the text. Literal match — not a regex.
-///
-/// When case-insensitive, each character is folded to a single lowercase one for comparison, so it finds the same lines as `git grep -i`
-/// (characters whose length changes when lowercased — like German ß — are compared as is).
+/// Places (byte ranges) where `query` occurs in the text. Literal match — not a regex. Case-insensitive search
+/// compares folded text ([`crate::fold`]), as every search does.
 pub(crate) fn find_matches(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    if case_sensitive {
-        return text.match_indices(query).map(|(i, m)| (i, i + m.len())).collect();
-    }
-    let fold = |c: char| {
-        let mut lower = c.to_lowercase();
-        match (lower.next(), lower.next()) {
-            (Some(one), None) => one,
-            _ => c,
-        }
-    };
-    let needle: Vec<char> = query.chars().map(fold).collect();
-    let hay: Vec<(usize, char)> = text.char_indices().map(|(i, c)| (i, fold(c))).collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + needle.len() <= hay.len() {
-        if hay[i..i + needle.len()].iter().zip(&needle).all(|((_, a), b)| a == b) {
-            let start = hay[i].0;
-            let end = hay.get(i + needle.len()).map_or(text.len(), |(at, _)| *at);
-            out.push((start, end));
-            // Overlapping matches are not counted — they must match the text after replacement.
-            i += needle.len();
-        } else {
-            i += 1;
-        }
-    }
-    out
+    crate::fold::Needle::new(query, case_sensitive).find(text)
 }
 
 #[derive(Deserialize)]
