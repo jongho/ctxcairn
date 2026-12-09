@@ -23,7 +23,7 @@ interface Props {
 export default function FontView(props: Props) {
   const family = `ctxcairn-font-${++faces}`;
   const [text, setText] = createSignal("");
-  const [size, setSize] = createSignal(48);
+  const [size, setSize] = createSignal(16);
   const [axes, setAxes] = createSignal<Record<string, number>>({});
   const [face] = createResource(
     () => props.src,
