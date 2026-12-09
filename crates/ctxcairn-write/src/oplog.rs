@@ -87,7 +87,7 @@ impl OpLog {
                     .split(|&b| b == b'\n')
                     .filter(|l| !l.trim_ascii().is_empty())
                     // Strict per line: an invalid byte inside a path must not pass as a replacement character.
-                    .map(|l| serde_json::from_slice(l).unwrap_or_else(|_| Operation { kind: UNREADABLE.to_owned(), ..Default::default() }))
+                    .map(|l| serde_json::from_slice(l).unwrap_or_else(|_| undo_mark(l)))
                     .collect()
             })
             .unwrap_or_default()
@@ -96,6 +96,21 @@ impl OpLog {
 
 /// The kind of an entry whose line couldn't be read.
 pub const UNREADABLE: &str = "unreadable";
+
+/// A line that isn't strictly valid, kept if it is an undo or redo mark and `unreadable` otherwise.
+///
+/// Such a mark only says which entry was undone or redone; nothing in it is ever run. Losing it would offer an
+/// operation already undone for undoing again. Its `kind` and `target` are still certain when a stray byte broke the
+/// line elsewhere (its summary): they are ASCII and a number, so a bad byte inside them fails to parse instead of
+/// reading as another value. Every other field of the mark is dropped.
+fn undo_mark(line: &[u8]) -> Operation {
+    match serde_json::from_str::<Operation>(&String::from_utf8_lossy(line)) {
+        Ok(op) if (op.kind == "undo" || op.kind == "redo") && op.target.is_some() => {
+            Operation { time: op.time, kind: op.kind, target: op.target, ..Default::default() }
+        }
+        _ => Operation { kind: UNREADABLE.to_owned(), ..Default::default() },
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -111,6 +126,26 @@ mod tests {
         std::fs::write(&path, format!("{}\nnot json\n{}\n", line("commit"), line("undo"))).unwrap();
         let ops = OpLog { path }.read();
         assert_eq!(ops.iter().map(|o| o.kind.as_str()).collect::<Vec<_>>(), ["commit", UNREADABLE, "undo"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_undo_mark_with_an_invalid_byte_keeps_its_target() {
+        let dir = std::env::temp_dir().join(format!("ctxcairn-oplog-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("oplog.jsonl");
+        let mut bytes = serde_json::to_string(&Operation { kind: "commit".to_owned(), ..Default::default() }).unwrap().into_bytes();
+        bytes.extend(br#"
+{"time":1,"kind":"undo","summary":"un"#);
+        bytes.extend([0xff]);
+        bytes.extend(br#"do","paths":["a"],"head_before":null,"head_after":null,"irreversible":false,"target":0}
+"#);
+        std::fs::write(&path, bytes).unwrap();
+        let ops = OpLog { path }.read();
+        assert_eq!(ops.iter().map(|o| o.kind.as_str()).collect::<Vec<_>>(), ["commit", "undo"]);
+        assert_eq!(ops[1].target, Some(0));
+        assert!(ops[1].paths.is_empty() && ops[1].summary.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

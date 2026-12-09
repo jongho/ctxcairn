@@ -1496,17 +1496,32 @@ fn same_entry(a: &Path, b: &Path) -> bool {
     #[cfg(not(unix))]
     {
         // Windows: names differing only in case are one entry unless the folder is case-sensitive. A link and a file
-        // are never the same entry, and two links lead elsewhere only if they are two.
+        // are never the same entry. Two links can't be told apart by what they hold — two made by one checkout share
+        // target, size and timestamps — so the folder listing decides: two entries are listed under both names.
         x.file_type().is_symlink() == y.file_type().is_symlink()
             && x.len() == y.len()
             && x.modified().ok() == y.modified().ok()
             && x.created().ok() == y.created().ok()
             && if x.file_type().is_symlink() {
-                std::fs::read_link(a).ok().zip(std::fs::read_link(b).ok()).is_some_and(|(a, b)| a == b)
+                !listed_apart(a, b)
             } else {
                 a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b)
             }
     }
+}
+
+/// Whether the folder of `a` lists `a` and `b` (names differing only in case) as two entries under their exact names.
+/// A case-insensitive folder lists one entry under one of the names. If the folder can't be read they count as two,
+/// which refuses the rename instead of risking replacing another entry.
+#[cfg(any(not(unix), test))]
+fn listed_apart(a: &Path, b: &Path) -> bool {
+    let (Some(dir), Some(x), Some(y)) = (a.parent(), a.file_name(), b.file_name()) else { return true };
+    if x == y {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return true };
+    let names: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
+    names.iter().any(|n| n == x) && names.iter().any(|n| n == y)
 }
 
 /// Renames or moves to another folder. Never overwrites something that exists.
@@ -1607,7 +1622,22 @@ mod tests {
 
     use crate::session::Manager;
 
-    use super::{PathIn, is_binary, link_destination, link_info, normalize_target_in_root};
+    use super::{PathIn, is_binary, link_destination, link_info, listed_apart, normalize_target_in_root};
+
+    #[test]
+    fn names_listed_apart_are_two_entries() {
+        let dir = std::env::temp_dir().join(format!("ctxcairn-listed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("foo"), "").unwrap();
+        // A case-insensitive folder finds `FOO` too, but lists only `foo`.
+        assert!(!listed_apart(&dir.join("foo"), &dir.join("FOO")));
+        assert!(!listed_apart(&dir.join("foo"), &dir.join("foo")));
+        if std::fs::write(dir.join("FOO"), "").is_ok() && std::fs::read_dir(&dir).unwrap().count() == 2 {
+            assert!(listed_apart(&dir.join("foo"), &dir.join("FOO")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn nul_bytes_and_pdfs_are_not_edited_as_text() {
