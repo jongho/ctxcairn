@@ -567,7 +567,8 @@ export default function App() {
   /// `git init` ran in the open folder: open it again, now as a repository. Tabs stay, since the folder is the same.
   let reopening = false;
   async function becameRepo(path: string) {
-    if (reopening) return;
+    // The init dialog made it: that reopens it itself, in the mode it chose.
+    if (reopening || initFor()) return;
     reopening = true;
     try {
       if (await open(path, { asFolder: false })) say(t("folder.becameRepo"));
@@ -579,9 +580,11 @@ export default function App() {
   /// A folder was made a repository: open it as one. With a first commit, Git mode shows it; without, the working
   /// changes wait to be committed. A step that failed after `git init` is reported, the repository stays.
   async function initDone(result: InitResult) {
-    setInitFor(undefined);
     setSettings("repos", (r) => r.path === result.path, { kind: undefined, asFolder: undefined });
-    if (!(await open(result.path, { asFolder: false }))) return;
+    // Kept set until the repository is open, so the watcher noticing `.git` doesn't reopen it a second time.
+    const opened = await open(result.path, { asFolder: false });
+    setInitFor(undefined);
+    if (!opened) return;
     batch(() => {
       setSettings("mode", "git");
       setWorkMode(!result.committed);
