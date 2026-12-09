@@ -298,14 +298,15 @@ pub fn render(source: &str) -> Rendered {
         pos += 1 + len;
         let name = tag.name.as_str();
 
-        if !tag.end && RAW.contains(&name) {
+        // Inside SVG or MathML (hidden here), `<title/>` closes itself; in HTML the slash is ignored.
+        let self_closed = hidden.as_ref().is_some_and(|(h, _)| h == "svg" || h == "math") && source[tag_at..pos].trim_end_matches('>').ends_with('/');
+        if !tag.end && RAW.contains(&name) && !self_closed {
             // Raw text ends only at its own end tag; nothing inside is markup — also inside a hidden element, where a
             // script's `'</head>'` must not end the hiding early.
             let body = &source[pos..];
             pos += find_end_tag(body, name).map_or(body.len(), |n| n + 2 + name.len());
-            if let Some(gt) = source[pos..].find('>') {
-                pos += gt + 1;
-            }
+            // An end tag cut off by the end of the file ends there.
+            pos = source[pos..].find('>').map_or(source.len(), |gt| pos + gt + 1);
             continue;
         }
         if let Some((hid, depth)) = &mut hidden {
@@ -510,6 +511,17 @@ mod tests {
         let html = render("<pre>if a < b && c > d { &lt;x&gt; }</pre>&copy; 5 &bogus x").html;
         assert!(html.contains("<pre>if a &lt; b &amp;&amp; c &gt; d { &lt;x&gt; }</pre>"), "{html}");
         assert!(html.ends_with("&copy; 5 &amp;bogus x"), "{html}");
+    }
+
+    #[test]
+    fn self_closed_svg_children_and_cut_off_end_tags_hide_nothing_after_them() {
+        let html = render(r#"<svg><title/><style/><path d="M0 0"/></svg><p>Visible</p>"#).html;
+        assert!(html.contains("Visible"), "{html}");
+        // In HTML the slash means nothing: `<title/>` still runs to `</title>`.
+        let html = render("<title/>Hidden</title><p>Shown</p>").html;
+        assert!(!html.contains("Hidden") && html.contains("Shown"), "{html}");
+        let html = render("<p>a</p><script>x()</script trailing").html;
+        assert!(!html.contains("trailing"), "{html}");
     }
 
     #[test]
