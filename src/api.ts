@@ -50,6 +50,7 @@ import type { WorktreeRemovePreview } from "./bindings/WorktreeRemovePreview";
 
 export type { BinaryDetail } from "./bindings/BinaryDetail";
 export type { BinaryInfo } from "./bindings/BinaryInfo";
+export type { FontInfo } from "./bindings/FontInfo";
 export type { CommitDto, CommitFiles, DiffTokens, EventDto, FileDiffDto, FileInfo, FileKey, FileLines, FileSearch, Filter, Rows, SearchResult, Summary };
 export type { DiffHunk } from "./bindings/DiffHunk";
 export type { DiffLine } from "./bindings/DiffLine";

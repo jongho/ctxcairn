@@ -6,6 +6,7 @@ pub mod blob;
 pub mod changes;
 pub mod commit;
 pub mod diff;
+pub mod font;
 pub mod highlight;
 pub mod htmldoc;
 pub mod inspect;

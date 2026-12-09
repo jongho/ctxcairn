@@ -6,8 +6,10 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+brotli-decompressor = "6.4.0"
 chardetng = "1.0.0"
 encoding_rs = "0.8.44"
+flate2 = "1.1.11"
 file-format = { version = "0.29", features = ["reader-cfb", "reader-ebml", "reader-exe", "reader-mp4", "reader-pdf", "reader-sqlite3", "reader-zip"] }
 gix.workspace = true
 memchr = "2.8.3"

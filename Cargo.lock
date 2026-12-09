@@ -817,9 +817,11 @@ dependencies = [
 name = "ctxcairn-read"
 version = "0.3.11"
 dependencies = [
+ "brotli-decompressor",
  "chardetng",
  "encoding_rs",
  "file-format",
+ "flate2",
  "gix",
  "memchr",
  "pulldown-cmark",
