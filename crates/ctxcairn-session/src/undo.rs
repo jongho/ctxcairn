@@ -107,7 +107,10 @@ fn replay(ops: &[Operation]) -> Stacks {
         match (op.kind.as_str(), target) {
             ("undo", Some(t)) => {
                 stacks.undo.retain(|x| *x != t);
-                stacks.redo.push(t);
+                // An entry unreadable since can't be redone; on the redo stack it would stand before the rest.
+                if ops[t].kind != ctxcairn_write::oplog::UNREADABLE {
+                    stacks.redo.push(t);
+                }
                 stacks.undone.insert(t);
             }
             ("redo", Some(t)) => {
@@ -243,6 +246,19 @@ fn apply(session: &Session, git: &Git, op: &Operation, way: Way) -> Api<()> {
             expect(&now.head == from_head, "HEAD differs")?;
             expect(&now.head_ref == from_ref, "the branch differs")?;
             let to = to_head.as_deref().ok_or_else(|| changed("the commit is unknown"))?;
+            // `--keep` resets the staging area. A file staged and then changed again keeps its working copy, but the
+            // staged version in between would be gone for good, so that case is refused.
+            let names = |args: &[&str]| -> Api<std::collections::HashSet<String>> {
+                let out = git.run(args, None).map_err(classify)?;
+                Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect())
+            };
+            let staged = names(&["diff", "--cached", "--name-only", "-z", "--no-renames"])?;
+            if !staged.is_empty() {
+                let unstaged = names(&["diff", "--name-only", "-z", "--no-renames"])?;
+                if !staged.is_disjoint(&unstaged) {
+                    return Err(ApiError::new("local-changes", "a file was changed again after staging; undoing would lose the staged version"));
+                }
+            }
             // --keep backs off without doing anything if working changes would be overwritten.
             git.run(&["reset", "--keep", "-q", to], None).map_err(classify)?;
         }

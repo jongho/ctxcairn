@@ -29,15 +29,19 @@ export default function FileHistory(props: Props) {
   const picked = () => commits()[at()];
 
   async function load(skip: number) {
+    const { session, path } = props;
+    // An answer for another file or repository than the one shown now is dropped.
+    const current = () => session === props.session && path === props.path;
     setLoading(true);
     try {
-      const page = await api.fileHistory(props.session, props.path, skip);
+      const page = await api.fileHistory(session, path, skip);
+      if (!current()) return;
       setCommits((now) => (skip === 0 ? page.commits : [...now, ...page.commits]));
       setMore(page.more);
     } catch (e) {
-      props.onError(e);
+      if (current()) props.onError(e);
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }
 

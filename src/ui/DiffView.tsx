@@ -181,6 +181,11 @@ export default function DiffView(props: Props) {
       return hit ? [i] : [];
     });
   });
+  // The same file reread with fewer matches: the current one stays within them.
+  createEffect(() => {
+    const total = found().length;
+    if (hitAt() >= total) setHitAt(Math.max(0, total - 1));
+  });
   function step(by: number) {
     const all = found();
     if (!all.length) return;

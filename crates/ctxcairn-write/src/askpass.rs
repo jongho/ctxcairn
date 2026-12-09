@@ -268,6 +268,24 @@ fn split_user(url: &str) -> (String, Option<String>) {
     }
 }
 
+/// `%XX` escapes decoded; None when that isn't valid UTF-8 or an escape is malformed.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Reads what is being asked from git's or ssh's prompt text.
 pub fn classify(text: &str) -> (Kind, String, Option<String>) {
     let quoted = |prefix: &str| -> Option<&str> {
@@ -307,7 +325,15 @@ fn resolve(inner: &Inner, op: Op, text: &str, quiet: bool) -> Option<String> {
         }
     };
     if kind == Kind::Password
-        && let Some((password, at)) = lock(&inner.one_shot).remove(&(op, target.clone(), user.clone()))
+        && let Some((password, at)) = {
+            // The name was stored as typed. Some git versions write it percent-encoded in the password prompt
+            // (`hana%40example.test`), so the decoded form is tried too.
+            let mut shots = lock(&inner.one_shot);
+            shots.remove(&(op, target.clone(), user.clone())).or_else(|| {
+                let decoded = user.as_deref().and_then(percent_decode).filter(|d| Some(d.as_str()) != user.as_deref())?;
+                shots.remove(&(op, target.clone(), Some(decoded)))
+            })
+        }
         && at.elapsed() < ONE_SHOT
     {
         return Some(password);

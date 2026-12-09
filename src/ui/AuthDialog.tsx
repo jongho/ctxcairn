@@ -6,6 +6,7 @@
 import { createSignal, Match, onMount, Show, Switch } from "solid-js";
 import { api } from "../api";
 import { t } from "../i18n";
+import { holdFocus } from "./dialogFocus";
 
 export interface AuthRequest {
   id: number;
@@ -45,6 +46,7 @@ export default function AuthDialog(props: { request: AuthRequest; onDone: (answe
     // Clicking outside doesn't close it — git is waiting for an answer, so cancel vs. answer must be explicit.
     <div class="overlay">
       <form
+        ref={holdFocus}
         class="dialog auth"
         role="dialog"
         aria-label={t("auth.title")}

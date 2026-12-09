@@ -237,8 +237,9 @@ pub fn remove_preview(session: &Session, input: PathIn) -> Api<Value> {
     let branch = wt.head_ref.as_deref().and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned);
     // A prunable worktree (its `.git` file gone) has no status of its own: `git status` there would list the
     // changes of the repository around it, which removing this worktree doesn't touch.
-    let (changes, total) = match status::read(&Git::new(&wt.path)) {
-        Ok(s) if wt.path.is_dir() && !wt.prunable => {
+    let usable = wt.path.is_dir() && !wt.prunable;
+    let (changes, total) = match usable.then(|| status::read(&Git::new(&wt.path))) {
+        Some(Ok(s)) => {
             let all: Vec<String> =
                 s.conflicted.iter().chain(&s.staged).chain(&s.unstaged).chain(&s.untracked).map(|e| e.path.clone()).collect();
             let total = all.len() as u32;
@@ -342,9 +343,11 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
             Err(std::sync::TryLockError::WouldBlock) => return Err(ApiError::new("busy", "that worktree is being changed right now")),
         }
     }
-    // Closed, and their watchers dropped with them, before git deletes the folder they watch.
+    // Closed, and their watchers stopped, before git deletes the folder they watch. (`open` keeps the sessions
+    // themselves alive until the end, so the watchers are stopped here rather than left to go with them.)
     for target in &open {
         manager.close(target.id);
+        target.stop_watchers();
     }
     let before = Before::take(&git);
     let mut args = vec!["worktree", "remove"];
@@ -357,7 +360,8 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
     drop(held);
     // Only if it still points where it did when checked for commits found nowhere else.
     let checked = wt.head.map(|h| h.to_string());
-    if let Some(name) = doomed.filter(|name| tip_of(&git, name) == checked) {
+    // A worktree on a branch with no commit yet (`checked` None) has no branch to delete.
+    if let Some(name) = doomed.filter(|name| checked.is_some() && tip_of(&git, name) == checked) {
         // Recorded like any branch deletion, so undo can bring it back.
         let before = Before::take(&git);
         let tip = tip_of(&git, &name);

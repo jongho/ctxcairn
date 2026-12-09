@@ -42,7 +42,7 @@ export default function ShortcutHints() {
   // Takes one snapshot of where the buttons are. The hints are gone again as soon as anything happens.
   const show = () => {
     timer = 0;
-    const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].filter(visible);
+    const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')].filter(visible);
     const scope: ParentNode = dialogs[dialogs.length - 1] ?? document;
     const found = [...scope.querySelectorAll<HTMLElement>("[data-shortcut]")].filter(visible);
     setBadges(

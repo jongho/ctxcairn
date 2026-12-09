@@ -80,9 +80,11 @@ impl OpLog {
     /// Oldest first. An unreadable line keeps its place as an `unreadable` entry: undo and redo point at entries by
     /// position, so dropping it would make every later one point at its neighbour.
     pub fn read(&self) -> Vec<Operation> {
-        std::fs::read_to_string(&self.path)
-            .map(|text| {
-                text.lines()
+        // Read as bytes: a stray invalid byte (a disk error, an editor) makes its own line unreadable, not the whole log.
+        std::fs::read(&self.path)
+            .map(|bytes| {
+                String::from_utf8_lossy(&bytes)
+                    .lines()
                     .filter(|l| !l.trim().is_empty())
                     .map(|l| serde_json::from_str(l).unwrap_or_else(|_| Operation { kind: UNREADABLE.to_owned(), ..Default::default() }))
                     .collect()

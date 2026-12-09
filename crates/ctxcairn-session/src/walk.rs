@@ -34,7 +34,7 @@ pub(crate) fn walker(root: &Path, dir: &Path) -> WalkBuilder {
         .follow_links(false)
         .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(move |entry| {
-            if entry.file_name() == ".git" {
+            if entry.file_name().eq_ignore_ascii_case(".git") {
                 return false;
             }
             // A folder below the top that holds a repository of its own belongs to that repository.
