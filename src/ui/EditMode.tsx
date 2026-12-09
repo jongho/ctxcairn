@@ -1168,13 +1168,39 @@ export default function EditMode(props: Props) {
     editor.focus();
   }
 
-  async function save(path: string, force = false) {
+  /// Saves running now, by path. A save asked while one runs waits for it, then saves what is still unsaved — leaving
+  /// would report the tab unsaved to someone waiting on it (switching branches, replacing in files).
+  const savesRunning = new Map<string, Promise<void>>();
+  async function save(path: string, force = false): Promise<void> {
     window.clearTimeout(timers.get(path));
+    const running = savesRunning.get(path);
+    if (running) {
+      await running.catch(() => {});
+      return save(path, force);
+    }
+    const run = saveNow(path, force);
+    savesRunning.set(path, run);
+    try {
+      await run;
+    } finally {
+      if (savesRunning.get(path) === run) savesRunning.delete(path);
+    }
+  }
+
+  async function saveNow(path: string, force: boolean) {
     const now = tabs.find((x) => x.path === path);
     if (!now?.file || now.saving) return;
     if (path === shownPath && editor) states.set(path, editor.state);
     const text = textOf(path);
-    if (text == null || (text === now.saved && !now.convert && !force)) return;
+    if (text == null) return;
+    if (text === now.saved && !now.convert && !force) {
+      // Nothing to write — a restored draft the same as the file, or typing undone. It isn't unsaved, then.
+      if (now.dirty) {
+        patch(path, { dirty: false });
+        dropDraft(path);
+      }
+      return;
+    }
     patch(path, { saving: true });
     // Tabs are those of the repository shown; once another is, an answer for this one must not touch its tabs.
     const session = props.session;
@@ -1714,7 +1740,8 @@ export default function EditMode(props: Props) {
     if (!query || paths.length === 0 || replacing()) return;
     const replacement = replaceText();
     try {
-      for (const x of [...tabs]) if (x.dirty) await save(x.path);
+      // Only the tabs of files being replaced: a failing save of another would ask about it while this asks too.
+      for (const x of [...tabs]) if (x.dirty && paths.includes(x.path)) await save(x.path);
       // A file still unsaved (its save failed, or asks whether to overwrite) is not replaced on disk under it.
       if (tabs.some((x) => x.dirty && paths.includes(x.path))) return;
       const counted = await api.replaceInFiles(props.session, { query, replacement, caseSensitive: findCase(), paths, dryRun: true });

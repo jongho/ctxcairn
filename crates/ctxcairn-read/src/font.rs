@@ -400,10 +400,12 @@ struct Name {
     rank: u8,
 }
 
-/// Name records by ID: the English (or best available) text, and the text in other languages.
 /// Bytes of name strings decoded at most. Real fonts hold well under 100 KB of names.
 const MAX_NAME_BYTES: usize = 4 * 1024 * 1024;
+/// Variable-font axes listed at most. Real fonts have a handful; each copies its name.
+const MAX_AXES: usize = 64;
 
+/// Name records by ID: the English (or best available) text, and the text in other languages.
 fn names(t: &[u8]) -> HashMap<u16, Name> {
     let mut out: HashMap<u16, Name> = HashMap::new();
     let (Some(count), Some(strings)) = (be16(t, 2), be16(t, 4)) else { return out };
@@ -476,7 +478,7 @@ fn axes(t: &[u8], names: &HashMap<u16, Name>) -> Vec<Axis> {
     if size < 20 {
         return Vec::new();
     }
-    (0..count as usize)
+    (0..(count as usize).min(MAX_AXES))
         .map_while(|i| {
             let r = first as usize + i * size as usize;
             let tag = String::from_utf8_lossy(&tag(t, r)?).into_owned();

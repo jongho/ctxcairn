@@ -992,6 +992,10 @@ pub fn text_write(w: &Workdir, input: WriteIn) -> Api<Value> {
     if path.is_dir() {
         return Err(bad("is a folder"));
     }
+    // A pipe, socket, or device would be replaced by a regular file.
+    if std::fs::metadata(&path).is_ok_and(|m| !m.is_file()) {
+        return Err(bad("not a regular file"));
+    }
     let _writing = w.writing.lock().unwrap_or_else(|e| e.into_inner());
     let current = token_of(&path).map_err(|e| io(&input.path, e))?;
     if !input.force && current != input.token {
@@ -1481,7 +1485,6 @@ fn no_worktree_inside(w: &Workdir, full: &Path, rel: &str) -> Api<()> {
     }
 }
 
-/// Renames or moves to another folder. Never overwrites something that exists.
 /// Whether two names are one directory entry, links not followed.
 fn same_entry(a: &Path, b: &Path) -> bool {
     let (Ok(x), Ok(y)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else { return false };
@@ -1498,10 +1501,15 @@ fn same_entry(a: &Path, b: &Path) -> bool {
             && x.len() == y.len()
             && x.modified().ok() == y.modified().ok()
             && x.created().ok() == y.created().ok()
-            && (x.file_type().is_symlink() || a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b))
+            && if x.file_type().is_symlink() {
+                std::fs::read_link(a).ok().zip(std::fs::read_link(b).ok()).is_some_and(|(a, b)| a == b)
+            } else {
+                a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b)
+            }
     }
 }
 
+/// Renames or moves to another folder. Never overwrites something that exists.
 pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
     let from = inside(w, &input.from)?;
     let to = inside(w, &input.to)?;

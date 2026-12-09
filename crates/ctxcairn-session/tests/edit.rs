@@ -5,6 +5,8 @@ mod support;
 
 use ctxcairn_session::{ApiError, Manager, dispatch};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 
 struct Repo {
     fixture: support::Fixture,
@@ -134,6 +136,13 @@ fn paths_cannot_leave_the_working_folder() {
     // A link pointing to a file can't be read (it's outside) or overwritten.
     #[cfg(unix)]
     assert_eq!(r.call("text_write", json!({ "path": "link-file", "text": "x", "force": true })).unwrap_err().code, "bad-request");
+    // A named pipe is no file to save over: it would be replaced by one.
+    #[cfg(unix)]
+    {
+        assert!(std::process::Command::new("mkfifo").arg(r.fixture.dir.join("pipe")).status().unwrap().success());
+        assert_eq!(r.call("text_write", json!({ "path": "pipe", "text": "x", "force": true })).unwrap_err().code, "bad-request");
+        assert!(std::fs::symlink_metadata(r.fixture.dir.join("pipe")).unwrap().file_type().is_fifo());
+    }
     assert_eq!(std::fs::read_to_string(outside.join("secret.txt")).unwrap(), "밖의 파일\n");
     assert!(!outside.join("new.txt").exists() && !outside.join("x.txt").exists());
     assert!(r.fixture.dir.join("digits.txt").exists());

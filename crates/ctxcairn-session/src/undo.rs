@@ -115,7 +115,9 @@ fn replay(ops: &[Operation]) -> Stacks {
             }
             ("redo", Some(t)) => {
                 stacks.redo.retain(|x| *x != t);
-                stacks.undo.push(t);
+                if ops[t].kind != ctxcairn_write::oplog::UNREADABLE {
+                    stacks.undo.push(t);
+                }
                 stacks.undone.remove(&t);
             }
             ("undo" | "redo", None) => {}
