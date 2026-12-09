@@ -1,10 +1,10 @@
 // Case-insensitive matching on screen, the same rule as the core's searches (crates/ctxcairn-session/src/fold.rs):
 // composed and decomposed letters, upper and lower case fully (ß = ss), accents (é = e), and full-width and
 // half-width forms (Ａ = A, ｶﾞ = ガ) compare equal. A match covers whole characters: text is folded in clusters (a
-// character and the marks that follow it), and a match starts and ends on a cluster's edge.
+// character and the marks — general category M — that follow it), and a match starts and ends on a cluster's edge.
 
 const JOINS = /^[ᅠ-ᇿힰ-퟿︀-️‍\u{e0100}-\u{e01ef}]$/u;
-const MARK = /^\p{Mn}$/u;
+const MARK = /^\p{M}$/u;
 
 function continues(c: string): boolean {
   if (JOINS.test(c)) return true;

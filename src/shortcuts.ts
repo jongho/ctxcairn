@@ -115,13 +115,19 @@ export function shortcutAttrs(id: ShortcutId, index = 0) {
 /// Ctrl+S still saves while a Cyrillic or Greek layout is on. Other keys come back as `e.key`, lowercased.
 export function shortcutKey(e: KeyboardEvent): string {
   if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase();
-  if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(3).toLowerCase();
+  if (/^Key[A-Z]$/.test(e.code) && !altGraph(e)) return e.code.slice(3).toLowerCase();
   return e.key.toLowerCase();
 }
 
 /// The digit of a number key, by its place: on AZERTY the top row types `&`, `é`, … without Shift.
 export function shortcutDigit(e: KeyboardEvent): number | undefined {
   const m = /^(?:Digit|Numpad)([0-9])$/.exec(e.code);
-  if (m) return Number(m[1]);
+  if (m && !altGraph(e)) return Number(m[1]);
   return /^[0-9]$/.test(e.key) ? Number(e.key) : undefined;
+}
+
+/// Whether the key types a character with AltGr. Windows reports AltGr as Ctrl+Alt, so those keys (German `}`, French
+/// `@`, Polish `ś`) look like shortcuts; they go by the character typed, never the key's place.
+function altGraph(e: KeyboardEvent): boolean {
+  return e.getModifierState?.("AltGraph") || (e.ctrlKey && e.altKey);
 }

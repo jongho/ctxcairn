@@ -2,9 +2,9 @@
 // Enter commits the candidate, Esc cancels it. They must not also run the app's commands (submit a dialog, close a
 // panel, step through results). One guard for every input, rather than a check in each handler.
 
-/// Whether this key press is part of an IME composition. WebKit (the macOS app) reports the Enter that commits a
-/// candidate with `isComposing` false but key code 229, so both are checked.
-export const composing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
+/// Whether this key press is part of an IME composition. Key code 229 alone isn't taken as one: WebKit sends it for the
+/// Enter that ends a Korean syllable, which should still submit.
+export const composing = (e: KeyboardEvent) => e.isComposing;
 
 /// Stops composition keys before any of the app's handlers see them. Registered first, in the capture phase, on the
 /// window. The browser's own handling — the IME itself — still runs, since nothing is prevented. The code editor is

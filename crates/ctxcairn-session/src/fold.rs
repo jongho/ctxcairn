@@ -7,16 +7,16 @@
 //!   only, so kana voicing marks (`が` ≠ `か`) and Hangul stay distinct,
 //! - full-width and half-width forms and compatibility characters (`Ａ` = `A`, `ｶﾞ` = `ガ`, `ﬁ` = `fi`).
 //!
-//! A match covers whole characters of the original text: text is folded in clusters (a character and the marks or
-//! conjoining jamo that follow it), and a match has to start and end on a cluster's edge.
+//! A match covers whole characters of the original text: text is folded in clusters (a character and the marks —
+//! general category M, the same test as `src/fold.ts` — or conjoining jamo that follow it), and a match has to start and end on a cluster's edge.
 
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::canonical_combining_class;
+use unicode_normalization::char::is_combining_mark;
 
 /// Whether `c` belongs with the character before it.
 fn continues(c: char) -> bool {
     matches!(c, '\u{1160}'..='\u{11FF}' | '\u{D7B0}'..='\u{D7FF}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' | '\u{200D}')
-        || c.nfkd().next().is_some_and(|d| canonical_combining_class(d) != 0)
+        || c.nfkd().next().is_some_and(is_combining_mark)
 }
 
 /// Splits text into clusters, as byte ranges.
