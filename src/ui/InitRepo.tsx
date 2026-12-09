@@ -18,6 +18,8 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
   const [branch, setBranch] = createSignal("");
   const [templates, setTemplates] = createSignal<string[]>([]);
   const [keepOut, setKeepOut] = createSignal<string[]>([]);
+  /// Repositories inside go in `.gitignore` (or are left as they are: the first commit leaves them out either way).
+  const [ignoreNested, setIgnoreNested] = createSignal(true);
   const [firstCommit, setFirstCommit] = createSignal(false);
   const [message, setMessage] = createSignal("Initial commit");
   const [name, setName] = createSignal("");
@@ -67,7 +69,7 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
         path: props.path,
         branch: branch().trim(),
         templates: templates(),
-        ignore: keepOut(),
+        ignore: [...keepOut(), ...(ignoreNested() ? (preview()?.nested ?? []).map((n) => `${n}/`) : [])],
         identity: needsIdentity() ? { name: name().trim(), email: email().trim(), global: globalIdentity() } : null,
         firstCommit: firstCommit() ? { message: message().trim() } : null,
         remote: remote().trim() || null,
@@ -118,6 +120,8 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
                   <p class="notice" classList={{ error: DANGEROUS.includes(w), warn: !DANGEROUS.includes(w) }}>
                     {w === "inside-repo"
                       ? t("init.warn.insideRepo", { repo: p().insideRepo ?? "" })
+                      : w === "nested-repos"
+                      ? t("init.warn.nestedRepos", { count: p().nested.length })
                       : t(
                           (
                             {
@@ -171,6 +175,22 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
                       </label>
                     )}
                   </For>
+                </div>
+              </Show>
+              <Show when={p().nested.length > 0}>
+                <div class="init-field">
+                  <span>{t("init.nested")}</span>
+                  <div class="init-nested-list">
+                    <For each={p().nested}>{(n) => <code>{n}</code>}</For>
+                  </div>
+                  <label class="check">
+                    <input type="radio" name="init-nested" checked={ignoreNested()} onChange={() => setIgnoreNested(true)} />
+                    {t("init.nestedIgnore")}
+                  </label>
+                  <label class="check">
+                    <input type="radio" name="init-nested" checked={!ignoreNested()} onChange={() => setIgnoreNested(false)} />
+                    {t("init.nestedLeave")}
+                  </label>
                 </div>
               </Show>
               <label class="check">

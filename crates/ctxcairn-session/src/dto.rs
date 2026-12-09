@@ -218,6 +218,13 @@ pub struct FileDiffDto {
     pub status: String,
     pub binary: bool,
     pub submodule: bool,
+    /// For a submodule: the commit it pointed to before, and after. `None` where there was none (added, removed), or
+    /// for the working folder when the submodule isn't checked out.
+    pub submodule_old: Option<String>,
+    pub submodule_new: Option<String>,
+    /// For a submodule's working changes: `S` then `C` (checked out at another commit), `M` (tracked files inside
+    /// changed), `U` (untracked files inside), each `.` when not.
+    pub submodule_state: Option<String>,
     /// Collapsed for exceeding the limit. Calling again with `force` expands it.
     pub too_large: bool,
     #[ts(type = "number")]
@@ -585,6 +592,9 @@ pub struct DirEntryDto {
     pub worktree: Option<String>,
     /// The folder holds a repository of its own (and isn't a worktree of this one).
     pub repo: bool,
+    /// What kind of repository inside the open folder this folder is, if any: a submodule (checked out or not), a
+    /// worktree, or a repository of its own.
+    pub nested: Option<crate::nested::NestedKind>,
 }
 
 /// Target information for a symbolic link in the working folder.
@@ -679,7 +689,8 @@ pub struct LineMark {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct LineMarks {
-    /// `tracked` compared · `new` never-committed new file · `binary` · `too-large` · `no-repository` (a plain folder)
+    /// `tracked` compared · `new` never-committed new file · `binary` · `too-large` · `no-repository` (a plain folder) ·
+    /// `nested-repository` (a file of another repository inside this one)
     pub state: String,
     pub marks: Vec<LineMark>,
 }
@@ -875,6 +886,12 @@ pub struct RepoBadge {
     pub main: Option<String>,
     /// A folder that is no repository (nor inside one): it opens in folder mode. `ok` is true.
     pub folder: bool,
+    /// When the `HEAD` commit was made, in seconds since 1970. `None` with no commits.
+    #[ts(type = "number | null")]
+    pub last_commit: Option<i64>,
+    /// Only what can be read from files was read (branch, `HEAD`, its time): `changes`, `ahead`, and `behind` are 0
+    /// because they weren't looked at, which takes a `git status`.
+    pub light: bool,
 }
 
 /// One line of the operation history.
@@ -986,6 +1003,13 @@ pub enum EventDto {
     /// Another worktree of the repository switched branches, or a worktree was added or removed.
     #[serde(rename_all = "camelCase")]
     WorktreesChanged { session: u32 },
+    /// Open files inside repositories within the open folder changed on disk (paths relative to the folder). Those
+    /// folders are outside the folder's own watch, so this is the only word of it.
+    #[serde(rename_all = "camelCase")]
+    OpenFilesChanged { session: u32, paths: Vec<String> },
+    /// Repositories inside the open folder (submodules, other worktrees, repositories of their own) came or went.
+    #[serde(rename_all = "camelCase")]
+    NestedChanged { session: u32 },
     /// A folder open in folder mode became a repository (`git init` ran in it). Time to open it as one.
     #[serde(rename_all = "camelCase")]
     FolderBecameRepo { session: u32 },
@@ -1077,10 +1101,13 @@ pub struct InitPreview {
     pub templates: Vec<String>,
     /// Files that are better kept out, not ignored yet.
     pub risky: Vec<InitRisky>,
-    /// `home` · `root` · `system` · `inside-repo` · `many-files` · `sync-folder`
+    /// `home` · `root` · `system` · `inside-repo` · `many-files` · `sync-folder` · `nested-repos`
     pub warnings: Vec<String>,
     /// Whether the first commit is suggested: no risky files, not too many, and something to commit.
     pub first_commit: bool,
+    /// Folders inside holding repositories of their own (relative paths). The new repository won't take their files;
+    /// the dialog offers to add them to `.gitignore`.
+    pub nested: Vec<String>,
 }
 
 /// Who commits are by. `global`: when given to `repo_init`, kept in the user's git settings for every repository.

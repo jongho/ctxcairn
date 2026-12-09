@@ -460,6 +460,92 @@ fn working_folder_watch_skips_nested_worktrees() {
     assert!(wait_for(before), "a file in a folder moved in didn't raise work-changed");
 }
 
+#[test]
+fn working_folder_watch_skips_repositories_inside_and_sees_new_ones() {
+    use ctxcairn_session::Event;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let fixture = support::Fixture::new("w-watch-own");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    let summary = dispatch(&manager, "open_repo", json!({ "path": fixture.dir })).unwrap();
+    let r = Repo { fixture, manager, session: summary["session"].as_u64().unwrap(), summary };
+    nested_repo(&r, "clones/tool");
+    let count = |pick: fn(&Event) -> bool| events.lock().unwrap().iter().filter(|e| pick(e)).count();
+    let wait = |pick: fn(&Event) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while count(pick) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        count(pick) > 0
+    };
+    assert_eq!(r.call("set_work_watch", json!({ "enabled": true })).unwrap(), true);
+    std::thread::sleep(Duration::from_millis(300));
+    events.lock().unwrap().clear();
+
+    // Edits inside the repository of its own: nothing reaches this session.
+    std::fs::create_dir_all(r.fixture.dir.join("clones/tool/build/out")).unwrap();
+    std::fs::write(r.fixture.dir.join("clones/tool/build/out/a.o"), "x").unwrap();
+    std::fs::write(r.fixture.dir.join("clones/tool/inner.txt"), "changed\n").unwrap();
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(events.lock().unwrap().len(), 0, "{:?}", events.lock().unwrap());
+
+    // A repository made in a watched folder is noticed.
+    std::fs::create_dir_all(r.fixture.dir.join("later")).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let ok = Command::new("git").current_dir(r.fixture.dir.join("later")).args(["init", "-q"]).status().unwrap().success();
+    assert!(ok);
+    assert!(wait(|e| matches!(e, Event::NestedChanged { .. })), "{:?}", events.lock().unwrap());
+    let list = r.call("nested_list", json!({})).unwrap();
+    let paths: Vec<&str> = list.as_array().unwrap().iter().map(|n| n["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["clones/tool", "later"]);
+}
+
+#[test]
+fn open_files_inside_a_repository_inside_are_watched_through_replacements() {
+    use ctxcairn_session::Event;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let fixture = support::Fixture::new("w-open-files");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    let summary = dispatch(&manager, "open_repo", json!({ "path": fixture.dir })).unwrap();
+    let r = Repo { fixture, manager, session: summary["session"].as_u64().unwrap(), summary };
+    nested_repo(&r, "clones/tool");
+    // Only the file inside the repository within is watched; the other is the folder watch's.
+    r.call("watch_open_files", json!({ "paths": ["clones/tool/inner.txt", "digits.txt"] })).unwrap();
+    let changed = || {
+        events.lock().unwrap().iter().filter_map(|e| match e {
+            Event::OpenFilesChanged { paths, .. } => Some(paths.clone()),
+            _ => None,
+        }).flatten().collect::<Vec<_>>()
+    };
+    let wait = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while changed().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // Saved the way many editors do: a new file renamed over the old one. Twice, so the watch outlived the first.
+    for round in 0..2 {
+        events.lock().unwrap().clear();
+        let dir = r.fixture.dir.join("clones/tool");
+        std::fs::write(dir.join(".inner.txt.tmp"), format!("round {round}\n")).unwrap();
+        std::fs::rename(dir.join(".inner.txt.tmp"), dir.join("inner.txt")).unwrap();
+        wait();
+        assert_eq!(changed(), ["clones/tool/inner.txt"], "round {round}");
+    }
+    r.call("watch_open_files", json!({ "paths": [] })).unwrap();
+    events.lock().unwrap().clear();
+    std::fs::write(r.fixture.dir.join("clones/tool/inner.txt"), "after\n").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(changed().is_empty());
+}
+
 /// A lock left by another git command (another worktree's fetch, an editor's git) is told apart from other failures,
 /// so the UI can say to try again.
 #[test]
@@ -616,7 +702,23 @@ fn a_submodule_can_be_staged_but_not_discarded() {
     assert_eq!(entry["nestedRepo"], false);
     assert_eq!(r.call("discard", json!({ "paths": ["libs/foo"] })).unwrap_err().code, "submodule");
     assert_eq!(r.call("stage", json!({ "paths": ["libs/foo/inner.txt"] })).unwrap_err().code, "nested-repository");
+    // Its diff is the commits it points to and what is going on inside, not file contents.
+    let diff = r.diff("libs/foo", false);
+    assert_eq!((diff["submodule"].as_bool(), diff["submoduleState"].as_str()), (Some(true), Some("S.M.")), "{diff}");
+    assert_eq!(diff["submoduleOld"], head.trim());
+    assert_eq!(diff["submoduleNew"], head.trim(), "checked out at the same commit");
+
+    // Checked out at a new commit, then staged: the staged diff goes from the recorded commit to the new one.
+    std::process::Command::new("git")
+        .current_dir(&inner)
+        .args(["-c", "user.name=Hana Kim", "-c", "user.email=hana@example.test", "commit", "-q", "-am", "next"])
+        .status()
+        .unwrap();
+    let next = String::from_utf8(Command::new("git").current_dir(&inner).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap();
+    assert_eq!(r.diff("libs/foo", false)["submoduleState"], "SC..");
     r.call("stage", json!({ "paths": ["libs/foo"] })).unwrap();
+    let staged = r.diff("libs/foo", true);
+    assert_eq!((staged["submoduleOld"].as_str(), staged["submoduleNew"].as_str()), (Some(head.trim()), Some(next.trim())), "{staged}");
 }
 
 #[test]

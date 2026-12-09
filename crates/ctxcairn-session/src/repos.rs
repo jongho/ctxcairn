@@ -40,6 +40,7 @@ fn badge(path: &str) -> RepoBadge {
             ahead: s.ahead,
             behind: s.behind,
             main: main_of_linked(dir),
+            last_commit: head_info(dir).and_then(|h| h.time),
             ..Default::default()
         },
         // `git status` needs a working folder. A bare repository has none but is still a repository: the usual base
@@ -77,6 +78,40 @@ fn bare_badge(dir: &Path) -> Option<(String, String)> {
     let branch = repo.head_name().ok().flatten().map(|n| n.shorten().to_string()).unwrap_or_default();
     let head = repo.head_id().map(|id| id.to_string().chars().take(8).collect()).unwrap_or_default();
     Some((branch, head))
+}
+
+/// What a repository's `HEAD` is, read from files; no git process.
+pub(crate) struct HeadInfo {
+    /// Empty for a detached `HEAD`.
+    pub branch: String,
+    /// First 8 characters of the commit. Empty with no commits.
+    pub head: String,
+    /// Commit time, seconds since 1970.
+    pub time: Option<i64>,
+}
+
+pub(crate) fn head_info(dir: &Path) -> Option<HeadInfo> {
+    let repo = gix::open(dir).ok()?;
+    let branch = repo.head_name().ok().flatten().map(|n| n.shorten().to_string()).unwrap_or_default();
+    let commit = repo.head_commit().ok();
+    let head = commit.as_ref().map(|c| c.id().to_string().chars().take(8).collect()).unwrap_or_default();
+    let time = commit.and_then(|c| c.time().ok()).map(|t| t.seconds);
+    Some(HeadInfo { branch, head, time })
+}
+
+/// Badges from files only (see `RepoBadge::light`): quick enough for hundreds of repositories at once.
+fn light_badges(paths: Vec<String>) -> Vec<RepoBadge> {
+    paths
+        .into_iter()
+        .map(|path| {
+            let dir = Path::new(&path);
+            let name = dir.file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+            match head_info(dir) {
+                Some(h) => RepoBadge { path, name, ok: true, light: true, branch: h.branch, head: h.head, last_commit: h.time, ..Default::default() },
+                None => RepoBadge { path, name, light: true, problem: Some("git".into()), ..Default::default() },
+            }
+        })
+        .collect()
 }
 
 /// The main worktree's folder if `dir` is a linked worktree. Read from files; no git process.
@@ -253,6 +288,7 @@ pub(crate) fn handle(manager: &Manager, command: &str, input: &Value) -> Option<
     }
     Some(match command {
         "repo_badges" => parse::<Paths>(input).and_then(|i| json(badges(i.paths))),
+        "repo_heads" => parse::<Paths>(input).and_then(|i| json(light_badges(i.paths))),
         "repo_scan" => parse::<Dir>(input).and_then(|i| {
             let dir = PathBuf::from(&i.dir);
             if dir.is_dir() { json(scan(&dir)) } else { Err(ApiError::new("not-found", format!("no such folder: {}", i.dir))) }

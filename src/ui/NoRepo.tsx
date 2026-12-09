@@ -1,9 +1,10 @@
 // Git mode for a folder git doesn't manage: says so, in place of the graph.
 
-import { Show } from "solid-js";
+import { type JSX, Show } from "solid-js";
 import { t } from "../i18n";
 
-export default function NoRepo(props: { onOpenOther: () => void; onInit?: () => void }) {
+/// `children`: shown below, such as the repositories inside the folder.
+export default function NoRepo(props: { onOpenOther: () => void; onInit?: () => void; children?: JSX.Element }) {
   return (
     <div class="welcome no-repo">
       <div class="welcome-box">
@@ -19,6 +20,7 @@ export default function NoRepo(props: { onOpenOther: () => void; onInit?: () => 
             {t("norepo.openOther")}
           </button>
         </p>
+        {props.children}
       </div>
     </div>
   );
