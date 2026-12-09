@@ -802,7 +802,33 @@ fn file_open(session: &Session, input: FileIn) -> Api<Value> {
                 ("pdf", Some(format!("data:application/pdf;base64,{data}")), None)
             }
             Kind::Pdf => ("binary", None, None),
+            Kind::Font(_) => match &open.font {
+                Some((_, mime)) if !open.raw.is_empty() => {
+                    let data = base64::engine::general_purpose::STANDARD.encode(&open.raw);
+                    ("font", Some(format!("data:{mime};base64,{data}")), None)
+                }
+                _ => ("binary", None, None),
+            },
         };
+        let font = open.font.as_ref().map(|(f, _)| FontInfo {
+            format: f.format.to_owned(),
+            family: f.family.clone(),
+            family_ko: f.family_ko.clone(),
+            style: f.style.clone(),
+            full_name: f.full_name.clone(),
+            version: f.version.clone(),
+            designer: f.designer.clone(),
+            manufacturer: f.manufacturer.clone(),
+            copyright: f.copyright.clone(),
+            license: f.license.clone(),
+            license_url: f.license_url.clone(),
+            glyphs: f.glyphs,
+            fonts: f.fonts,
+            embedding: f.embedding.to_owned(),
+            axes: f.axes.iter().map(|a| FontAxis { tag: a.tag.clone(), name: a.name.clone(), min: a.min, default: a.default, max: a.max }).collect(),
+            coverage: f.coverage.iter().map(|c| FontCoverage { set: c.set.to_owned(), have: c.have, total: c.total }).collect(),
+            characters: f.characters,
+        });
         let binary = open.binary.as_ref().map(|b| BinaryInfo {
             name: b.name.clone(),
             short_name: b.short_name.clone(),
@@ -825,6 +851,7 @@ fn file_open(session: &Session, input: FileIn) -> Api<Value> {
             image,
             lfs_size,
             binary,
+            font,
         })
     })
 }

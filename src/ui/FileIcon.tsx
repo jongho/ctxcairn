@@ -42,7 +42,7 @@ const BY_EXT: Record<string, Kind> = {
   zip: k("ZP", YELLOW), gz: k("ZP", YELLOW), tgz: k("ZP", YELLOW), tar: k("ZP", YELLOW), "7z": k("ZP", YELLOW), rar: k("ZP", YELLOW), jar: k("JR", ORANGE),
   lock: k("LK", GRAY), bin: k("BN", GRAY), exe: k("EX", GRAY), dll: k("DL", GRAY), so: k("SO", GRAY), wasm: k("WA", PURPLE),
   proto: k("PB", TEAL), tf: k("TF", PURPLE), tfvars: k("TF", PURPLE), ipynb: k("NB", ORANGE), pem: k("KY", RED), key: k("KY", RED), crt: k("KY", RED),
-  mp3: k("AU", PINK), wav: k("AU", PINK), mp4: k("VD", PINK), mov: k("VD", PINK), ttf: k("FT", GRAY), otf: k("FT", GRAY), woff: k("FT", GRAY), woff2: k("FT", GRAY),
+  mp3: k("AU", PINK), wav: k("AU", PINK), mp4: k("VD", PINK), mov: k("VD", PINK), ttf: k("FT", GRAY), otf: k("FT", GRAY), woff: k("FT", GRAY), woff2: k("FT", GRAY), ttc: k("FT", GRAY), otc: k("FT", GRAY),
 };
 
 // Ones with no extension or recognized by the whole name.
