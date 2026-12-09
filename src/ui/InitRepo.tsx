@@ -5,7 +5,7 @@ import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { api, type InitPreview, type InitResult } from "../api";
 import { formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import { copyText } from "./ContextMenu";
-import { holdFocus } from "./dialogFocus";
+import { modal } from "./dialogFocus";
 
 /** The `.gitignore` templates the core knows, in the order shown. */
 const TEMPLATES = ["os", "node", "rust", "python", "go", "java", "dotnet", "editor"] as const;
@@ -83,7 +83,7 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
   return (
     <div class="overlay" onClick={() => !busy() && props.onClose()}>
       <form
-        ref={holdFocus}
+        ref={modal}
         class="dialog worktree-create init-repo"
         role="dialog"
         aria-label={t("init.title")}

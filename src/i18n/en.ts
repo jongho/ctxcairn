@@ -457,6 +457,7 @@ export const en: Messages = {
   "settings.gitPath": "Git program",
   "settings.gitPathHint": "Leave empty to find git automatically — on PATH first, then in usual install locations. Enter the git program or the folder that holds it.",
   "settings.gitPathAuto": "Find automatically",
+  "settings.gitReopenPending": "The repository still uses the previous git. Save or discard the unsaved edits, then reopen the repository to use the new one.",
   "settings.gitBrowse": "Browse…",
   "settings.gitRecheck": "Check again",
   "settings.gitUsing": "Using git {version}",
@@ -524,6 +525,7 @@ export const en: Messages = {
   "work.unstageLines": "Unstage {count} selected lines",
   "work.unstageLines#one": "Unstage {count} selected line",
   "work.discardLines": "Discard {count} selected lines",
+  "work.discardUntrackedLines": "Lines of a new, untracked file can't be discarded one by one. Discard the whole file instead.",
   "work.discardLines#one": "Discard {count} selected line",
   "work.pickHint": "Click line numbers to select lines",
 

@@ -2,7 +2,7 @@
 
 import { For, type JSX, Show } from "solid-js";
 import { t } from "../i18n";
-import { holdFocus } from "./dialogFocus";
+import { modal } from "./dialogFocus";
 
 export interface ConfirmRequest {
   title: string;
@@ -23,7 +23,7 @@ export default function Confirm(props: { request: ConfirmRequest; onClose: () =>
   const shown = () => (props.request.items ?? []).slice(0, 12);
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div ref={holdFocus} class="dialog" role="alertdialog" aria-label={props.request.title} onClick={(e) => e.stopPropagation()}>
+      <div ref={modal} class="dialog" role="alertdialog" aria-label={props.request.title} onClick={(e) => e.stopPropagation()}>
         <h2>{props.request.title}</h2>
         <p class="confirm-body">{props.request.body}</p>
         <Show when={shown().length > 0}>

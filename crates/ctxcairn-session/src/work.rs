@@ -166,6 +166,7 @@ pub fn work_diff(session: &Session, input: WorkDiffIn) -> Api<Value> {
             c => c.to_string(),
         },
         token: token(&sides, input.context),
+        untracked: sides.untracked,
         ..Default::default()
     };
     let owner = if input.staged { STAGED } else { UNSTAGED };
@@ -320,6 +321,31 @@ pub fn stage(session: &Session, mut input: PathsIn) -> Api<Value> {
     status(session)
 }
 
+/// Staged renames as (new path, old path), read from HEAD and the index only. That is cheaper than a full status, which
+/// also scans the working folder for untracked files. Copies are left out on purpose: a copy's source is an entry of its
+/// own, and unstaging the copy must not unstage changes staged on the source.
+fn staged_renames(git: &Git) -> Vec<(String, String)> {
+    let Ok((Some(0), out)) = git.run_raw(&["diff", "--cached", "--name-status", "-M", "-z", "--no-ext-diff"], None) else {
+        return Vec::new();
+    };
+    let mut fields = out.stdout.split(|&b| b == 0).filter(|f| !f.is_empty()).map(|f| String::from_utf8_lossy(f).into_owned());
+    let mut renames = Vec::new();
+    while let Some(code) = fields.next() {
+        match code.as_bytes().first() {
+            Some(b'R') | Some(b'C') => {
+                let (Some(old), Some(new)) = (fields.next(), fields.next()) else { break };
+                if code.starts_with('R') {
+                    renames.push((new, old));
+                }
+            }
+            _ => {
+                fields.next();
+            }
+        }
+    }
+    renames
+}
+
 pub fn unstage(session: &Session, mut input: PathsIn) -> Api<Value> {
     let git = runner(session)?;
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
@@ -329,17 +355,10 @@ pub fn unstage(session: &Session, mut input: PathsIn) -> Api<Value> {
     } else {
         checked(&input.paths)?;
         // Unstaging a rename by its new path alone would leave the old path staged as deleted.
-        let now = status::read(git).map_err(git_error)?;
         let mut extra = Vec::new();
-        for p in &input.paths {
-            for e in &now.staged {
-                if e.path == *p
-                    && let Some(old) = &e.old_path
-                    && !input.paths.contains(old)
-                    && !extra.contains(old)
-                {
-                    extra.push(old.clone());
-                }
+        for (new, old) in staged_renames(git) {
+            if input.paths.contains(&new) && !input.paths.contains(&old) && !extra.contains(&old) {
+                extra.push(old);
             }
         }
         input.paths.extend(extra);
