@@ -55,37 +55,38 @@ pub(crate) fn ignored(root: &Path, rels: &[String]) -> HashSet<String> {
     let global = GitignoreBuilder::new(root).build_global().0;
     let mut out = HashSet::new();
     for rel in rels {
-        let full = root.join(rel);
-        let is_dir = full.is_dir();
-        // The folders from the top down to the one holding this entry; the deepest `.gitignore` that has a say wins.
-        let mut levels = vec![root.to_owned()];
         let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
-        for k in 1..parts.len() {
-            levels.push(root.join(parts[..k].join("/")));
-        }
-        let mut verdict = None;
-        for level in levels.iter().rev() {
-            let rules = cache.entry(level.clone()).or_insert_with(|| {
-                let file = level.join(".gitignore");
-                file.is_file().then(|| {
-                    let mut builder = GitignoreBuilder::new(level);
-                    builder.add(&file);
-                    builder.build().ok()
-                })?
-            });
-            let Some(rules) = rules else { continue };
-            let found = rules.matched_path_or_any_parents(&full, is_dir);
-            if found.is_ignore() {
-                verdict = Some(true);
-                break;
+        // Like git: a folder that is excluded is never entered, so nothing inside it comes back, not even by a `!` rule
+        // further down. Each folder on the way is judged first, then the entry itself. Each is judged by the deepest
+        // `.gitignore` above it that has a say, then the global excludes.
+        let excluded = (1..=parts.len()).any(|depth| {
+            let full = root.join(parts[..depth].join("/"));
+            let is_dir = depth < parts.len() || full.is_dir();
+            let mut verdict = None;
+            for k in (0..depth).rev() {
+                let level = if k == 0 { root.to_owned() } else { root.join(parts[..k].join("/")) };
+                let rules = cache.entry(level.clone()).or_insert_with(|| {
+                    let file = level.join(".gitignore");
+                    file.is_file().then(|| {
+                        let mut builder = GitignoreBuilder::new(&level);
+                        builder.add(&file);
+                        builder.build().ok()
+                    })?
+                });
+                let Some(rules) = rules else { continue };
+                let found = rules.matched(&full, is_dir);
+                if found.is_ignore() {
+                    verdict = Some(true);
+                    break;
+                }
+                if found.is_whitelist() {
+                    verdict = Some(false);
+                    break;
+                }
             }
-            if found.is_whitelist() {
-                verdict = Some(false);
-                break;
-            }
-        }
-        let ignored = verdict.unwrap_or_else(|| global.matched_path_or_any_parents(&full, is_dir).is_ignore());
-        if ignored {
+            verdict.unwrap_or_else(|| global.matched(&full, is_dir).is_ignore())
+        });
+        if excluded {
             out.insert(rel.clone());
         }
     }
@@ -143,6 +144,8 @@ pub(crate) struct GrepOptions<'a> {
     /// Files larger than this are skipped.
     pub max_bytes: u64,
     pub max_hits: usize,
+    /// Which matching lines to keep, judged on the whole line before it is cut for the screen.
+    pub keep: &'a (dyn Fn(&str) -> bool + Sync),
 }
 
 /// Lines holding any of `patterns` (literal, not regex), sorted by path and line, like `git grep -n -I -F --untracked`.
@@ -230,7 +233,7 @@ fn collect(path: &Path, rel: String, needles: &[crate::fold::Needle], options: &
     let text = ctxcairn_read::text::decode(&bytes, None).text;
     let mut found = Vec::new();
     for (k, line) in text.lines().enumerate() {
-        if needles.iter().any(|n| n.is_match(line)) {
+        if needles.iter().any(|n| n.is_match(line)) && (options.keep)(line) {
             // Cut so files with very long lines (minified JS) don't flood the screen.
             found.push(GrepHit { path: rel.clone(), line: k as u32 + 1, text: line.chars().take(300).collect() });
         }
@@ -250,4 +253,33 @@ fn finish(hits: Mutex<Vec<GrepHit>>, full: AtomicBool, options: &GrepOptions) ->
     let truncated = hits.len() > options.max_hits || full.into_inner();
     hits.truncate(options.max_hits);
     GrepResult { hits, truncated }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_comes_back_from_inside_an_excluded_folder() {
+        let root = std::env::temp_dir().join(format!("ctxcairn-walk-ignored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("build/sub")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join(".gitignore"), "build/\n*.log\n").unwrap();
+        // Has no effect in git: `build/` is never entered.
+        std::fs::write(root.join("build/.gitignore"), "!keep.txt\n").unwrap();
+        std::fs::write(root.join("docs/.gitignore"), "!keep.log\n").unwrap();
+        for f in ["build/keep.txt", "build/sub/a.txt", "docs/keep.log", "docs/other.log", "docs/a.md"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let rels: Vec<String> = ["build/keep.txt", "build/sub/a.txt", "docs/keep.log", "docs/other.log", "docs/a.md", "build"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let got = ignored(&root, &rels);
+        let mut got: Vec<&str> = got.iter().map(String::as_str).collect();
+        got.sort();
+        assert_eq!(got, ["build", "build/keep.txt", "build/sub/a.txt", "docs/other.log"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

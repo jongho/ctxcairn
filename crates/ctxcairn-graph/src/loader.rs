@@ -101,7 +101,7 @@ impl Known {
         let m = r.u32()? as usize;
         let ids: Vec<ObjectId> = r.take(n.checked_mul(20)?)?.as_chunks::<20>().0.iter().map(|c| ObjectId::from_bytes_or_panic(c)).collect();
         let time: Vec<i64> = r.take(n.checked_mul(8)?)?.as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c)).collect();
-        let off: Vec<u32> = r.take((n + 1).checked_mul(4)?)?.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+        let off: Vec<u32> = r.take(n.checked_add(1)?.checked_mul(4)?)?.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
         let values: Vec<u32> = r.take(m.checked_mul(4)?)?.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
         if !r.0.is_empty() || off[0] != 0 || off[n] as usize != m || off.windows(2).any(|w| w[0] > w[1]) {
             return None;
@@ -118,6 +118,11 @@ impl Known {
 
     /// Writes to a temporary file next to `path` and renames it over, so a reader never sees half a file.
     pub fn write(&self, path: &Path) -> std::io::Result<()> {
+        // The format holds 20-byte (SHA-1) ids. A SHA-256 repository isn't cached rather than written in a form that
+        // reads back as nothing.
+        if self.ids.first().is_some_and(|id| id.as_bytes().len() != 20) {
+            return Ok(());
+        }
         let n = self.ids.len();
         let mut out = Vec::with_capacity(32 + n * 32 + self.parents.values() * 4);
         out.extend_from_slice(MAGIC);
@@ -301,7 +306,16 @@ impl Loader {
 
     /// Same value while refs and HEAD are unchanged, without walking anything.
     pub fn fingerprint(&self) -> u64 {
-        fingerprint(&self.refs, self.head_ref.as_deref(), self.head_id)
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        fingerprint(&self.refs, self.head_ref.as_deref(), self.head_id).hash(&mut hasher);
+        // Deepening or unshallowing a clone moves no ref, but shows history that was cut off before.
+        if let Some(shallow) = &self.shallow {
+            let mut ids: Vec<&ObjectId> = shallow.iter().collect();
+            ids.sort();
+            ids.hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     /// Whether the whole history has been read.
@@ -565,6 +579,11 @@ impl Loader {
     /// With `reachable_only`, commits from `known` that this load never reached are dropped, so the
     /// saved data doesn't keep commits that were rewritten away.
     pub fn known(&self, reachable_only: bool) -> Known {
+        // In a shallow clone the boundary commits are kept without their parents. Remembered that way, a later
+        // `fetch --unshallow` (or `--deepen`) would still end the history there, so nothing is remembered.
+        if self.is_shallow() {
+            return Known::default();
+        }
         let total = self.known.len() + self.new_ids.len();
         let mut entries: Vec<(ObjectId, i64, std::ops::Range<usize>)> = Vec::with_capacity(total);
         let mut parent_ids = Vec::with_capacity(total + total / 8);

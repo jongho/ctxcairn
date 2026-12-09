@@ -123,7 +123,9 @@ export default function FontView(props: Props) {
   const compare = () => covers(COMPARE) && (has("kana") || has("gb2312") || has("big5") || has("hanja"));
   const vertical = () => VERTICAL.find((v) => covers(v.text));
   const style = (px: number): JSX.CSSProperties => {
+    // A tag CSS can't quote (four printable ASCII characters, no `"` or `\\`) would void the whole declaration.
     const settings = Object.entries(axes())
+      .filter(([tag]) => /^[\x20-\x7e]{4}$/.test(tag) && !/["\\]/.test(tag))
       .map(([tag, v]) => `"${tag}" ${v}`)
       .join(", ");
     return { "font-family": `"${family}"`, "font-size": `${px}px`, "font-variation-settings": settings || undefined };
@@ -238,8 +240,10 @@ function FontCard(props: { info: FontInfo }) {
         href={url}
         onClick={(e) => {
           e.preventDefault();
-          void api.openUrl(url);
+          api.openUrl(url).catch(() => undefined);
         }}
+        // A middle click would otherwise open it inside the app's own window.
+        onAuxClick={(e) => e.preventDefault()}
       >
         {url}
       </a>

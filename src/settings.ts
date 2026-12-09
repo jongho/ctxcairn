@@ -203,13 +203,31 @@ export const cleanFont = (name: string) => name.replace(/["'\\;{}<>]/g, "").trim
 
 export const [settings, setSettings] = createStore<Settings>(load());
 
+/// Settings waiting to be written. Dragging a splitter changes them on every frame; storage is written once it stops
+/// (and right away when the window goes away), not each time.
+let unsaved: string | undefined;
+let saveTimer: number | undefined;
+function saveNow() {
+  window.clearTimeout(saveTimer);
+  if (unsaved === undefined) return;
+  try {
+    localStorage.setItem(KEY, unsaved);
+  } catch {
+    // Failing to save doesn't stop this run.
+  }
+  unsaved = undefined;
+}
+window.addEventListener("pagehide", saveNow);
+window.addEventListener("beforeunload", saveNow);
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && saveNow());
+
 createRoot(() => {
   createEffect(() => {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(settings));
-    } catch {
-      // Failing to save doesn't stop this run.
-    }
+    unsaved = JSON.stringify(settings);
+    window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(saveNow, 300);
+  });
+  createEffect(() => {
     // Fonts override the CSS variables. The default fonts are appended after the chosen one so characters missing from that
     // font (Hangul, etc.) still render, as they do on PCs without the font installed.
     const root = document.documentElement.style;

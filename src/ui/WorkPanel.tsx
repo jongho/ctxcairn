@@ -1,6 +1,6 @@
 // Working changes — unstaged, staged, and the commit message.
 
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { api, type WorkEntry, type WorkStatus } from "../api";
 import { formatNumber, type MessageKey, t } from "../i18n";
 import type { ConfirmRequest } from "./Confirm";
@@ -33,6 +33,18 @@ export default function WorkPanel(props: Props) {
   const [amend, setAmend] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [done, setDone] = createSignal("");
+
+  // "Committed abc123" is about the moment just after: a new message, another branch, or another repository ends it.
+  // Amending needs a commit to amend; once there is none (an orphan branch), the box can't stay on.
+  createEffect(
+    on([() => props.session, () => props.status.branch, () => message() !== ""], ([, , typing], before) => {
+      // Not on the commit's own changes (the message cleared, HEAD moved): only typing again or going elsewhere.
+      if (before && (typing || before[0] !== props.session || before[1] !== props.status.branch)) setDone("");
+    }),
+  );
+  createEffect(() => {
+    if (!props.status.head) setAmend(false);
+  });
 
   const pending = () => [...props.status.conflicted, ...props.status.unstaged, ...props.status.untracked];
   /// Staging a conflicted file means "resolved". It must be resolved in the conflict screen, so it isn't touched here.
@@ -132,17 +144,17 @@ export default function WorkPanel(props: Props) {
         when={p.staged || p.entry.code === "U"}
         fallback={
           <>
-            <button class="icon" title={t("work.discard")} disabled={busy()} onClick={() => discard([p.entry])}>
+            <button class="icon" title={t("work.discard")} aria-label={t("work.discard")} disabled={busy()} onClick={() => discard([p.entry])}>
               ↺
             </button>
-            <button class="icon" title={t("work.stage")} disabled={busy()} onClick={() => stage([p.entry.path])}>
+            <button class="icon" title={t("work.stage")} aria-label={t("work.stage")} disabled={busy()} onClick={() => stage([p.entry.path])}>
               +
             </button>
           </>
         }
       >
         <Show when={p.staged}>
-          <button class="icon" title={t("work.unstage")} disabled={busy()} onClick={() => unstage([p.entry.path])}>
+          <button class="icon" title={t("work.unstage")} aria-label={t("work.unstage")} disabled={busy()} onClick={() => unstage([p.entry.path])}>
             −
           </button>
         </Show>

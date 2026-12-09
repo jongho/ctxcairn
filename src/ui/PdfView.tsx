@@ -346,7 +346,7 @@ export default function PdfView(props: Props) {
         <div class="notice">{t("file.pdfLoading")}</div>
       </Show>
       <Show when={findOpen() && doc()}>
-        <div class="view-find" role="search">
+        <div class="view-find" role="search" onKeyDown={(e) => e.key === "Escape" && !e.isComposing && e.target instanceof HTMLButtonElement && closeFind()}>
           <input
             ref={findBox}
             type="text"
@@ -381,7 +381,7 @@ export default function PdfView(props: Props) {
             <input type="checkbox" checked={matchCase()} onChange={(e) => (setMatchCase(e.currentTarget.checked), void search())} />
             {t("viewFind.case")}
           </label>
-          <button type="button" class="view-find-close" title={t("settings.close")} onClick={closeFind}>
+          <button type="button" class="view-find-close" title={t("settings.close")} aria-label={t("settings.close")} onClick={closeFind}>
             ×
           </button>
         </div>
@@ -391,7 +391,14 @@ export default function PdfView(props: Props) {
           {(d) => <PdfSide doc={d()} sizes={sizes()} current={current()} onGo={goTo} />}
         </Show>
         {/* Focusable, so a click on a page keeps keys (find, scrolling) within the viewer. */}
-        <div class="pdf-box" ref={box} tabIndex={0} onWheel={onWheel} onScroll={onScroll}>
+        <div
+          class="pdf-box"
+          ref={box}
+          tabIndex={0}
+          onWheel={onWheel}
+          onScroll={onScroll}
+          onKeyDown={(e) => e.key === "Escape" && findOpen() && !e.isComposing && (closeFind(), e.preventDefault())}
+        >
           <Show when={doc()}>
             {(d) => (
               <For each={sizes()}>

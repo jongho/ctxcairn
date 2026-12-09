@@ -8,6 +8,7 @@ import type { BranchList, Summary } from "../api";
 import { t } from "../i18n";
 import Icon from "./Icon";
 import { fuzzy } from "./Repos";
+import { followCursor } from "./followCursor";
 
 interface Item {
   name: string;
@@ -27,6 +28,8 @@ export default function BranchSwitch(props: {
 }) {
   const [query, setQuery] = createSignal("");
   const [at, setAt] = createSignal(0);
+  let list: HTMLUListElement | undefined;
+  followCursor(at, () => list);
 
   const items = createMemo<Item[]>(() => {
     const local = props.branches.branches;
@@ -80,7 +83,7 @@ export default function BranchSwitch(props: {
           }}
           spellcheck={false}
         />
-        <ul>
+        <ul ref={list}>
           <Show when={items().length > 0} fallback={<li class="dim">{t("branch.noMatch")}</li>}>
             <For each={items()}>
               {(item, i) => (

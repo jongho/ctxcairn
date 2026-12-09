@@ -293,9 +293,47 @@ fn parse_tag(inner: &str) -> Option<(String, Vec<(String, String)>)> {
     Some((name, attributes))
 }
 
-/// The few character references attribute values in READMEs use. Anything else is left as written.
+/// The few named character references attribute values in READMEs use, and numeric ones (`&#106;`, `&#x6A;`), so a
+/// link is judged by what the browser would read (`&#106;avascript:` is `javascript:`). Anything else is left as written.
 fn decode_entities(text: &str) -> String {
-    text.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = rest[1..].find(';').map(|i| i + 1).filter(|&i| i <= 12);
+        let decoded = end.and_then(|end| {
+            let name = &rest[1..end];
+            let c = match name {
+                "quot" => Some('"'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "amp" => Some('&'),
+                "apos" => Some('\''),
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = match number.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => number.parse().ok()?,
+                    };
+                    char::from_u32(code)
+                }
+            }?;
+            Some((c, end + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn attribute<'t>(attributes: &'t [(String, String)], key: &str) -> Option<&'t str> {
@@ -472,19 +510,17 @@ fn emit_layout_tag(inner: &str, out: &mut Vec<Event<'_>>, links: &mut Vec<String
 
 fn trim_autolink_tail(s: &str) -> &str {
     let mut end = s.len();
+    // Counted once and kept up to date as `)` are dropped: recounting for each one was quadratic in a run of them.
+    let opens = s.bytes().filter(|&b| b == b'(').count();
+    let mut closes = s.bytes().filter(|&b| b == b')').count();
     loop {
         let cur = &s[..end];
         let Some(last) = cur.chars().next_back() else { break };
         if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"') {
             end -= last.len_utf8();
-        } else if last == ')' {
-            let opens = cur.bytes().filter(|&b| b == b'(').count();
-            let closes = cur.bytes().filter(|&b| b == b')').count();
-            if closes > opens {
-                end -= 1;
-            } else {
-                break;
-            }
+        } else if last == ')' && closes > opens {
+            end -= 1;
+            closes -= 1;
         } else {
             break;
         }
@@ -1038,6 +1074,13 @@ mod tests {
         }
         // Three Markdown links and the HTML `<a href="javascript:…">`.
         assert_eq!(html.matches("md-link refused").count(), 4, "{html}");
+    }
+
+    #[test]
+    fn character_references_in_an_address_are_read_as_the_browser_would() {
+        let html = render(r#"<a href="&#106;avascript:alert(1)">a</a> <a href="&#x6A;avascript:alert(2)">b</a>"#).html;
+        assert_eq!(html.matches("md-link refused").count(), 2, "{html}");
+        assert_eq!(decode_entities("a &amp; b &#xAC00; &#44032; &bogus; &"), "a & b 가 가 &bogus; &");
     }
 
     #[test]

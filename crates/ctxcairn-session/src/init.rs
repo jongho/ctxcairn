@@ -329,7 +329,14 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
 
 /// Whether `name` can name a new folder on every system the app runs on.
 pub(crate) fn valid_folder_name(name: &str) -> bool {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) || name.ends_with(['.', ' ']) {
+    // Characters Windows forbids in names are refused everywhere, so a folder made here can be opened there too.
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', '\0', '<', '>', ':', '"', '|', '?', '*'])
+        || name.chars().any(|c| c.is_control())
+        || name.ends_with(['.', ' '])
+    {
         return false;
     }
     let stem = name.split('.').next().unwrap_or("").to_uppercase();

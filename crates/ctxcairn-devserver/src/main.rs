@@ -25,11 +25,31 @@ const MAX_BODY: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINE: usize = 16 * 1024;
 const MAX_HEADERS: usize = 100;
 
+/// The events still kept, numbered from `dropped`: the oldest go once there are many, so a long session doesn't grow
+/// without end. A UI that fell that far behind gets what is left.
+#[derive(Default)]
+struct Events {
+    dropped: usize,
+    list: std::collections::VecDeque<Event>,
+}
+
+const MAX_EVENTS: usize = 10_000;
+
+impl Events {
+    fn push(&mut self, event: Event) {
+        self.list.push_back(event);
+        if self.list.len() > MAX_EVENTS {
+            self.list.pop_front();
+            self.dropped += 1;
+        }
+    }
+}
+
 fn main() -> std::io::Result<()> {
     // If git invoked this program as its password helper, do only that and exit.
     ctxcairn_session::run_askpass_helper();
     // Events are numbered and queued; the UI polls for "everything after this number".
-    let events: Arc<Mutex<Vec<Event>>> = Arc::new(Mutex::new(Vec::new()));
+    let events: Arc<Mutex<Events>> = Arc::new(Mutex::new(Events::default()));
     let sink = events.clone();
     let manager = Arc::new(Manager::new(move |e| sink.lock().unwrap_or_else(|p| p.into_inner()).push(e)));
     // The app keeps commit data of large repositories in its cache folder. The bridge does so only when told where.
@@ -60,7 +80,7 @@ fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> std::io::Re
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Vec<Event>>) -> std::io::Result<()> {
+fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Events>) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut reader = BufReader::new(stream.try_clone()?);
     let request_line = match read_bounded_line(&mut reader, MAX_HEADER_LINE) {
@@ -93,9 +113,13 @@ fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Vec<Event>>) -> st
         let Some((name, value)) = line.split_once(':') else { continue };
         let value = value.trim();
         match name.to_ascii_lowercase().as_str() {
-            "content-length" => length = value.parse().unwrap_or(0),
+            "content-length" => match value.parse() {
+                Ok(n) => length = n,
+                Err(_) => return respond(stream, 400, &json!({ "error": { "code": "bad-request", "message": "bad content-length" } })),
+            },
             "x-ctxcairn-dev" => trusted = value == "1",
-            "origin" => origin_ok = ALLOWED_ORIGINS.contains(&value),
+            // Every Origin given must be allowed, not just the last one.
+            "origin" => origin_ok &= ALLOWED_ORIGINS.contains(&value),
             _ => {}
         }
     }
@@ -118,10 +142,12 @@ fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Vec<Event>>) -> st
             }
         }
         ("GET", None) if path == "/events" => {
-            let after: usize = target.split_once("after=").and_then(|(_, n)| n.parse().ok()).unwrap_or(0);
+            // `after=5`, also among other parameters (`?after=5&x=1`).
+            let query = target.split_once('?').map_or("", |(_, q)| q);
+            let after: usize = query.split('&').find_map(|pair| pair.strip_prefix("after=")?.parse().ok()).unwrap_or(0);
             let all = events.lock().unwrap_or_else(|p| p.into_inner());
-            let fresh: Vec<&Event> = all.iter().skip(after).collect();
-            respond(stream, 200, &json!({ "next": all.len(), "events": fresh }))
+            let fresh: Vec<&Event> = all.list.iter().skip(after.saturating_sub(all.dropped)).collect();
+            respond(stream, 200, &json!({ "next": all.dropped + all.list.len(), "events": fresh }))
         }
         _ => respond(stream, 404, &json!({ "error": { "code": "not-found", "message": "no such endpoint" } })),
     }
@@ -129,9 +155,18 @@ fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Vec<Event>>) -> st
 
 fn respond(mut stream: TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
     let body = body.to_string();
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
+        _ => "Error",
+    };
     write!(
         stream,
-        "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )
 }
