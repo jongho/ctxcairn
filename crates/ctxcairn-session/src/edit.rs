@@ -1590,22 +1590,46 @@ fn no_worktree_inside(w: &Workdir, full: &Path, rel: &str) -> Api<()> {
 
 /// Refuses a file of another repository inside this one, for features that ask this repository's git about it.
 fn not_nested(w: &Workdir, rel: &str) -> Api<()> {
-    match crate::nested::containing(w, rel) {
-        Some(n) => Err(ApiError::new("nested-repository", format!("{rel} belongs to the repository {} inside this one", n.path))),
-        None => Ok(()),
+    if let Some(n) = crate::nested::containing(w, rel) {
+        return Err(ApiError::new("nested-repository", format!("{rel} belongs to the repository {} inside this one", n.path)));
     }
+    // Also check with linked parent folders resolved (`alias -> repo`, then `alias/file`).
+    if let Ok(full) = inside(w, rel) {
+        let root = real(&w.root);
+        let resolved = full
+            .parent()
+            .zip(full.file_name())
+            .and_then(|(dir, name)| dunce::canonicalize(dir).ok().map(|d| d.join(name)))
+            .unwrap_or(full);
+        for n in crate::nested::list(w) {
+            let repo_real = real(&root.join(&n.path));
+            if resolved == repo_real || resolved.starts_with(&repo_real) {
+                return Err(ApiError::new("nested-repository", format!("{rel} belongs to the repository {} inside this one", n.path)));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a path that is a submodule, or a folder holding one. `.gitmodules` and the index record where it is, so
 /// renaming, moving, or trashing it here would leave the repository pointing at a missing folder.
-fn no_submodule_inside(w: &Workdir, rel: &str) -> Api<()> {
-    let rel = rel.trim_matches('/');
+fn no_submodule_inside(w: &Workdir, full: &Path, rel: &str) -> Api<()> {
+    let trimmed = rel.trim_matches('/');
+    let root = real(&w.root);
+    // Through a linked folder (`alias -> libs`, then `alias/foo`), resolve parents as `no_worktree_inside` does.
+    let resolved = full.parent().zip(full.file_name()).and_then(|(dir, name)| dunce::canonicalize(dir).ok().map(|d| d.join(name)));
     let held = crate::nested::list(w).into_iter().find(|n| {
-        matches!(n.kind, crate::nested::NestedKind::Submodule | crate::nested::NestedKind::SubmoduleMissing)
-            && (n.path == rel || n.path.starts_with(&format!("{rel}/")))
+        if !matches!(n.kind, crate::nested::NestedKind::Submodule | crate::nested::NestedKind::SubmoduleMissing) {
+            return false;
+        }
+        if n.path == trimmed || n.path.starts_with(&format!("{trimmed}/")) {
+            return true;
+        }
+        let sub_real = real(&root.join(&n.path));
+        sub_real.starts_with(full) || resolved.as_deref().is_some_and(|r| sub_real.starts_with(r))
     });
     match held {
-        Some(n) => Err(ApiError::new("holds-submodule", format!("{rel} holds the submodule {}; change submodules with git", n.path))),
+        Some(n) => Err(ApiError::new("holds-submodule", format!("{trimmed} holds the submodule {}; change submodules with git", n.path))),
         None => Ok(()),
     }
 }
@@ -1657,7 +1681,7 @@ pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
         return Err(bad("the name is empty"));
     }
     no_worktree_inside(w, &from, &input.from)?;
-    no_submodule_inside(w, &input.from)?;
+    no_submodule_inside(w, &from, &input.from)?;
     if std::fs::symlink_metadata(&from).is_err() {
         return Err(ApiError::new("not-found", format!("no such file: {}", input.from)));
     }
@@ -1693,7 +1717,7 @@ pub fn file_delete(w: &Workdir, input: PathIn) -> Api<Value> {
         return Err(bad("the working tree itself is not deleted"));
     }
     no_worktree_inside(w, &path, &input.path)?;
-    no_submodule_inside(w, &input.path)?;
+    no_submodule_inside(w, &path, &input.path)?;
     if std::fs::symlink_metadata(&path).is_err() {
         return Err(ApiError::new("not-found", format!("no such file: {}", input.path)));
     }

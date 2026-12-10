@@ -40,6 +40,7 @@ export default function NestedRepos(props: Props) {
   const [counting, setCounting] = createSignal(false);
   // Until opened or closed by hand, the panel follows `startOpen`, which is known only once the explorer has listed.
   const [chosen, setChosen] = createSignal(openState.get(props.root));
+  createEffect(on(() => props.root, (root) => setChosen(openState.get(root)), { defer: true }));
   const open = () => props.variant === "overview" || (chosen() ?? !!props.startOpen);
 
   async function count(rels: string[]) {
