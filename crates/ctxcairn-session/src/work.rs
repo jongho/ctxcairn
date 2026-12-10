@@ -338,19 +338,27 @@ fn checked(paths: &[String]) -> Api<()> {
 
 /// Refuses a path that is, or is inside, a folder holding a repository of its own that this repository doesn't track
 /// as a submodule. `git add` would record such a folder as a gitlink, an embedded repository nobody else can check
-/// out, and `git clean -f` silently leaves it be. The status is read only when a path passes a `.git` on its way.
+/// out, and `git clean -f` silently leaves it be. The status is read only when a path passes a `.git` on its way or
+/// is a folder.
 fn no_nested_repo(git: &Git, now: Option<&status::Status>, paths: &[String]) -> Api<()> {
     let root = git.workdir();
+    // A path's folders, as git takes them: `./` and doubled slashes dropped, and on Windows `\` separating too.
+    let parts_of = |path: &str| -> Vec<String> {
+        path.split(|c| c == '/' || (cfg!(windows) && c == '\\')).filter(|p| !p.is_empty() && *p != ".").map(str::to_owned).collect()
+    };
     // Per path, the depths (1 = first component) of folders on its way that hold a `.git`.
-    let hits: Vec<(&String, Vec<usize>)> = paths
+    let hits: Vec<(&String, Vec<String>, Vec<usize>)> = paths
         .iter()
         .map(|path| {
-            let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+            let parts = parts_of(path);
             let depths = (1..=parts.len()).filter(|&d| root.join(parts[..d].join("/")).join(".git").exists()).collect();
-            (path, depths)
+            (path, parts, depths)
         })
         .collect();
-    if hits.iter().all(|(_, d)| d.is_empty()) {
+    // A folder staged whole takes in a repository anywhere below it too (`vendor` holding `vendor/lib/.git`). The
+    // status lists such a repository as an untracked entry of its own, so it is read for any folder asked.
+    let folders = hits.iter().any(|(_, parts, _)| !parts.is_empty() && root.join(parts.join("/")).is_dir());
+    if !folders && hits.iter().all(|(_, _, d)| d.is_empty()) {
         return Ok(());
     }
     let read;
@@ -361,11 +369,16 @@ fn no_nested_repo(git: &Git, now: Option<&status::Status>, paths: &[String]) -> 
             &read
         }
     };
-    for (path, depths) in hits {
-        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    for (path, parts, depths) in hits {
+        let joined = parts.join("/");
         // A folder on the way with a `.git` of its own (inside a submodule too: its files are its repository's), or the
-        // path itself when it is such a folder but not one of our submodules.
-        let refused = depths.iter().any(|&d| d < parts.len() || !tracked_gitlink(git, now, &parts[..d].join("/")));
+        // path itself when it is such a folder but not one of our submodules; or one below the folder asked.
+        let refused = depths.iter().any(|&d| d < parts.len() || !tracked_gitlink(git, now, &parts[..d].join("/")))
+            || (!joined.is_empty()
+                && now.untracked.iter().any(|e| {
+                    let inner = e.path.trim_end_matches('/');
+                    e.nested_repo && inner != joined && crate::nested::rel_within(inner, &joined)
+                }));
         if refused {
             return Err(ApiError::new(
                 "nested-repository",
@@ -520,23 +533,30 @@ pub fn ignore_nested(session: &Session, input: IgnoreIn) -> Api<Value> {
     if !now.untracked.iter().any(|e| e.nested_repo && e.path.trim_end_matches('/') == rel) {
         return Err(ApiError::new("bad-request", format!("{} is not a repository inside this one", input.path)));
     }
+    // A line break would end the line early and add a second rule of whatever follows.
+    if rel.contains(['\n', '\r']) {
+        return Err(ApiError::new("bad-request", format!("{rel:?}: a name with a line break can't be added to .gitignore")));
+    }
     let file = git.workdir().join(".gitignore");
     let meta = std::fs::symlink_metadata(&file).ok();
     // A link or anything but a regular file is left alone: writing would go wherever it points.
     if meta.as_ref().is_some_and(|m| !m.is_file()) {
         return Err(ApiError::new("bad-request", ".gitignore is not a regular file"));
     }
+    // As bytes: lines in another encoding stay as they were, not replaced by `�`.
     let mut text = match meta {
-        Some(_) => std::fs::read(&file).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| ApiError::new("io", e.to_string()))?,
-        None => String::new(),
+        Some(_) => std::fs::read(&file).map_err(|e| ApiError::new("io", e.to_string()))?,
+        None => Vec::new(),
     };
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push_str(newline);
+    let newline: &[u8] = if memchr::memmem::find(&text, b"\r\n").is_some() { b"\r\n" } else { b"\n" };
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.extend_from_slice(newline);
     }
-    text.push_str(&ignore_line(rel));
-    text.push_str(newline);
-    crate::edit::write_atomic(&file, text.as_bytes()).map_err(|e| ApiError::new("io", e.to_string()))?;
+    text.extend_from_slice(ignore_line(rel).as_bytes());
+    text.extend_from_slice(newline);
+    crate::edit::write_atomic(&file, &text).map_err(|e| ApiError::new("io", e.to_string()))?;
+    // Which repositories inside are ignored has changed.
+    session.nested.clear();
     status(session)
 }
 
@@ -587,6 +607,10 @@ pub fn apply_lines(session: &Session, input: LinesIn) -> Api<Value> {
     let sides = sides(session, &input.path, staged)?;
     if token(&sides, input.context) != input.token {
         return Err(ApiError::new("stale", "the file changed in the meantime; review the diff and select again"));
+    }
+    // Its sides are commit ids, not lines of a file: a patch made of them would not apply.
+    if sides.submodule.is_some() {
+        return Err(ApiError::new("bad-request", "a submodule cannot be handled line by line; use the whole entry"));
     }
     if diff::is_binary(&sides.old) || diff::is_binary(&sides.new) {
         return Err(ApiError::new("bad-request", "binary files cannot be handled line by line"));
