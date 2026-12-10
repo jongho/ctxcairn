@@ -1007,6 +1007,10 @@ pub enum EventDto {
     /// folders are outside the folder's own watch, so this is the only word of it.
     #[serde(rename_all = "camelCase")]
     OpenFilesChanged { session: u32, paths: Vec<String> },
+    /// The `HEAD` or index of these repositories inside the open folder changed (paths relative to the folder): what
+    /// they show (branch, number of changes) may have.
+    #[serde(rename_all = "camelCase")]
+    NestedReposChanged { session: u32, paths: Vec<String> },
     /// Repositories inside the open folder (submodules, other worktrees, repositories of their own) came or went.
     #[serde(rename_all = "camelCase")]
     NestedChanged { session: u32 },
