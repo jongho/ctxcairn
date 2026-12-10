@@ -274,7 +274,13 @@ fn folder_dispatch(manager: &Manager, f: &FolderSession, command: &str, input: V
     let viewer = || Viewer { slot: &f.open_file, workdir: Some(f.workdir()), repo: None };
     match command {
         "summary" => json(f.summary()),
-        "dir_list" => crate::edit::dir_list(&w, args(input)?),
+        "dir_list" => {
+            let listed = crate::edit::dir_list(&w, args(input)?);
+            if f.nested.take_changed() {
+                f.nested_noticed();
+            }
+            listed
+        }
         "nested_list" => json(crate::nested::list(&w)),
         "link_info" => crate::edit::link_info(&w, args(input)?),
         "md_render" => crate::edit::md_render(&w, args(input)?),

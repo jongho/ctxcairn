@@ -33,6 +33,9 @@ pub struct FolderSession {
     pub watch_limited: AtomicBool,
     /// Repositories inside the folder (see `nested`).
     pub(crate) nested: crate::nested::Cache,
+    /// Tells the watch's thread something it can't see for itself. Kept and let go with the watcher, so the thread
+    /// still ends when the watch does.
+    nudge: Mutex<Option<mpsc::Sender<Signal>>>,
 }
 
 impl FolderSession {
@@ -47,6 +50,14 @@ impl FolderSession {
             watcher: Mutex::new(None),
             watch_limited: AtomicBool::new(false),
             nested: Default::default(),
+            nudge: Mutex::new(None),
+        }
+    }
+
+    /// The explorer changed the list of repositories inside: the watch leaves them out from now on.
+    pub(crate) fn nested_noticed(&self) {
+        if let Some(tx) = self.nudge.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = tx.send(Signal::Explored);
         }
     }
 
@@ -98,6 +109,7 @@ impl FolderSession {
         let mut slot = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
         if !enabled {
             *slot = None;
+            *self.nudge.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return;
         }
         if slot.is_some() {
@@ -105,6 +117,7 @@ impl FolderSession {
         }
         let root = crate::edit::real(&self.path);
         let (tx, rx) = mpsc::channel::<Signal>();
+        *self.nudge.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
         let top = root.clone();
         // Top folders of repositories inside, watched only to see their `.git` go.
         let tops: Arc<Mutex<HashSet<PathBuf>>> = Arc::default();
@@ -217,6 +230,7 @@ impl FolderSession {
                 let mut gone: Vec<PathBuf> = Vec::new();
                 let mut became_repo = false;
                 let mut repos = false;
+                let mut explored = false;
                 for signal in std::iter::once(first).chain(rx.try_iter()) {
                     match signal {
                         Signal::Dir(dir) => {
@@ -224,6 +238,7 @@ impl FolderSession {
                         }
                         Signal::NewFolder(path) => new_folders.push(path),
                         Signal::Gone(path) => gone.push(path),
+                        Signal::Explored => explored = true,
                         Signal::BecameRepo => became_repo = true,
                         Signal::Repos => repos = true,
                     }
@@ -275,7 +290,22 @@ impl FolderSession {
                     drop(slot);
                     emit(Event::NestedChanged { session: session.id });
                 }
-                let refresh_tops = repos || !new_folders.is_empty();
+                // Repositories the explorer found deeper down join the list as it is (clearing it would drop them):
+                // what is inside them stops being watched, and their tops are watched for their `.git`.
+                if explored && !repos {
+                    nested = crate::nested::real_paths(&session.workdir());
+                    let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(watcher) = slot.as_mut() {
+                        watched.retain(|d| {
+                            let inside = nested.iter().any(|n| d.starts_with(n) && d != n);
+                            if inside {
+                                let _ = watcher.unwatch(d);
+                            }
+                            !inside
+                        });
+                    }
+                }
+                let refresh_tops = repos || explored || !new_folders.is_empty();
                 // A folder made (or moved in) after the watch started is watched too, with what it already holds.
                 // Folders deleted or moved out are let go too, even when no new folder arrived. Only those at or below a
                 // path that went are looked at: checking every watched folder on each save would cost thousands of
@@ -366,6 +396,8 @@ enum Signal {
     NewFolder(PathBuf),
     /// A path removed or moved: a folder watched at or below it may be gone.
     Gone(PathBuf),
+    /// The explorer found repositories inside past the depth the list is first read to.
+    Explored,
     BecameRepo,
     /// A repository inside came or went.
     Repos,

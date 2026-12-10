@@ -278,6 +278,39 @@ fn the_folder_watch_leaves_repositories_inside_out_and_sees_them_come_and_go() {
 }
 
 #[test]
+fn a_deep_repository_the_explorer_finds_is_watched_for_its_git_going() {
+    use ctxcairn_session::Event;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    // Deeper than the list is first read to: only the explorer comes across it.
+    let plain = Plain::new("deep-watch");
+    plain.put("a/b/c/d/e/deep/src.txt", b"x\n");
+    git_init(&plain.dir.join("a/b/c/d/e/deep"));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    let folder = open(&manager, &plain.dir, false).unwrap();
+    assert_eq!(call(&manager, &folder, "nested_list", json!({})).unwrap(), json!([]));
+    assert_eq!(call(&manager, &folder, "set_work_watch", json!({ "enabled": true })).unwrap(), true);
+    std::thread::sleep(Duration::from_millis(300));
+
+    call(&manager, &folder, "dir_list", json!({ "path": "a/b/c/d/e" })).unwrap();
+    assert_eq!(call(&manager, &folder, "nested_list", json!({})).unwrap()[0]["path"], "a/b/c/d/e/deep");
+    std::thread::sleep(Duration::from_millis(500));
+    events.lock().unwrap().clear();
+
+    // Its `.git` going away is seen, though nothing else in that folder is watched.
+    std::fs::remove_dir_all(plain.dir.join("a/b/c/d/e/deep/.git")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline && !events.lock().unwrap().iter().any(|e| matches!(e, Event::NestedChanged { .. })) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(events.lock().unwrap().iter().any(|e| matches!(e, Event::NestedChanged { .. })), "{:?}", events.lock().unwrap());
+    assert_eq!(call(&manager, &folder, "nested_list", json!({})).unwrap(), json!([]));
+}
+
+#[test]
 fn drafts_follow_a_folder_into_its_repository_and_back() {
     let fixture = support::Fixture::new("folder-drafts");
     std::fs::create_dir_all(fixture.dir.join("sub")).unwrap();
