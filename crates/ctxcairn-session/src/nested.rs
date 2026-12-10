@@ -144,9 +144,10 @@ pub(crate) fn containing(w: &Workdir, rel: &str) -> Option<NestedRepo> {
     list(w).into_iter().find(|n| rel == n.path || rel.starts_with(&format!("{}/", n.path)))
 }
 
-/// Normalizes a relative path (`./`, duplicate slashes, or `\`) into `/`-separated form for prefix matching.
+/// Normalizes a relative path (`./`, duplicate slashes, and on Windows `\`) into `/`-separated form for prefix
+/// matching. Elsewhere `\` is a character a name may hold, as in the paths repositories are listed by.
 fn normalize_rel(rel: &str) -> String {
-    rel.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/")
+    rel.split(|c| c == '/' || (cfg!(windows) && c == '\\')).filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/")
 }
 
 /// Watches the open files (`rels`) that are inside repositories here, and reports them as `OpenFilesChanged` when they
@@ -375,5 +376,17 @@ mod tests {
         std::fs::write(dir.join(".gitmodules"), "[submodule \"foo\"]\n\tpath = libs/foo\n\turl = https://example.test/foo.git\n").unwrap();
         assert_eq!(registered_submodules(&dir), HashSet::from(["libs/foo".to_owned()]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn relative_paths_are_normalized_for_matching() {
+        assert_eq!(normalize_rel("./tools//helper/a.txt"), "tools/helper/a.txt");
+        assert_eq!(normalize_rel("/tools/helper/"), "tools/helper");
+        // `\` separates folders only on Windows; elsewhere a name may hold it, as a repository's folder name may.
+        if cfg!(windows) {
+            assert_eq!(normalize_rel(r"tools\helper\a.txt"), "tools/helper/a.txt");
+        } else {
+            assert_eq!(normalize_rel(r"a\b/x.txt"), r"a\b/x.txt");
+        }
     }
 }

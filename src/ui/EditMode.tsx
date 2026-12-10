@@ -1550,16 +1550,20 @@ export default function EditMode(props: Props) {
 
   // ── Rendered view: filling images and links ─────────────────────────────────────────
   const [names, setNames] = createSignal<string[]>([]);
+  /// Whether this repository's names have been asked for once: until then, an empty list means "not read yet".
+  const [namesRead, setNamesRead] = createSignal(false);
   let namesFor = -1;
   async function loadNames(force = false) {
     if (!force && namesFor === props.session && names().length) return names();
+    const session = props.session;
     try {
-      const listed = await api.fileNames(props.session);
-      namesFor = props.session;
+      const listed = await api.fileNames(session);
+      namesFor = session;
       setNames(listed.names);
     } catch (e) {
       props.onError(e);
     }
+    if (props.session === session) setNamesRead(true);
     return names();
   }
 
@@ -2201,6 +2205,7 @@ export default function EditMode(props: Props) {
           setFound(undefined);
           setFindText("");
           setNames([]);
+          setNamesRead(false);
           setPicked("");
           // What was shown of a file there (the same path may exist here), and a diff or history open on it.
           setViewText(undefined);
@@ -3287,7 +3292,7 @@ export default function EditMode(props: Props) {
                   </li>
                 )}
               </For>
-              <Show when={quickHits().length === 0 && !(quickRepo() && repoNames.loading)}>
+              <Show when={quickHits().length === 0 && (quickRepo() ? !repoNames.loading : namesRead())}>
                 <li class="dim">{t("edit.quickOpenNone")}</li>
               </Show>
             </ul>
