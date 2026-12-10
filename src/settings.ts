@@ -18,6 +18,10 @@ export interface Settings {
   fontText: string;
   /** Code font — editor, diff, file view, commit ids. */
   fontCode: string;
+  /** How heavy each font's ordinary text is. Emphasis goes up with it, so it stays apart from the text around it. */
+  fontUiWeight: FontWeight;
+  fontTextWeight: FontWeight;
+  fontCodeWeight: FontWeight;
   /** Screen colors. `system` follows the OS light/dark setting. */
   theme: Theme;
   diffMode: "unified" | "split";
@@ -128,6 +132,14 @@ export type EditBackground = (typeof EDIT_BACKGROUNDS)[number];
 export const EDIT_TINTS = ["default", "cream", "mint", "sky", "lavender"] as const;
 export type EditTint = (typeof EDIT_TINTS)[number];
 export type DefaultMdView = "view" | "edit" | "split";
+/// Font weights offered, as CSS numbers. Stored as numbers, so labels can change without touching saved settings.
+export const FONT_WEIGHTS = [300, 400, 500] as const;
+export type FontWeight = (typeof FONT_WEIGHTS)[number];
+/// Emphasis for each weight. Every weight must have one: adding a weight above fails to compile until it does.
+const MEDIUM_OF: Record<FontWeight, number> = { 300: 500, 400: 500, 500: 600 };
+const BOLD_OF: Record<FontWeight, number> = { 300: 600, 400: 600, 500: 700 };
+/// Headings and bold in rendered documents (700 by default in browsers).
+const TEXT_BOLD_OF: Record<FontWeight, number> = { 300: 700, 400: 700, 500: 700 };
 
 const KEY = "ctxcairn.settings.v1";
 
@@ -140,6 +152,9 @@ function load(): Settings {
     fontUi: "",
     fontText: "",
     fontCode: "",
+    fontUiWeight: 400,
+    fontTextWeight: 400,
+    fontCodeWeight: 400,
     theme: "system",
     diffMode: "unified",
     filesView: "list",
@@ -189,6 +204,9 @@ function load(): Settings {
     if (!EDIT_BACKGROUNDS.includes(saved.editBackground)) saved.editBackground = defaults.editBackground;
     if (!EDIT_TINTS.includes(saved.editTint)) saved.editTint = defaults.editTint;
     if (!HAN_LANGS.includes(saved.hanLang)) saved.hanLang = defaults.hanLang;
+    for (const key of ["fontUiWeight", "fontTextWeight", "fontCodeWeight"] as const) {
+      if (!FONT_WEIGHTS.includes(saved[key])) saved[key] = 400;
+    }
     if (saved.dateFormat !== "locale") saved.dateFormat = "iso";
     // If a start mode is set, open in that mode regardless of the last mode.
     if (saved.startMode !== "last") saved.mode = saved.startMode;
@@ -239,6 +257,21 @@ createRoot(() => {
       const family = cleanFont(value);
       if (family) root.setProperty(`${name}-pick`, `"${family}",`);
       else root.removeProperty(`${name}-pick`);
+    }
+    // Weights, and the emphasis that goes with each (`app.css` declares the same for 400 as defaults).
+    const ui = settings.fontUiWeight;
+    const text = settings.fontTextWeight;
+    const code = settings.fontCodeWeight;
+    for (const [name, value] of [
+      ["--font-w", ui],
+      ["--font-w-medium", MEDIUM_OF[ui]],
+      ["--font-w-bold", BOLD_OF[ui]],
+      ["--text-w", text],
+      ["--text-w-bold", TEXT_BOLD_OF[text]],
+      ["--mono-w", code],
+      ["--mono-w-bold", BOLD_OF[code]],
+    ] as const) {
+      root.setProperty(name, String(value));
     }
     // CSS picks colors from this attribute. When following the system, the attribute is removed and @media takes over.
     if (settings.theme === "system") delete document.documentElement.dataset.theme;
