@@ -6,7 +6,7 @@ import { latestRelease, newer, type Release } from "./updates";
 import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type RefDto, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, userLanguages, formatBytes, formatClock, formatNumber, type Language, languages, t } from "./i18n";
-import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type HanLang, type Mode, setSettings, settings, type Theme } from "./settings";
+import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, FONT_WEIGHTS, type FontWeight, type HanLang, type Mode, setSettings, settings, type Theme } from "./settings";
 import { isDark } from "./theme";
 import wordmarkDark from "./assets/brand/ctxcairn-wordmark-dark.svg";
 import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
@@ -80,11 +80,32 @@ const MODES: { id: Mode; label: MessageKey; hint: MessageKey; command: MessageKe
 /// (The webview doesn't provide a list of installed fonts, so it's typed in.)
 const SANS = ["Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "Inter", "SF Pro Text", "Segoe UI", "Roboto", "Helvetica Neue", "NanumGothic"];
 /// Each sample is in the UI language, so it shows the glyphs that language actually uses.
-const FONTS: { key: "fontUi" | "fontText" | "fontCode"; variable: string; label: MessageKey; hint: MessageKey; sample: MessageKey; suggest: string[] }[] = [
-  { key: "fontUi", variable: "--font", label: "settings.fontUi", hint: "settings.fontUiHint", sample: "settings.fontUiSample", suggest: SANS },
+const FONTS: {
+  key: "fontUi" | "fontText" | "fontCode";
+  variable: string;
+  /** Its weight setting, and the CSS variable that carries it. */
+  weightKey: "fontUiWeight" | "fontTextWeight" | "fontCodeWeight";
+  weightVar: string;
+  label: MessageKey;
+  hint: MessageKey;
+  sample: MessageKey;
+  suggest: string[];
+}[] = [
+  {
+    key: "fontUi",
+    variable: "--font",
+    weightKey: "fontUiWeight",
+    weightVar: "--font-w",
+    label: "settings.fontUi",
+    hint: "settings.fontUiHint",
+    sample: "settings.fontUiSample",
+    suggest: SANS,
+  },
   {
     key: "fontText",
     variable: "--text",
+    weightKey: "fontTextWeight",
+    weightVar: "--text-w",
     label: "settings.fontText",
     hint: "settings.fontTextHint",
     sample: "settings.fontTextSample",
@@ -93,6 +114,8 @@ const FONTS: { key: "fontUi" | "fontText" | "fontCode"; variable: string; label:
   {
     key: "fontCode",
     variable: "--mono",
+    weightKey: "fontCodeWeight",
+    weightVar: "--mono-w",
     label: "settings.fontCode",
     hint: "settings.fontCodeHint",
     sample: "settings.fontCodeSample",
@@ -2890,6 +2913,14 @@ export default function App() {
                       onChange={(e) => setSettings(font.key, e.currentTarget.value.trim())}
                       spellcheck={false}
                     />
+                    <select
+                      title={t("settings.fontWeight")}
+                      aria-label={`${t(font.label)} · ${t("settings.fontWeight")}`}
+                      value={settings[font.weightKey]}
+                      onChange={(e) => setSettings(font.weightKey, Number(e.currentTarget.value) as FontWeight)}
+                    >
+                      <For each={FONT_WEIGHTS}>{(w) => <option value={w}>{t(`settings.fontWeight.${w}`)}</option>}</For>
+                    </select>
                     <button type="button" class="secondary small-button" disabled={!settings[font.key]} onClick={() => setSettings(font.key, "")}>
                       {t("settings.fontReset")}
                     </button>
@@ -2897,12 +2928,13 @@ export default function App() {
                   <datalist id={`fonts-${font.key}`}>
                     <For each={font.suggest}>{(name) => <option value={name} />}</For>
                   </datalist>
-                  <span class="font-sample" style={{ "font-family": `var(${font.variable})` }}>
+                  <span class="font-sample" style={{ "font-family": `var(${font.variable})`, "font-weight": `var(${font.weightVar})` }}>
                     {t(font.sample)}
                   </span>
                 </label>
               )}
             </For>
+            <small class="dim">{t("settings.fontWeightNote")}</small>
             <h3 class="settings-section">
               <Icon name="branch" /> {t("settings.secGit")}
             </h3>
