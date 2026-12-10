@@ -203,6 +203,8 @@ export default function App() {
   const [ops, setOps] = createSignal<OpHistory>();
   const [showHistory, setShowHistory] = createSignal(false);
   const [showRepos, setShowRepos] = createSignal(false);
+  // The Repositories dialog is cloning or scanning: it isn't closed from here either.
+  const [reposBusy, setReposBusy] = createSignal(false);
   /// The folder the "Make a Git repository" dialog is open for.
   const [initFor, setInitFor] = createSignal<string>();
   const [newFolder, setNewFolder] = createSignal(false);
@@ -1695,6 +1697,10 @@ export default function App() {
           else if (showHistory()) setShowHistory(false);
           else if (showSettings()) setShowSettings(false);
           else if (showBranches()) setShowBranches(false);
+          // Its own keys close it when focus is inside; this is for focus left outside it.
+          else if (showRepos()) {
+            if (!reposBusy()) setShowRepos(false);
+          }
           else if (gitInfo()?.found === false && !gitMissingClosed()) setGitMissingClosed(true);
           e.preventDefault();
           return;
@@ -1704,6 +1710,9 @@ export default function App() {
           e.preventDefault();
         } else if (showSettings() && !confirming() && mod && (e.key === "," || e.code === "Comma")) {
           setShowSettings(false);
+          e.preventDefault();
+        } else if (showRepos() && !confirming() && mod && !e.shiftKey && !e.altKey && (key === "o" || (key === "p" && settings.mode === "git"))) {
+          if (!reposBusy()) setShowRepos(false);
           e.preventDefault();
         }
         return;
@@ -2782,6 +2791,7 @@ export default function App() {
           onInit={(path) => (setShowRepos(false), setInitFor(path))}
           onNewFolder={() => (setShowRepos(false), setNewFolder(true))}
           onClose={() => setShowRepos(false)}
+          onBusy={setReposBusy}
           onError={fail}
         />
       </Show>
