@@ -2898,14 +2898,15 @@ export default function App() {
             </label>
             <For each={FONTS}>
               {(font) => (
-                <label class="font-setting">
-                  <span>
+                <div class="font-setting">
+                  <label class="font-setting-label" for={`font-${font.key}`}>
                     {t(font.label)}
                     <br />
                     <small class="dim">{t(font.hint)}</small>
-                  </span>
-                  <span class="row">
+                  </label>
+                  <div class="row">
                     <input
+                      id={`font-${font.key}`}
                       type="text"
                       list={`fonts-${font.key}`}
                       placeholder={t("settings.fontDefault")}
@@ -2924,14 +2925,14 @@ export default function App() {
                     <button type="button" class="secondary small-button" disabled={!settings[font.key]} onClick={() => setSettings(font.key, "")}>
                       {t("settings.fontReset")}
                     </button>
-                  </span>
+                  </div>
                   <datalist id={`fonts-${font.key}`}>
                     <For each={font.suggest}>{(name) => <option value={name} />}</For>
                   </datalist>
                   <span class="font-sample" style={{ "font-family": `var(${font.variable})`, "font-weight": `var(${font.weightVar})` }}>
                     {t(font.sample)}
                   </span>
-                </label>
+                </div>
               )}
             </For>
             <small class="dim">{t("settings.fontWeightNote")}</small>

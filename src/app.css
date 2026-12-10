@@ -900,7 +900,7 @@ button.link:active:not(:disabled),
 }
 
 .sidebar li.on .ref-name {
-  font-weight: var(--font-w-bold);
+  font-weight: var(--mono-w-bold);
 }
 
 .ref-name {
@@ -4288,8 +4288,11 @@ strong {
 .font-setting {
   display: flex;
   flex-direction: column;
-  align-items: stretch !important;
   gap: 4px;
+}
+
+.dialog .font-setting-label {
+  display: block;
 }
 
 .font-setting .row {
