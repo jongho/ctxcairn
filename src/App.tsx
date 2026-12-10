@@ -2691,19 +2691,6 @@ export default function App() {
         <Palette commands={commands} onClose={() => setPalette(false)} />
       </Show>
       <Show when={menu()}>{(request) => <ContextMenu request={request()} onClose={() => setMenu(undefined)} />}</Show>
-      {/* Keyed: the next prompt gets a fresh dialog, never the previous one's name, password, or checkbox. */}
-      <Show when={authQueue()[0]} keyed>
-        {(request) => (
-          <AuthDialog
-            request={request}
-            onDone={() => {
-              setAuthQueue((queue) => queue.filter((q) => q.id !== request.id));
-              refreshRemembered();
-            }}
-          />
-        )}
-      </Show>
-      <Show when={confirming()}>{(request) => <Confirm request={request()} onClose={() => setConfirming(undefined)} />}</Show>
       <Show when={showBranches() && branches() && summary()}>
         <BranchSwitch
           branches={branches()!}
@@ -3282,6 +3269,21 @@ export default function App() {
             </div>
           </div>
         </div>
+      </Show>
+      {/* Last, so they stand over the dialog that asked for them (Settings, Repos, History): overlays share one layer,
+          and the later one is drawn on top. A sign-in prompt can come while a confirmation is open, so it goes last. */}
+      <Show when={confirming()}>{(request) => <Confirm request={request()} onClose={() => setConfirming(undefined)} />}</Show>
+      {/* Keyed: the next prompt gets a fresh dialog, never the previous one's name, password, or checkbox. */}
+      <Show when={authQueue()[0]} keyed>
+        {(request) => (
+          <AuthDialog
+            request={request}
+            onDone={() => {
+              setAuthQueue((queue) => queue.filter((q) => q.id !== request.id));
+              refreshRemembered();
+            }}
+          />
+        )}
       </Show>
     </div>
   );
