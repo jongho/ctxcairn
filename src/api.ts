@@ -5,6 +5,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { CommitDto } from "./bindings/CommitDto";
 import type { CommitFiles } from "./bindings/CommitFiles";
 import type { DiffTokens } from "./bindings/DiffTokens";
@@ -316,6 +317,12 @@ export function onOpenSettings(handler: () => void): () => void {
   if (!isTauri) return () => {};
   const unlisten = listen("open-settings", () => handler());
   return () => void unlisten.then((stop) => stop());
+}
+
+/** Requests the desktop window to close (runs through `beforeClose` so unsaved edits are flushed). */
+export function closeWindow() {
+  if (!isTauri) return;
+  void getCurrentWindow().close();
 }
 
 /** Localizes the text of items we added to the app menu to the UI language. Keys are menu item ids. */

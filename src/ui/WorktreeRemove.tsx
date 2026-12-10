@@ -2,7 +2,7 @@
 // With changes, the remove button discards them (`--force`). The branch is deleted only on request, and only when
 // it has no commits of its own.
 
-import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createResource, createSignal, For, Show } from "solid-js";
 import { api, type WorktreeInfo } from "../api";
 import { t } from "../i18n";
 import { modal } from "./dialogFocus";
@@ -30,11 +30,6 @@ export default function WorktreeRemove(props: {
   const [busy, setBusy] = createSignal(false);
   // Not while removing: the result still has to come back to whoever opened the dialog.
   const close = () => !busy() && props.onClose();
-  onMount(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
-    window.addEventListener("keydown", onKey);
-    onCleanup(() => window.removeEventListener("keydown", onKey));
-  });
   const canDeleteBranch = () => !!preview()?.branch && preview()!.unique === 0;
   const force = () => (preview()?.changesTotal ?? 0) > 0;
 
@@ -51,7 +46,20 @@ export default function WorktreeRemove(props: {
 
   return (
     <div class="overlay" onClick={close}>
-      <div ref={modal} class="dialog worktree-remove" role="alertdialog" aria-label={t("worktree.removeTitle")} onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={modal}
+        class="dialog worktree-remove"
+        role="alertdialog"
+        aria-label={t("worktree.removeTitle")}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+          }
+        }}
+      >
         <h2>{t("worktree.removeTitle")}</h2>
         <p class="confirm-body">{t("worktree.removeBody", { path: props.path })}</p>
         <Show when={preview()} fallback={<p class="dim">{t(failed() ? "worktree.previewFailed" : "worktree.loading")}</p>}>

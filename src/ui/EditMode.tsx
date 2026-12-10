@@ -18,7 +18,6 @@ import { createStore, reconcile } from "solid-js/store";
 import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type LinkInfo, type MdRendered, type NestedRepo, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
 import { contentLang, formatBytes, type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
-import { modKey } from "../zoom";
 import type { ConfirmRequest } from "./Confirm";
 import { copyText, type MenuItem } from "./ContextMenu";
 import { marksField, rulerBands, setMarks } from "./ChangeMarks";
@@ -1658,6 +1657,7 @@ export default function EditMode(props: Props) {
 
   /// Opens the find box that fits the current screen.
   function findInFile() {
+    if (diffing() || historyOf()) return;
     const x = tab();
     if (!x || x.link) return;
     if (x.mode !== "view" && editor && shownPath === x.path) return void openSearchPanel(editor);
@@ -1981,13 +1981,18 @@ export default function EditMode(props: Props) {
   }
 
   function remove(entry: DirEntryDto) {
-    // Repositories inside go with the folder, history and all. Trashing can be undone, but say so plainly.
+    // Repositories inside go with the folder, history and all. Trashing can be undone, but unsaved edits are lost.
     const held = entry.dir && !entry.symlink ? repos().filter((n) => n.kind === "repo" && (n.path === entry.path || n.path.startsWith(`${entry.path}/`))) : [];
+    const dirty = tabs.filter((x) => x.dirty && (x.path === entry.path || x.path.startsWith(`${entry.path}/`)));
+    const notes: string[] = [];
+    if (dirty.length > 0) notes.push(t("edit.deleteUnsaved", { count: dirty.length }));
+    if (held.length > 0) notes.push(t("edit.deleteRepos", { count: held.length }));
+    notes.push(t("edit.deleteNote"));
     props.confirm({
       title: t("edit.deleteTitle"),
       body: t(entry.dir ? "edit.deleteFolderBody" : "edit.deleteBody", { path: entry.path }),
       items: held.length > 0 ? held.map((n) => n.path) : undefined,
-      note: held.length > 0 ? `${t("edit.deleteRepos", { count: held.length })} ${t("edit.deleteNote")}` : t("edit.deleteNote"),
+      note: notes.join(" "),
       ok: t("edit.delete"),
       run: () =>
         void (async () => {
@@ -2639,7 +2644,7 @@ export default function EditMode(props: Props) {
                   </span>
                   <Show when={row.entry.worktree}>
                     <span class="tree-worktree" title={row.entry.worktree!}>
-                      {t("refs.worktrees")}
+                      {t("repos.worktreeTag")}
                     </span>
                   </Show>
                   <Show when={row.entry.nested && row.entry.nested !== "worktree" ? row.entry.nested : undefined}>
@@ -2670,7 +2675,14 @@ export default function EditMode(props: Props) {
                           : marks().files.get(row.entry.path)
                     }
                   >
-                    {(mark) => <span class={`tree-mark m-${mark() === true ? "dir" : mark() === "?" ? "new" : mark()}`}>{mark() === true ? "●" : mark()}</span>}
+                    {(mark) => (
+                      <span
+                        class={`tree-mark m-${mark() === true ? "dir" : mark() === "?" ? "new" : mark()}`}
+                        title={mark() === true ? t("edit.folderChanged") : t(`status.${mark()}` as MessageKey)}
+                      >
+                        {mark() === true ? "●" : mark()}
+                      </span>
+                    )}
                   </Show>
                 </div>
               )}
@@ -2692,6 +2704,7 @@ export default function EditMode(props: Props) {
             <div class="find-fields">
               <input
                 ref={findBox}
+                class="small"
                 type="text"
                 placeholder={t("edit.findPlaceholder")}
                 value={findText()}
@@ -2702,6 +2715,7 @@ export default function EditMode(props: Props) {
                 <div class="row find-replace-row">
                   <input
                     ref={replaceBox}
+                    class="small"
                     type="text"
                     placeholder={t("edit.replacePlaceholder")}
                     value={replaceText()}
@@ -2851,7 +2865,7 @@ export default function EditMode(props: Props) {
           fallback={
             <div class="empty">
               <p>{t("edit.emptyTitle")}</p>
-              <p class="dim">{t("edit.emptyHint", { key: modKey })}</p>
+              <p class="dim">{t("edit.emptyHint", { open: keyOf("quickOpen"), find: keyOf("findInFiles") })}</p>
             </div>
           }
         >
@@ -3062,7 +3076,17 @@ export default function EditMode(props: Props) {
                       }
                     >
                       <Show when={mdFindOpen()}>
-                        <div class="view-find" role="search" onKeyDown={(e) => e.key === "Escape" && !composing(e) && e.target !== mdFindBox && closeMdFind()}>
+                        <div
+                          class="view-find"
+                          role="search"
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape" && !composing(e) && e.target !== mdFindBox) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              closeMdFind();
+                            }
+                          }}
+                        >
                           <input
                             ref={mdFindBox}
                             type="text"
@@ -3106,9 +3130,16 @@ export default function EditMode(props: Props) {
                         onClick={onDocClick}
                         onContextMenu={(e) => viewMenu(e, "md")}
                         onKeyDown={(e) => {
-                          if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === "f") (openMdFind(), e.preventDefault());
-                          // The find bar closes from the page too, not only from its box.
-                          else if (e.key === "Escape" && mdFindOpen() && !composing(e)) (closeMdFind(), e.preventDefault());
+                          if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && shortcutKey(e) === "f") {
+                            openMdFind();
+                            e.preventDefault();
+                            e.stopPropagation();
+                          } else if (e.key === "Escape" && mdFindOpen() && !composing(e)) {
+                            // The find bar closes from the page too, not only from its box.
+                            closeMdFind();
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }
                         }}
                         tabIndex={-1}
                       />
@@ -3205,7 +3236,20 @@ export default function EditMode(props: Props) {
 
       <Show when={quick()}>
         <div class="overlay" onClick={() => setQuick(false)}>
-          <div ref={modal} class="dialog palette quick-open" role="dialog" aria-label={t("edit.quickOpen")} onClick={(e) => e.stopPropagation()}>
+          <div
+            ref={modal}
+            class="dialog palette quick-open"
+            role="dialog"
+            aria-label={t("edit.quickOpen")}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setQuick(false);
+              }
+            }}
+          >
             <input
               type="text"
               placeholder={searchableRepos().length > 0 ? t("edit.quickOpenNested") : t("edit.quickOpenPlaceholder")}
@@ -3221,8 +3265,7 @@ export default function EditMode(props: Props) {
                     openTab(pick);
                     setQuick(false);
                   }
-                } else if (e.key === "Escape") setQuick(false);
-                else return;
+                } else return;
                 e.preventDefault();
                 e.stopPropagation();
               }}
@@ -3238,6 +3281,9 @@ export default function EditMode(props: Props) {
                   </li>
                 )}
               </For>
+              <Show when={quickHits().length === 0 && !(quickRepo() && repoNames.loading)}>
+                <li class="dim">{t("edit.quickOpenNone")}</li>
+              </Show>
             </ul>
           </div>
         </div>
@@ -3267,6 +3313,7 @@ export default function EditMode(props: Props) {
               onKeyDown={(e) => {
                 if (e.key === "Escape" && !composing(e)) {
                   e.preventDefault();
+                  e.stopPropagation();
                   setNaming(undefined);
                 }
               }}

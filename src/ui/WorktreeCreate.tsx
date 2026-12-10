@@ -111,7 +111,13 @@ export default function WorktreeCreate(props: {
           e.preventDefault();
           void create();
         }}
-        onKeyDown={(e) => e.key === "Escape" && !busy() && props.onClose()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!busy()) props.onClose();
+          }
+        }}
       >
         <h2>{t("worktree.createTitle")}</h2>
         <div class="segmented" role="group">
@@ -136,14 +142,22 @@ export default function WorktreeCreate(props: {
           </label>
         </Show>
         <Show when={mode() === "existing"}>
-          <label class="wt-field">
-            <span>{t("worktree.pickBranch")}</span>
-            <Show when={free().length > 0} fallback={<p class="dim">{t("worktree.noFreeBranch")}</p>}>
+          <Show
+            when={free().length > 0}
+            fallback={
+              <div class="wt-field">
+                <span>{t("worktree.pickBranch")}</span>
+                <p class="dim">{t("worktree.noFreeBranch")}</p>
+              </div>
+            }
+          >
+            <label class="wt-field">
+              <span>{t("worktree.pickBranch")}</span>
               <select value={existing()} onChange={(e) => setExisting(e.currentTarget.value)}>
                 <For each={free()}>{(b) => <option value={b.name}>{b.name}</option>}</For>
               </select>
-            </Show>
-          </label>
+            </label>
+          </Show>
         </Show>
         <Show when={mode() !== "existing"}>
           <p class="dim worktree-start">{t("worktree.startAt", { at: props.request.startLabel ?? t("worktree.startHead") })}</p>

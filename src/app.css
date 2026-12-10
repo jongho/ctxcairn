@@ -250,9 +250,11 @@ button {
 }
 
 input[type="text"],
+input[type="email"],
 input[type="search"],
 input[type="number"],
 input[type="date"],
+input:not([type]),
 select {
   height: 28px;
   padding: 0 8px;
@@ -623,6 +625,21 @@ button.link:active:not(:disabled),
 .notice.error {
   color: var(--danger-fg);
   background: var(--danger-bg);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Keep the top-level error banner above modal overlays so errors raised inside a dialog stay visible and dismissible. */
+.app > .notice.error {
+  position: relative;
+  z-index: 15;
+}
+
+.notice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .notice.flash {
@@ -1229,6 +1246,11 @@ code {
   -webkit-user-select: none;
 }
 
+/* Hunk headers sit inside virtualized 20px rows; match that height so buttons don't bleed into the next row. */
+.diff-hunk .hunk-actions button.quiet {
+  height: 20px;
+}
+
 .diff-side,
 .file-line {
   flex: 1;
@@ -1721,6 +1743,7 @@ code {
 .hud-zoom {
   display: flex;
   align-items: center;
+  gap: 2px;
   flex: none;
   margin: -2px 0;
 }
@@ -1733,9 +1756,9 @@ code {
   background: none;
   color: var(--dim);
   font: inherit;
-  /* Inheriting the common button height makes the bottom bar thicker */
-  height: 18px;
-  line-height: 18px;
+  /* Keep compact inside the bottom status bar. */
+  height: 20px;
+  line-height: 20px;
   cursor: pointer;
 }
 
@@ -1942,6 +1965,7 @@ button.small-button {
 .ref-actions {
   display: none;
   flex: none;
+  gap: 2px;
 }
 
 .sidebar li:hover .ref-actions,
@@ -1959,6 +1983,10 @@ button.small-button {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+
+.viewer-bar .find button.quiet {
+  min-width: 24px;
 }
 
 .work-dot {
@@ -1994,6 +2022,9 @@ button.small-button {
 
 button.icon {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 22px;
   height: 20px;
   padding: 0;
@@ -2406,6 +2437,13 @@ button.danger-text {
 .repos-add {
   display: flex;
   gap: 6px;
+}
+
+.repos-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .repos-note,
@@ -3762,6 +3800,8 @@ strong {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: auto;
+  min-height: 24px;
   padding: 3px 8px;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -3770,6 +3810,7 @@ strong {
   font-family: var(--mono);
   font-weight: var(--mono-w);
   font-size: 12.5px;
+  line-height: 1.3;
   cursor: pointer;
   text-align: left;
   max-width: 100%;
@@ -4438,6 +4479,7 @@ strong {
 
 .fh-more {
   width: 100%;
+  height: auto;
   padding: 8px;
 }
 
@@ -4738,10 +4780,12 @@ kbd {
 
 .repo-button,
 .branch-button,
+.nested-button,
 .tool-button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  line-height: 1;
 }
 
 .branch-button {
@@ -4805,6 +4849,7 @@ kbd {
 
 .nested-toggle {
   min-width: 0;
+  height: 24px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5007,12 +5052,16 @@ kbd {
 
 .find-toggle {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 18px;
-  height: 26px;
+  height: 24px;
   padding: 0;
   border: 0;
   background: none;
   color: var(--dim);
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -5354,6 +5403,7 @@ kbd {
 
 .init-path {
   display: flex;
+  align-items: center;
   gap: 6px;
 }
 
@@ -5570,6 +5620,14 @@ kbd {
   color: var(--accent);
   text-decoration: underline;
   cursor: pointer;
+  font: inherit;
+}
+
+.dialog.settings button.link-button {
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  padding: 0;
   font: inherit;
 }
 

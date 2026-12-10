@@ -115,7 +115,9 @@ export default function ConflictView(props: Props) {
   return (
     <div class="viewer">
       <header class="viewer-bar">
-        <span class="status status-U">U</span>
+        <span class="status status-U" title={t("status.U")}>
+          U
+        </span>
         <span class="viewer-path" title={props.path}>
           {props.path}
         </span>
@@ -130,7 +132,7 @@ export default function ConflictView(props: Props) {
           <button class="quiet" disabled={busy()} onClick={() => chooseAll("theirs")}>
             {t("conflict.allOurs", { side: theirsName() })}
           </button>
-          <button disabled={busy() || !allChosen()} onClick={save}>
+          <button class="small-button" disabled={busy() || !allChosen()} onClick={save}>
             {t("conflict.save")}
           </button>
         </Show>

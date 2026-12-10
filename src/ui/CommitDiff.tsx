@@ -190,7 +190,13 @@ function FileSection(p: {
   return (
     <section class="cd-file" ref={section}>
       <header class="cd-file-head">
-        <button class="quiet cd-toggle" aria-expanded={open()} onClick={() => setOpen((o) => !o)}>
+        <button
+          class="quiet cd-toggle"
+          title={t("diff.toggleFile")}
+          aria-label={t("diff.toggleFile")}
+          aria-expanded={open()}
+          onClick={() => setOpen((o) => !o)}
+        >
           {open() ? "▾" : "▸"}
         </button>
         <span class={`status status-${p.file.status}`} title={t(`status.${p.file.status}` as MessageKey)}>

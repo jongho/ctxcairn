@@ -60,17 +60,23 @@ export default function NewFolder(props: {
           e.preventDefault();
           void create();
         }}
-        onKeyDown={(e) => e.key === "Escape" && !busy() && props.onClose()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!busy()) props.onClose();
+          }
+        }}
       >
         <h2>{t("newFolder.title")}</h2>
-        <label class="init-field">
-          <span>{t("newFolder.parent")}</span>
+        <div class="init-field">
+          <label for="new-folder-parent">{t("newFolder.parent")}</label>
           <span class="init-path">
-            <input type="text" value={parent()} onInput={(e) => setParent(e.currentTarget.value)} spellcheck={false} />
+            <input id="new-folder-parent" type="text" value={parent()} onInput={(e) => setParent(e.currentTarget.value)} spellcheck={false} />
             <Show when={isTauri}>
               <button
                 type="button"
-                class="secondary small-button"
+                class="secondary"
                 onClick={async () => {
                   const picked = await pickFolder();
                   if (picked) setParent(picked);
@@ -80,7 +86,7 @@ export default function NewFolder(props: {
               </button>
             </Show>
           </span>
-        </label>
+        </div>
         <label class="init-field">
           <span>{t("newFolder.name")}</span>
           <input type="text" value={name()} onInput={(e) => setName(e.currentTarget.value)} ref={(el) => queueMicrotask(() => el.focus())} spellcheck={false} />

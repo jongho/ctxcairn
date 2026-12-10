@@ -94,21 +94,27 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
           e.preventDefault();
           void create();
         }}
-        onKeyDown={(e) => e.key === "Escape" && !busy() && props.onClose()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!busy()) props.onClose();
+          }
+        }}
       >
         <h2>{t("init.title")}</h2>
         <Show when={preview()} fallback={<p class="dim">{t("init.reading")}</p>}>
           {(p) => (
             <>
-              <label class="init-field">
-                <span>{t("init.location")}</span>
+              <div class="init-field">
+                <label for="init-location">{t("init.location")}</label>
                 <span class="init-path">
-                  <input type="text" value={p().path} readOnly spellcheck={false} />
-                  <button type="button" class="secondary small-button" onClick={() => copyText(p().path)}>
+                  <input id="init-location" type="text" value={p().path} readOnly spellcheck={false} />
+                  <button type="button" class="secondary" onClick={() => copyText(p().path)}>
                     {t("menu.copyPath")}
                   </button>
                 </span>
-              </label>
+              </div>
               <Show when={!p().git}>
                 <p class="notice error">{t("init.gitMissing")}</p>
               </Show>

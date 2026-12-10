@@ -3,7 +3,7 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { dayBefore, textDates, withoutTokens } from "./searchDates";
 import { latestRelease, newer, type Release } from "./updates";
-import { ApiError, api, beforeClose, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type RefDto, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
+import { ApiError, api, beforeClose, closeWindow, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type RefDto, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, userLanguages, formatBytes, formatClock, formatNumber, type Language, languages, t } from "./i18n";
 import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, FONT_WEIGHTS, type FontWeight, type HanLang, type Mode, setSettings, settings, type Theme } from "./settings";
@@ -39,7 +39,7 @@ import { keyOf, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./sho
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
-import { modal } from "./ui/dialogFocus";
+import { hasVisibleModal, modal } from "./ui/dialogFocus";
 
 const TEXT_INPUT_TYPES = new Set(["", "text", "search", "url", "email", "password", "tel"]);
 
@@ -398,7 +398,7 @@ export default function App() {
   /// nothing is closed, and the user is told the window closes with ⇧⌘W.
   function closeCurrent() {
     if (settings.mode === "edit" && edit?.closeActive()) return;
-    say(t("app.closeHint", { keys: `${modKey === "⌘" ? "⇧⌘" : "Ctrl+Shift+"}W` }));
+    say(t("app.closeHint", { keys: keyOf("closeWindow") }));
   }
 
   function say(text: string) {
@@ -976,7 +976,7 @@ export default function App() {
     }
     const title = t("combine.title", { name, current });
     if (p.upToDate) {
-      return setConfirming({ title, body: t("combine.upToDate", { name }), safe: true, ok: t("settings.close"), run: () => undefined });
+      return setConfirming({ title, body: t("combine.upToDate", { name }), safe: true, single: true, ok: t("settings.close"), run: () => undefined });
     }
     const counts = t("combine.counts", { incoming: p.incoming, mine: p.mine });
     const outlook = p.fastForward
@@ -1503,7 +1503,7 @@ export default function App() {
     { title: "cmd.search", icon: "search", run: () => searchBox?.focus() },
     { title: "cmd.filter", icon: "filter", run: () => (setSearchKind("narrow"), searchBox?.focus()) },
     { title: "cmd.clearFilter", icon: "filterOff", run: clearFilter },
-    { title: "cmd.toggleSidebar", icon: "sidebar", run: () => setSettings("showSidebar", (v) => !v) },
+    { title: "cmd.toggleSidebar", icon: "sidebar", run: () => setSettings(settings.mode === "edit" ? "showEditSide" : "showSidebar", (v) => !v) },
     { title: "cmd.toggleDetail", icon: "panelRight", run: () => setSettings("showDetail", (v) => !v) },
     { title: "cmd.toggleBottom", icon: "panelBottom", run: () => setSettings("showBottom", (v) => !v) },
     { title: "cmd.diffMode", icon: "columns", run: () => setSettings("diffMode", (m) => (m === "unified" ? "split" : "unified")) },
@@ -1653,9 +1653,42 @@ export default function App() {
       // characters (`@`, `}`, `ś`), as Ctrl+Alt.
       const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
       const key = shortcutKey(e);
+      // While a modal dialog is visible, keep workspace shortcuts behind it from firing (allowing Escape and toggling
+      // the active top-level dialog off with its own shortcut).
+      if (hasVisibleModal()) {
+        if (e.key === "Escape") {
+          if (e.defaultPrevented) return;
+          if (confirming()) setConfirming(undefined);
+          else if (searchHelp()) setSearchHelp(undefined);
+          else if (palette()) setPalette(false);
+          else if (showKeys()) setShowKeys(false);
+          else if (showHistory()) setShowHistory(false);
+          else if (showSettings()) setShowSettings(false);
+          else if (showBranches()) setShowBranches(false);
+          else if (showRepos()) setShowRepos(false);
+          else if (gitInfo()?.found === false && !gitMissingClosed()) setGitMissingClosed(true);
+          e.preventDefault();
+          return;
+        }
+        if (palette() && !confirming() && ((mod && key === "k") || (mod && e.shiftKey && key === "p") || e.key === "F1")) {
+          setPalette(false);
+          e.preventDefault();
+        } else if (showSettings() && !confirming() && mod && (e.key === "," || e.code === "Comma")) {
+          setShowSettings(false);
+          e.preventDefault();
+        } else if (showRepos() && !confirming() && mod && key === "o") {
+          setShowRepos(false);
+          e.preventDefault();
+        }
+        return;
+      }
       // Command palette — Ctrl/⌘ K is the native one; Ctrl/⌘ Shift P and F1 are for hands used to other editors.
       if ((mod && key === "k") || (mod && e.shiftKey && key === "p") || e.key === "F1") {
         setPalette((v) => !v);
+        e.preventDefault();
+      } else if (mod && e.shiftKey && key === "w" && isTauri && modKey !== "⌘") {
+        // Windows and Linux app. On Mac the menu receives ⇧⌘W directly.
+        closeWindow();
         e.preventDefault();
       } else if (mod && !e.shiftKey && key === "w" && isTauri && modKey !== "⌘") {
         // Windows and Linux app. On Mac the menu receives ⌘W first and reports it as `close-tab`.
@@ -1681,6 +1714,10 @@ export default function App() {
         e.preventDefault();
       } else if (e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && key === "g" && summary()) {
         // Ctrl even on Mac, as listed: ⌘⇧G there is the editor's "find previous".
+        if (settings.mode === "edit" && edit?.showChanges()) {
+          e.preventDefault();
+          return;
+        }
         batch(() => (setSettings("mode", "git"), setWorkMode(true)));
         e.preventDefault();
       } else if (e.altKey && !e.metaKey && !e.ctrlKey && key === "z") {
@@ -1758,18 +1795,8 @@ export default function App() {
         undoRedo(e.shiftKey ? "redo" : "undo");
         e.preventDefault();
       } else if (e.key === "Escape") {
-        // Any open dialog (each one is drawn on an `.overlay`) takes Esc before the bottom pane does.
-        const dialog = !!document.querySelector(".overlay");
-        setPalette(false);
-        setShowRepos(false);
-        setShowBranches(false);
-        setShowKeys(false);
-        setShowHistory(false);
-        setShowSettings(false);
-        setConfirming(undefined);
-        if (gitInfo()?.found === false) setGitMissingClosed(true);
-        // With no dialog to close, Esc closes the bottom diff pane — unless a field or a viewer's own find took it.
-        if (!dialog && !e.defaultPrevented && settings.mode === "git" && bottomOpen() && !isEditableTarget(e.target)) {
+        // With no dialog open, Esc closes the bottom diff pane — unless a field or a viewer's own find took it.
+        if (!e.defaultPrevented && settings.mode === "git" && bottomOpen() && !isEditableTarget(e.target)) {
           setBottomClosed(true);
           e.preventDefault();
         }
@@ -1980,6 +2007,7 @@ export default function App() {
             disabled={opBusy() || !ops()?.undo}
             {...shortcutAttrs("undo")}
             title={`${withKey(t("undo.undo"), "undo")}${ops()?.undo ? ` — ${opLabel(ops()!.undo!.kind)}: ${ops()!.undo!.summary}` : ""}`}
+            aria-label={t("undo.undo")}
             onClick={() => undoRedo("undo")}
           >
             <span class="undo-glyph" aria-hidden="true">↶</span>
@@ -1989,6 +2017,7 @@ export default function App() {
             disabled={opBusy() || !ops()?.redo}
             {...shortcutAttrs("redo")}
             title={`${withKey(t("undo.redo"), "redo")}${ops()?.redo ? ` — ${opLabel(ops()!.redo!.kind)}: ${ops()!.redo!.summary}` : ""}`}
+            aria-label={t("undo.redo")}
             onClick={() => undoRedo("redo")}
           >
             <span class="undo-glyph" aria-hidden="true">↷</span>
@@ -2037,16 +2066,21 @@ export default function App() {
             <button type="button" class="quiet" onClick={() => void open(from().target, { asFolder: true })}>
               {t("folder.openOnly")}
             </button>
-            <button type="button" class="quiet" aria-label={t("settings.close")} onClick={() => setOpenedFrom(undefined)}>
+            <button type="button" class="quiet" title={t("settings.close")} aria-label={t("settings.close")} onClick={() => setOpenedFrom(undefined)}>
               ×
             </button>
           </div>
         )}
       </Show>
       <Show when={error()}>
-        <div class="notice error" role="alert" onClick={() => setError("")}>
-          <strong>{t("error.title")}</strong>
-          {/* Shows what git and hooks said as is, line breaks included. */}
+        <div class="notice error" role="alert">
+          <div class="notice-head">
+            <strong>{t("error.title")}</strong>
+            <button type="button" class="quiet" title={t("settings.close")} aria-label={t("settings.close")} onClick={() => setError("")}>
+              ×
+            </button>
+          </div>
+          {/* Shows what git and hooks said as is, line breaks included, selectable so commands can be copied. */}
           <pre>{error()}</pre>
         </div>
       </Show>
@@ -2624,13 +2658,27 @@ export default function App() {
                 }}
               </Show>
               <span class="hud-zoom">
-                <button type="button" title={withKey(t("settings.zoomOut"), "zoom", 1)} {...shortcutAttrs("zoom", 1)} disabled={settings.zoom <= ZOOM_MIN} onClick={zoomOut}>
+                <button
+                  type="button"
+                  title={withKey(t("settings.zoomOut"), "zoom", 1)}
+                  aria-label={t("settings.zoomOut")}
+                  {...shortcutAttrs("zoom", 1)}
+                  disabled={settings.zoom <= ZOOM_MIN}
+                  onClick={zoomOut}
+                >
                   −
                 </button>
                 <button type="button" class="hud-zoom-value" title={withKey(t("settings.zoomReset"), "zoom", 2)} {...shortcutAttrs("zoom", 2)} onClick={zoomReset}>
                   {Math.round(settings.zoom * 100)}%
                 </button>
-                <button type="button" title={withKey(t("settings.zoomIn"), "zoom", 0)} {...shortcutAttrs("zoom", 0)} disabled={settings.zoom >= ZOOM_MAX} onClick={zoomIn}>
+                <button
+                  type="button"
+                  title={withKey(t("settings.zoomIn"), "zoom", 0)}
+                  aria-label={t("settings.zoomIn")}
+                  {...shortcutAttrs("zoom", 0)}
+                  disabled={settings.zoom >= ZOOM_MAX}
+                  onClick={zoomIn}
+                >
                   +
                 </button>
               </span>
@@ -2753,10 +2801,18 @@ export default function App() {
           <>
             <div class="popover-backdrop" onClick={() => setSearchHelp(undefined)} />
             <div
+              ref={modal}
               class="search-help"
               role="dialog"
               aria-label={t("search.help")}
               style={{ top: `${at().bottom + 6}px`, left: `${Math.max(8, Math.min(at().right - 460, window.innerWidth - 468))}px` }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchHelp(undefined);
+                }
+              }}
             >
               <strong>{t("search.helpTitle")}</strong>
               <small class="dim">{t("search.helpPick")}</small>
@@ -2878,24 +2934,24 @@ export default function App() {
                 <option value="dark">{t("settings.themeDark")}</option>
               </select>
             </label>
-            <label>
+            <div class="setting-row">
               <span>
                 {t("settings.zoom")}
                 <br />
                 <small class="dim">{t("settings.zoomHint")}</small>
               </span>
               <span class="row zoom-control">
-                <button type="button" class="secondary small-button" title={t("settings.zoomOut")} disabled={settings.zoom <= ZOOM_MIN} onClick={zoomOut}>
+                <button type="button" class="secondary small-button" title={t("settings.zoomOut")} aria-label={t("settings.zoomOut")} disabled={settings.zoom <= ZOOM_MIN} onClick={zoomOut}>
                   −
                 </button>
                 <button type="button" class="quiet" title={t("settings.zoomReset")} onClick={zoomReset}>
                   {Math.round(settings.zoom * 100)}%
                 </button>
-                <button type="button" class="secondary small-button" title={t("settings.zoomIn")} disabled={settings.zoom >= ZOOM_MAX} onClick={zoomIn}>
+                <button type="button" class="secondary small-button" title={t("settings.zoomIn")} aria-label={t("settings.zoomIn")} disabled={settings.zoom >= ZOOM_MAX} onClick={zoomIn}>
                   +
                 </button>
               </span>
-            </label>
+            </div>
             <For each={FONTS}>
               {(font) => (
                 <div class="font-setting">
