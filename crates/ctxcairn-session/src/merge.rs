@@ -17,8 +17,23 @@ use crate::remote::{classify, finish};
 use crate::session::Session;
 use crate::work::{Before, Extra, blob, record, record_with, runner};
 
-/// Length of conflict marker lines. Long, so a `<<<<<<<` in the content isn't confused with one.
+/// Shortest length of conflict marker lines. Long, so a `<<<<<<<` in the content isn't confused with one; longer still
+/// when the content has lines starting with that many (see [`marker_size`]).
 const MARKER: usize = 13;
+
+/// A marker length no line of `texts` starts with: longer than the longest run of `<`, `|`, `=`, or `>` that starts one.
+fn marker_size(texts: &[&[u8]]) -> usize {
+    let longest = texts
+        .iter()
+        .flat_map(|text| text.split(|&c| c == b'\n'))
+        .filter_map(|line| {
+            let first = *line.first()?;
+            matches!(first, b'<' | b'|' | b'=' | b'>').then(|| line.iter().take_while(|&&c| c == first).count())
+        })
+        .max()
+        .unwrap_or(0);
+    MARKER.max(longest + 1)
+}
 /// Files larger than this aren't split into segments. Only picking one side whole works.
 const MAX_EDITABLE: usize = 1024 * 1024;
 
@@ -265,13 +280,18 @@ fn pieces(session: &Session, git: &Git, stages: &Stages) -> Api<Vec<Piece>> {
         Ok(path.to_string_lossy().into_owned())
     };
     let (ours, base, theirs) = (file("ours", &stages.ours)?, file("base", &stages.base)?, file("theirs", &stages.theirs)?);
-    let size = format!("--marker-size={MARKER}");
-    // The exit code is the number of conflicts (nonzero is not a failure).
-    let (_, out) = git
+    let marker_len = marker_size(&[stages.ours.as_deref().unwrap_or_default(), stages.base.as_deref().unwrap_or_default(), stages.theirs.as_deref().unwrap_or_default()]);
+    let size = format!("--marker-size={marker_len}");
+    // The exit code is the number of conflicts, up to 127 (nonzero is not a failure); above that, or none (a signal),
+    // git failed and what it printed is not the merged file.
+    let (code, out) = git
         .run_raw(&["merge-file", "-p", "--diff3", &size, &ours, &base, &theirs], None)
         .map_err(classify)?;
+    if !code.is_some_and(|c| (0..=127).contains(&c)) {
+        return Err(ApiError::new("git", format!("git merge-file failed: {}", out.stderr.trim())));
+    }
 
-    let marker = |c: u8| vec![c; MARKER];
+    let marker = |c: u8| vec![c; marker_len];
     let (start, middle, split, end) = (marker(b'<'), marker(b'|'), marker(b'='), marker(b'>'));
     let mut list = Vec::new();
     let mut plain = Vec::new();
@@ -302,6 +322,10 @@ fn pieces(session: &Session, git: &Git, stages: &Stages) -> Api<Vec<Piece>> {
             2 => b.extend_from_slice(line),
             _ => t.extend_from_slice(line),
         }
+    }
+    // A conflict left open at the end would drop what follows its start; refuse rather than save a shortened file.
+    if zone != 0 {
+        return Err(ApiError::new("git", "the merged text ends inside a conflict".to_owned()));
     }
     if !plain.is_empty() {
         list.push(Piece::Text(plain));
@@ -408,8 +432,17 @@ pub fn conflict_resolve(session: &Session, input: ResolveIn) -> Api<Value> {
                         if crlf {
                             written = written.replace('\n', "\r\n");
                         }
+                        // As saving a file does: an encoding with no write path (UTF-16), or characters it can't hold,
+                        // refuse rather than put in other bytes or `&#...;` in their place.
                         let encoder = encoding_for(encoding);
-                        result.extend_from_slice(&encoder.encode(&written).0);
+                        if encoder.output_encoding() != encoder {
+                            return Err(ApiError::new("encoding", format!("text can't be written in {}; choose a side instead", encoder.name())));
+                        }
+                        let (bytes, _, lossy) = encoder.encode(&written);
+                        if lossy {
+                            return Err(ApiError::new("encoding", format!("some characters cannot be written in {}; nothing was saved", encoder.name())));
+                        }
+                        result.extend_from_slice(&bytes);
                     }
                     other => return Err(ApiError::new("bad-request", format!("unknown choice: {other}"))),
                 }

@@ -346,3 +346,18 @@ fn conflicts_read_at_the_same_time_keep_their_own_contents() {
     });
     assert!(!r.fixture.dir.join(".git/ctxcairn/tmp").read_dir().is_ok_and(|mut d| d.next().is_some()), "temporary files are removed");
 }
+
+#[test]
+fn content_with_marker_like_lines_is_resolved_whole() {
+    // A file whose own lines look like the markers asked of git: a resolution keeps everything after them.
+    let marks = "<<<<<<<<<<<<< not a conflict\n||||||||||||| nor this\n============= nor this\n>>>>>>>>>>>>> nor this\n";
+    let base = format!("{BASE}{marks}tail\n");
+    let r = open("m-marker-lines");
+    r.commit_here("digits.txt", &base, "base with marker-like lines");
+    r.commit_on("side", "digits.txt", &base.replace("five", "FIVE-side"), "side: five");
+    r.commit_here("digits.txt", &base.replace("five", "FIVE-main"), "main: five");
+    r.call("merge", json!({ "name": "side" })).unwrap();
+    let file = r.call("conflict_file", json!({ "path": "digits.txt" })).unwrap();
+    r.call("conflict_resolve", json!({ "path": "digits.txt", "token": file["token"], "choices": [{ "pick": "ours" }] })).unwrap();
+    assert_eq!(r.read("digits.txt"), base.replace("five", "FIVE-main"));
+}
