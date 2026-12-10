@@ -69,7 +69,11 @@
   --font: var(--font-pick,) -apple-system, "Segoe UI", var(--cjk), system-ui, sans-serif;
   --text: var(--text-pick,) -apple-system, "Segoe UI", var(--cjk), system-ui, sans-serif;
   --mono: var(--mono-pick,) ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, var(--cjk), monospace;
-  /* Weights of the three fonts and their emphasis, as at the "Regular" setting. Settings replace them (settings.ts). */
+}
+
+/* Weights of the three fonts and their emphasis, as at the "Regular" setting. Settings replace them on the root
+   (settings.ts); declared on the root only, so an element with a `lang` inherits them rather than resetting them. */
+:root {
   --font-w: 400;
   --font-w-medium: 500;
   --font-w-bold: 600;
@@ -956,7 +960,7 @@ button.link:active:not(:disabled),
 }
 
 .sidebar .worktrees li.head .worktree-branch {
-  font-weight: var(--font-w);
+  font-weight: var(--mono-w);
 }
 
 /* ── Commit details ─────────────────────────────── */
