@@ -29,6 +29,11 @@ function shownTop(): HTMLElement | undefined {
   return undefined;
 }
 
+/** Whether any modal dialog is currently visible on screen. */
+export function hasVisibleModal(): boolean {
+  return !!shownTop();
+}
+
 function onKey(e: KeyboardEvent) {
   const el = shownTop();
   if (!el || e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;

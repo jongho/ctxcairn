@@ -400,14 +400,26 @@ export default function Repos(props: {
     } else if (e.key === "Enter" && !composing(e)) {
       const pick = at() >= 0 ? list[at()] : query().trim() ? list[firstDirectMatch(query().trim())] : undefined;
       if (pick) activate(pick);
-    } else if (e.key === "Escape") props.onClose();
-    else return;
+    } else return;
     e.preventDefault();
   }
 
   return (
-    <div class="overlay" onClick={props.onClose}>
-      <div ref={(e) => ((dialogBox = e), modal(e))} class="dialog repos" role="dialog" aria-label={t("repos.title")} onClick={(e) => e.stopPropagation()}>
+    <div class="overlay" onClick={() => !busy() && props.onClose()}>
+      <div
+        ref={(e) => ((dialogBox = e), modal(e))}
+        class="dialog repos"
+        role="dialog"
+        aria-label={t("repos.title")}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!busy()) props.onClose();
+          }
+        }}
+      >
         <input
           ref={box}
           class="repos-search"
@@ -617,6 +629,7 @@ export default function Repos(props: {
                               type="button"
                               class="repo-remove"
                               title={t("repos.remove")}
+                              aria-label={t("repos.remove")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 remove(repo.path);
@@ -698,8 +711,8 @@ export default function Repos(props: {
             value={adding()}
             onInput={(e) => setAdding(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !composing(e)) void add(adding());
-              e.stopPropagation();
+              if (e.key === "Enter" && !composing(e) && !busy() && adding().trim()) void add(adding());
+              if (e.key !== "Escape") e.stopPropagation();
             }}
             spellcheck={false}
           />
@@ -725,7 +738,10 @@ export default function Repos(props: {
             placeholder={t("repos.clonePlaceholder")}
             value={cloneUrl()}
             onInput={(e) => setCloneUrl(e.currentTarget.value)}
-            onKeyDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !composing(e) && !busy() && cloneUrl().trim()) void clone();
+              if (e.key !== "Escape") e.stopPropagation();
+            }}
             spellcheck={false}
           />
           <Show
@@ -744,7 +760,12 @@ export default function Repos(props: {
         <Show when={note()}>
           <p class="dim repos-note">{note()}</p>
         </Show>
-        <p class="dim repos-foot">{t("repos.foot")}</p>
+        <div class="repos-foot-row">
+          <p class="dim repos-foot">{t("repos.foot")}</p>
+          <button type="button" class="secondary small-button" disabled={!!busy()} onClick={props.onClose}>
+            {t("settings.close")}
+          </button>
+        </div>
       </div>
     </div>
   );

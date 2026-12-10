@@ -166,6 +166,7 @@ export default function FileView(props: Props) {
         if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && shortcutKey(e) === "f") {
           openFind();
           e.preventDefault();
+          e.stopPropagation();
         }
       }}
     >

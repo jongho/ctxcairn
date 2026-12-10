@@ -295,10 +295,11 @@ export default function DiffView(props: Props) {
     <div
       class="viewer"
       onKeyDown={(e) => {
-        if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === "f") {
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && shortcutKey(e) === "f") {
           findBox?.focus();
           findBox?.select();
           e.preventDefault();
+          e.stopPropagation();
         }
       }}
     >
@@ -330,11 +331,11 @@ export default function DiffView(props: Props) {
                 when={w().staged}
                 fallback={
                   <>
-                    <button disabled={busy()} onClick={() => apply("stage", pickedLines())}>
+                    <button class="small-button" disabled={busy()} onClick={() => apply("stage", pickedLines())}>
                       {t("work.stageLines", { count: picked().size })}
                     </button>
                     <button
-                      class="secondary"
+                      class="secondary small-button danger-text"
                       disabled={busy() || untracked()}
                       title={untracked() ? t("work.discardUntrackedLines") : undefined}
                       onClick={() => apply("discard", pickedLines())}
@@ -344,7 +345,7 @@ export default function DiffView(props: Props) {
                   </>
                 }
               >
-                <button disabled={busy()} onClick={() => apply("unstage", pickedLines())}>
+                <button class="small-button" disabled={busy()} onClick={() => apply("unstage", pickedLines())}>
                   {t("work.unstageLines", { count: picked().size })}
                 </button>
               </Show>

@@ -449,6 +449,7 @@ export default function PdfView(props: Props) {
             classList={{ on: findOpen() }}
             aria-pressed={findOpen()}
             title={withKey(t("file.pdfFind"), "findInEditor")}
+            aria-label={t("file.pdfFind")}
             {...shortcutAttrs("findInEditor")}
             onClick={() => (findOpen() ? closeFind() : openFind())}
           >

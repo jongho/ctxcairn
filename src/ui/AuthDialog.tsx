@@ -48,14 +48,15 @@ export default function AuthDialog(props: { request: AuthRequest; onDone: (answe
       <form
         ref={modal}
         class="dialog auth"
-        role="dialog"
-        aria-label={t("auth.title")}
+        role={kind() === "confirm" ? "alertdialog" : "dialog"}
+        aria-label={t(kind() === "confirm" ? "auth.confirmTitle" : "auth.title")}
         onSubmit={(e) => {
           e.preventDefault();
           if (ready()) void submit();
         }}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
+            e.preventDefault();
             e.stopPropagation();
             void cancel();
           }

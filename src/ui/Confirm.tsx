@@ -16,6 +16,8 @@ export interface ConfirmRequest {
   alt?: { label: string; run: () => void };
   /** Not irreversible. The action button isn't red. */
   safe?: boolean;
+  /** Informational dialog with a single dismiss button (no Cancel beside it). */
+  single?: boolean;
   run: () => void;
 }
 
@@ -23,7 +25,20 @@ export default function Confirm(props: { request: ConfirmRequest; onClose: () =>
   const shown = () => (props.request.items ?? []).slice(0, 12);
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div ref={modal} class="dialog" role="alertdialog" aria-label={props.request.title} onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={modal}
+        class="dialog"
+        role="alertdialog"
+        aria-label={props.request.title}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onClose();
+          }
+        }}
+      >
         <h2>{props.request.title}</h2>
         <p class="confirm-body">{props.request.body}</p>
         <Show when={shown().length > 0}>
@@ -38,9 +53,11 @@ export default function Confirm(props: { request: ConfirmRequest; onClose: () =>
           <p class="notice warn">{props.request.note}</p>
         </Show>
         <div class="row end">
-          <button class="secondary" onClick={props.onClose}>
-            {t("confirm.cancel")}
-          </button>
+          <Show when={!props.request.single}>
+            <button type="button" class="secondary" onClick={props.onClose}>
+              {t("confirm.cancel")}
+            </button>
+          </Show>
           <Show when={props.request.alt}>
             {(alt) => (
               <button

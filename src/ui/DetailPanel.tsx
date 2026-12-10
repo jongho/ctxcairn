@@ -108,7 +108,7 @@ export default function DetailPanel(props: Props) {
                     {d().committer.name} <span class="dim">{formatTime(d().committer.time)}</span>
                   </dd>
                 </Show>
-                <dt>id</dt>
+                <dt>{t("commit.id")}</dt>
                 <dd>
                   <code>{d().id.slice(0, 12)}</code>{" "}
                   <button class="quiet" onClick={copyId}>

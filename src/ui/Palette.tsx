@@ -35,13 +35,27 @@ export default function Palette(props: { commands: Command[]; onClose: () => voi
   });
 
   function run(command: Command | undefined) {
+    if (!command) return;
     props.onClose();
-    command?.run();
+    command.run();
   }
 
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div ref={modal} class="palette" role="dialog" aria-label={t("app.palette")} onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={modal}
+        class="palette"
+        role="dialog"
+        aria-label={t("app.palette")}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onClose();
+          }
+        }}
+      >
         <input
           ref={input}
           type="text"
@@ -52,8 +66,7 @@ export default function Palette(props: { commands: Command[]; onClose: () => voi
             setAt(0);
           }}
           onKeyDown={(e) => {
-            if (e.key === "Escape") props.onClose();
-            else if (e.key === "Enter") run(found()[at()]);
+            if (e.key === "Enter") run(found()[at()]);
             else if (e.key === "ArrowDown") setAt((i) => Math.max(0, Math.min(found().length - 1, i + 1)));
             else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
             else return;

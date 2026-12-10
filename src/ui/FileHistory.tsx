@@ -4,7 +4,7 @@
 
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { api, type FileCommit } from "../api";
-import { formatTime, t } from "../i18n";
+import { formatTime, t, type MessageKey } from "../i18n";
 import { copyText } from "./ContextMenu";
 import DiffView from "./DiffView";
 import FileView from "./FileView";
@@ -74,7 +74,6 @@ export default function FileHistory(props: Props) {
     else if (e.key === "PageUp") move(-10);
     else if (e.key === "Home") move(-commits().length);
     else if (e.key === "End") move(commits().length);
-    else if (e.key === "Escape") props.onClose();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -82,7 +81,20 @@ export default function FileHistory(props: Props) {
 
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div ref={modal} class="dialog file-history" role="dialog" aria-label={t("fh.title")} onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={modal}
+        class="dialog file-history"
+        role="dialog"
+        aria-label={t("fh.title")}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onClose();
+          }
+        }}
+      >
         <header class="fh-head">
           <h2>{t("fh.title")}</h2>
           <span class="fh-path" title={props.path}>
@@ -104,7 +116,9 @@ export default function FileHistory(props: Props) {
                   {(commit, i) => (
                     <div class="fh-row" classList={{ on: at() === i() }} data-index={i()} onClick={() => (setAt(i()), setWhole(false))}>
                       <div class="fh-subject" title={commit.subject}>
-                        <span class={`fh-status s-${commit.status}`}>{commit.status}</span>
+                        <span class={`fh-status s-${commit.status}`} title={t(`status.${commit.status}` as MessageKey)}>
+                          {commit.status}
+                        </span>
                         {commit.subject}
                       </div>
                       <div class="fh-meta dim">
@@ -130,7 +144,7 @@ export default function FileHistory(props: Props) {
             </Show>
           </div>
           <div class="fh-detail">
-            <Show when={picked()} fallback={<div class="empty dim">{loading() ? "" : t("fh.none")}</div>}>
+            <Show when={picked()} fallback={<div class="empty dim" />}>
               {(commit) => (
                 <>
                   <div class="fh-bar">
