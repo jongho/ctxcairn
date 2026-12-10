@@ -65,6 +65,8 @@ function onKey(e: KeyboardEvent) {
  */
 export function modal(el: HTMLElement) {
   el.setAttribute("aria-modal", "true");
+  // Keep clicks on empty space inside the dialog from dropping focus to the page so its own keys (e.g. Escape) still reach it.
+  if (!el.hasAttribute("tabindex")) el.tabIndex = -1;
   // Taken now, before the dialog is in the document and anything in it takes focus.
   const active = document.activeElement;
   const opener = active instanceof HTMLElement && active !== document.body ? active : undefined;
@@ -72,7 +74,6 @@ export function modal(el: HTMLElement) {
   open.push(el);
   queueMicrotask(() => {
     if (el.contains(document.activeElement)) return;
-    if (!el.hasAttribute("tabindex")) el.tabIndex = -1;
     el.focus({ preventScroll: true });
   });
   onCleanup(() => {
