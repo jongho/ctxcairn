@@ -452,7 +452,12 @@ export default function App() {
     if (s.kind === "folder") {
       setWork(undefined);
       setBranches(undefined);
-      if (await api.checkRepo(s.session).catch(() => false)) void becameRepo(s.path);
+      const repo = await api.checkRepo(s.session).catch(() => false);
+      // Another folder or repository opened meanwhile: this one isn't to be reopened.
+      if (summary()?.session !== s.session) return;
+      if (repo) void becameRepo(s.path);
+      // The folder watch reports files coming and going, not edits: open tabs are read again here, on coming back.
+      else setWorkRev((r) => r + 1);
       return;
     }
     // Answers that come after another repository was opened belong to the one left; they change nothing now.
@@ -492,7 +497,14 @@ export default function App() {
     if (!s) return;
     const before = trail();
     setTrail([...before, { path: s.path, name: s.name }]);
-    if (!(await open(`${s.path.replace(/[\\/]+$/, "")}/${rel.replace(/\/+$/, "")}`, { register: false, keepTrail: true }))) setTrail(before);
+    // Put back only on failure: an open overtaken by another leaves the trail to that one.
+    if ((await open(`${s.path.replace(/[\\/]+$/, "")}/${rel.replace(/\/+$/, "")}`, { register: false, keepTrail: true })) === false) setTrail(before);
+  }
+
+  /// A repository inside became ignored: the overview and the count read it again.
+  function nestedIgnored() {
+    setNestedRev((n) => n + 1);
+    void countNested();
   }
 
   /// Checks out a submodule not checked out yet, with progress and Cancel as a fetch has.
@@ -508,7 +520,7 @@ export default function App() {
     const target = before[at];
     if (!target) return;
     setTrail(before.slice(0, at));
-    if (!(await open(target.path, { register: false, keepTrail: true }))) setTrail(before);
+    if ((await open(target.path, { register: false, keepTrail: true })) === false) setTrail(before);
   }
 
   /// The menu of the "Repositories inside" button: back out along the trail, or into one inside.
@@ -549,6 +561,7 @@ export default function App() {
           onClick={async () => {
             try {
               adoptWork(await api.ignoreNested(sessionId()!, p.path));
+              nestedIgnored();
             } catch (e) {
               fail(e);
             }
@@ -619,10 +632,15 @@ export default function App() {
   /// Opens a repository, worktree, or a folder git doesn't manage. Returns whether it opened.
   /// `register: false` leaves the repository list alone (a repository only looked into, from the one around it).
   /// `keepTrail` keeps the way back to the repositories around it.
-  async function open(target: string, opts: { asFolder?: boolean; register?: boolean; keepTrail?: boolean } = {}): Promise<boolean> {
+  /// Counts opens: one overtaken by a later (a slow repository, then a quick one) leaves the screen to the later.
+  let openSeq = 0;
+  /// Opens a repository or folder. `undefined` when another open overtook this one: neither done nor failed.
+  async function open(target: string, opts: { asFolder?: boolean; register?: boolean; keepTrail?: boolean } = {}): Promise<boolean | undefined> {
     if (!target.trim()) return false;
+    const seq = ++openSeq;
     // Save the text being edited before leaving. Going to another repository closes edit-mode tabs.
     if (!(await flushEdits())) return false;
+    if (seq !== openSeq) return undefined;
     restoring = undefined;
     setBusy(true);
     setError("");
@@ -641,6 +659,7 @@ export default function App() {
       }
       const entry = settings.repos.find((r) => r.path === target.trim());
       const next = await api.openRepo(target.trim(), opts.asFolder ?? entry?.asFolder ?? false);
+      if (seq !== openSeq) return undefined;
       const view = leaving?.path === next.path ? undefined : views.get(next.path);
       batch(() => {
         setSummary(next);
@@ -723,10 +742,11 @@ export default function App() {
       setSwitchMs(performance.now() - started);
       return true;
     } catch (e) {
+      if (seq !== openSeq) return undefined;
       fail(e);
       return false;
     } finally {
-      setBusy(false);
+      if (seq === openSeq) setBusy(false);
     }
   }
 
@@ -765,8 +785,8 @@ export default function App() {
   async function folderMade(path: string, repo: boolean, parent: string, initError?: unknown) {
     setNewFolder(false);
     setSettings("lastParent", parent);
-    await open(path, { asFolder: false });
-    if (repo) setSettings("mode", "git");
+    // Git mode only for the new repository: if it didn't open, the screen is still the one before.
+    if ((await open(path, { asFolder: false })) && repo) setSettings("mode", "git");
     if (initError !== undefined) fail(initError);
   }
 
@@ -775,7 +795,8 @@ export default function App() {
   async function openEntry(target: string) {
     // Saved first, apart from opening: a save that fails stops here, and must not count as the worktree being gone.
     if (!(await flushEdits())) return;
-    if (await open(target)) return;
+    // Overtaken by another open (`undefined`) is not the worktree being gone either.
+    if ((await open(target)) !== false) return;
     const owner = settings.repos.find((r) => r.lastWorktree === target);
     if (!owner) return;
     setSettings("repos", (r) => r.path === owner.path, { lastWorktree: undefined });
@@ -1836,11 +1857,16 @@ export default function App() {
     window.addEventListener("keydown", blockBrowserKeys, true);
     window.addEventListener("keydown", onKey);
     // In the Mac app, the app menu's "Settings…" receives ⌘, first. When it comes from the menu, open (don't toggle closed).
+    // The Mac app menu takes ⌘, and ⌘W before the page does, so the guard for an open dialog is repeated here: neither
+    // reaches past one to the screen behind.
     const stopMenu = onOpenSettings(() => {
+      if (hasVisibleModal() && !showSettings()) return;
       refreshRemembered();
       setShowSettings(true);
     });
-    const stopClose = onCloseTab(closeCurrent);
+    const stopClose = onCloseTab(() => {
+      if (!hasVisibleModal()) closeCurrent();
+    });
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     // Unsaved edits are written as drafts before the window closes or is left, not only when their timer fires.
@@ -2178,7 +2204,7 @@ export default function App() {
               when={!isFolder()}
               fallback={
                 <NoRepo onOpenOther={() => setShowRepos(true)} onInit={() => setInitFor(s().path)}>
-                  <NestedRepos session={s().session} root={s().path} variant="overview" rev={nestedRev()} onOpen={(rel) => void openNested(rel)} />
+                  <NestedRepos session={s().session} root={s().path} variant="overview" rev={nestedRev()} shown={settings.mode === "git"} onOpen={(rel) => void openNested(rel)} />
                 </NoRepo>
               }
             >
@@ -2499,6 +2525,7 @@ export default function App() {
                             onSelect={(f) => batch(() => (setWorkFile(f), setBottomClosed(false)))}
                             onOpenInEdit={openInEdit}
                             onOpenNested={openNested}
+                            onNestedIgnored={nestedIgnored}
                             onStatus={adoptWork}
                             onCommitted={async () => {
                               // Swap in the graph so the new commit is at the top.
@@ -2691,19 +2718,6 @@ export default function App() {
         <Palette commands={commands} onClose={() => setPalette(false)} />
       </Show>
       <Show when={menu()}>{(request) => <ContextMenu request={request()} onClose={() => setMenu(undefined)} />}</Show>
-      {/* Keyed: the next prompt gets a fresh dialog, never the previous one's name, password, or checkbox. */}
-      <Show when={authQueue()[0]} keyed>
-        {(request) => (
-          <AuthDialog
-            request={request}
-            onDone={() => {
-              setAuthQueue((queue) => queue.filter((q) => q.id !== request.id));
-              refreshRemembered();
-            }}
-          />
-        )}
-      </Show>
-      <Show when={confirming()}>{(request) => <Confirm request={request()} onClose={() => setConfirming(undefined)} />}</Show>
       <Show when={showBranches() && branches() && summary()}>
         <BranchSwitch
           branches={branches()!}
@@ -2763,8 +2777,9 @@ export default function App() {
           onError={fail}
         />
       </Show>
-      <Show when={initFor()}>
-        {(path) => <InitRepo path={path()} onDone={(r) => void initDone(r)} onError={fail} onClose={() => setInitFor(undefined)} />}
+      {/* Keyed: another folder gets a fresh dialog, not this one's preview. */}
+      <Show when={initFor()} keyed>
+        {(path) => <InitRepo path={path} onDone={initDone} onError={fail} onClose={() => setInitFor(undefined)} />}
       </Show>
       <Show when={newFolder()}>
         <NewFolder
@@ -3282,6 +3297,21 @@ export default function App() {
             </div>
           </div>
         </div>
+      </Show>
+      {/* Last, so they stand over the dialog that asked for them (Settings, Repos, History): overlays share one layer,
+          and the later one is drawn on top. A sign-in prompt can come while a confirmation is open, so it goes last. */}
+      <Show when={confirming()}>{(request) => <Confirm request={request()} onClose={() => setConfirming(undefined)} />}</Show>
+      {/* Keyed: the next prompt gets a fresh dialog, never the previous one's name, password, or checkbox. */}
+      <Show when={authQueue()[0]} keyed>
+        {(request) => (
+          <AuthDialog
+            request={request}
+            onDone={() => {
+              setAuthQueue((queue) => queue.filter((q) => q.id !== request.id));
+              refreshRemembered();
+            }}
+          />
+        )}
       </Show>
     </div>
   );

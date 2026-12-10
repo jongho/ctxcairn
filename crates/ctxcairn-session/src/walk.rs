@@ -19,6 +19,33 @@ use crate::dto::{GrepHit, GrepResult};
 /// A walker over `dir` (inside `root`) that skips what `.gitignore` excludes.
 pub(crate) fn walker(root: &Path, dir: &Path) -> WalkBuilder {
     let root = root.to_owned();
+    // The walk reads `.gitignore` files from `dir` down; those of the folders from the top to above `dir` are read
+    // here, deepest first, and judge what the walk's own don't exclude.
+    let above: Vec<Gitignore> = match dir.strip_prefix(&root) {
+        Ok(rest) if !rest.as_os_str().is_empty() => {
+            let mut level = root.clone();
+            let mut levels = vec![level.clone()];
+            let mut parts: Vec<_> = rest.components().collect();
+            parts.pop();
+            for part in parts {
+                level.push(part);
+                levels.push(level.clone());
+            }
+            levels
+                .into_iter()
+                .rev()
+                .filter_map(|level| {
+                    let file = level.join(".gitignore");
+                    file.is_file().then(|| {
+                        let mut builder = GitignoreBuilder::new(&level);
+                        builder.add(&file);
+                        builder.build().ok()
+                    })?
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
     let mut builder = WalkBuilder::new(dir);
     // Global excludes are matched relative to this; by default it is the process's current folder.
     builder.current_dir(root.clone());
@@ -38,11 +65,17 @@ pub(crate) fn walker(root: &Path, dir: &Path) -> WalkBuilder {
                 return false;
             }
             // A folder below the top that holds a repository of its own belongs to that repository.
-            let nested = entry.depth() > 0
-                && entry.file_type().is_some_and(|t| t.is_dir())
-                && entry.path() != root
-                && entry.path().join(".git").exists();
-            !nested
+            let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+            let nested = entry.depth() > 0 && is_dir && entry.path() != root && entry.path().join(".git").exists();
+            if nested {
+                return false;
+            }
+            let excluded_above = entry.depth() > 0
+                && above.iter().find_map(|rules| {
+                    let found = rules.matched(entry.path(), is_dir);
+                    (found.is_ignore() || found.is_whitelist()).then(|| found.is_ignore())
+                }) == Some(true);
+            !excluded_above
         });
     builder
 }
@@ -123,8 +156,13 @@ pub(crate) fn names(root: &Path, max: usize, budget: Duration) -> (Vec<String>, 
 
 /// Folders `.gitignore` doesn't exclude, top first, for the watcher. At most `max`; the flag says some were left out.
 pub(crate) fn folders(root: &Path, max: usize) -> (Vec<PathBuf>, bool) {
+    folders_in(root, root, max)
+}
+
+/// Every folder under `dir` (inside `root`, `dir` too) that `.gitignore` at any level from `root` doesn't exclude.
+pub(crate) fn folders_in(root: &Path, dir: &Path, max: usize) -> (Vec<PathBuf>, bool) {
     let mut out = Vec::new();
-    for entry in walker(root, root).build().flatten() {
+    for entry in walker(root, dir).build().flatten() {
         if entry.file_type().is_some_and(|t| t.is_dir()) {
             if out.len() >= max {
                 return (out, true);
@@ -258,6 +296,22 @@ fn finish(hits: Mutex<Vec<GrepHit>>, full: AtomicBool, options: &GrepOptions) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_walk_below_the_top_keeps_the_rules_above_it() {
+        let root = std::env::temp_dir().join(format!("ctxcairn-walk-above-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["app/node_modules/x", "app/src", "app/web/dist"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
+        std::fs::write(root.join("app/.gitignore"), "/web/dist/\n").unwrap();
+        let (found, _) = folders_in(&root, &root.join("app/web"), 100);
+        assert_eq!(found, vec![root.join("app/web")]);
+        let (found, _) = folders_in(&root, &root.join("app"), 100);
+        assert_eq!(found, vec![root.join("app"), root.join("app/src"), root.join("app/web")]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn nothing_comes_back_from_inside_an_excluded_folder() {

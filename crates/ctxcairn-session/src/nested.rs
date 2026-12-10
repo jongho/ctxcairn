@@ -141,7 +141,27 @@ pub(crate) fn containing(w: &Workdir, rel: &str) -> Option<NestedRepo> {
     if rel.is_empty() {
         return None;
     }
-    list(w).into_iter().find(|n| rel == n.path || rel.starts_with(&format!("{}/", n.path)))
+    list(w).into_iter().find(|n| rel_within(&rel, &n.path))
+}
+
+/// Whether the file system tells names apart only by case where they differ in it: not on Windows and macOS (by
+/// default), where `Libs/Foo` is `libs/foo`. Guards compare as it does, so another spelling doesn't get past them.
+const FOLDS_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
+/// `/`-separated `rel` is `base`, or inside it, as the file system compares names.
+pub(crate) fn rel_within(rel: &str, base: &str) -> bool {
+    let (rel, base) = if FOLDS_CASE { (rel.to_lowercase(), base.to_lowercase()) } else { (rel.to_owned(), base.to_owned()) };
+    rel == base || rel.starts_with(&format!("{base}/"))
+}
+
+/// `path` is `base`, or inside it, as the file system compares names.
+pub(crate) fn path_within(path: &std::path::Path, base: &std::path::Path) -> bool {
+    if !FOLDS_CASE {
+        return path.starts_with(base);
+    }
+    let fold = |p: &std::path::Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    let (path, base) = (fold(path), fold(base));
+    path.len() >= base.len() && path[..base.len()] == base[..]
 }
 
 /// Normalizes a relative path (`./`, duplicate slashes, and on Windows `\`) into `/`-separated form for prefix
@@ -161,9 +181,14 @@ pub(crate) fn watch_open_files(w: &Workdir, session: u32, rels: &[String], emit:
         if containing(w, rel).is_none() {
             continue;
         }
-        let full = root.join(rel);
+        // Checked as any path asked for is (`..`, a link out of the folder): only what is inside gets watched.
+        let Ok(full) = crate::edit::inside(w, rel) else { continue };
         let (Some(dir), Some(name)) = (full.parent(), full.file_name()) else { continue };
-        files.entry(crate::edit::real(dir)).or_default().push((name.to_owned(), rel.clone()));
+        let dir = crate::edit::real(dir);
+        if !dir.starts_with(&root) {
+            continue;
+        }
+        files.entry(dir).or_default().push((name.to_owned(), rel.clone()));
     }
     let mut slot = w.nested.open_files.lock().unwrap_or_else(|e| e.into_inner());
     *slot = watch_names(files, move |paths| emit(crate::session::Event::OpenFilesChanged { session, paths }));

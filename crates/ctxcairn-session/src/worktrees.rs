@@ -388,11 +388,16 @@ fn ignore_inside(session: &Session, main: &Path) -> std::io::Result<()> {
     }
     let file = session.common.join("info").join("exclude");
     std::fs::create_dir_all(file.parent().unwrap_or(&session.common))?;
-    let mut text = std::fs::read_to_string(&file).unwrap_or_default();
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    // As bytes: a file in another encoding is kept as it is, not replaced. Only a missing one starts empty.
+    let mut text = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.push(b'\n');
     }
-    text.push_str(&format!("/{INSIDE}/\n"));
+    text.extend_from_slice(format!("/{INSIDE}/\n").as_bytes());
     std::fs::write(&file, text)
 }
 

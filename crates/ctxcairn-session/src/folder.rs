@@ -171,7 +171,8 @@ impl FolderSession {
             for dir in paths.iter().filter_map(|p| folder_itself(&top, p, &event.kind)) {
                 let _ = tx.send(Signal::Dir(dir));
             }
-            for path in paths.iter().filter(|p| p.is_dir()) {
+            // A link to a folder is not followed: what it points to may be anywhere, outside the folder too.
+            for path in paths.iter().filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir())) {
                 let _ = tx.send(Signal::NewFolder((*path).clone()));
             }
         };
@@ -252,7 +253,9 @@ impl FolderSession {
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(watcher) = slot.as_mut() {
                         watched.retain(|d| {
+                            // Gone, or moved out of the folder: on Linux the watch would follow the folder there.
                             if !d.is_dir() {
+                                let _ = watcher.unwatch(d);
                                 return false;
                             }
                             let drop_watch = nested.iter().any(|n| d.starts_with(n) && d != n) || unwatch_ignored.iter().any(|u| d == u);
@@ -270,13 +273,19 @@ impl FolderSession {
                 if !new_folders.is_empty() {
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(watcher) = slot.as_mut() {
-                        watched.retain(|d| d.is_dir());
+                        watched.retain(|d| {
+                            let here = d.is_dir();
+                            if !here {
+                                let _ = watcher.unwatch(d);
+                            }
+                            here
+                        });
                         for folder in new_folders {
                             let rel = folder.strip_prefix(&root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
                             if rel.is_empty() || !crate::walk::ignored(&root, std::slice::from_ref(&rel)).is_empty() {
                                 continue;
                             }
-                            for dir in crate::walk::folders(&folder, MAX_WATCHED).0 {
+                            for dir in crate::walk::folders_in(&root, &folder, MAX_WATCHED).0 {
                                 if watched.contains(&dir) || nested.iter().any(|n| dir.starts_with(n)) {
                                     continue;
                                 }

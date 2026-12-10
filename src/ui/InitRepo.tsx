@@ -1,7 +1,7 @@
 // "Make a Git repository" dialog. Reads what the folder holds first, then suggests a .gitignore, flags files better
 // kept out, and offers a first commit when nothing stands in the way.
 
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { api, type InitPreview, type InitResult } from "../api";
 import { formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import { copyText } from "./ContextMenu";
@@ -13,7 +13,7 @@ const TEMPLATES = ["os", "node", "rust", "python", "go", "java", "dotnet", "edit
 /** Places that need the user to confirm before anything is made. */
 const DANGEROUS = ["home", "root", "system"];
 
-export default function InitRepo(props: { path: string; onDone: (result: InitResult) => void; onError: (e: unknown) => void; onClose: () => void }) {
+export default function InitRepo(props: { path: string; onDone: (result: InitResult) => Promise<void>; onError: (e: unknown) => void; onClose: () => void }) {
   const [preview, setPreview] = createSignal<InitPreview>();
   const [branch, setBranch] = createSignal("");
   const [templates, setTemplates] = createSignal<string[]>([]);
@@ -29,15 +29,20 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
   const [placeOk, setPlaceOk] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
 
+  // Closed before the preview came: its answer, or its failure, is no longer this dialog's to act on.
+  let disposed = false;
+  onCleanup(() => (disposed = true));
   onMount(async () => {
     try {
       const p = await api.initPreview(props.path);
+      if (disposed) return;
       setPreview(p);
       setBranch(p.defaultBranch);
       setTemplates(p.templates);
       setKeepOut(p.risky.map((r) => r.path));
       setFirstCommit(p.firstCommit);
     } catch (e) {
+      if (disposed) return;
       props.onError(e);
       props.onClose();
     }
@@ -74,7 +79,8 @@ export default function InitRepo(props: { path: string; onDone: (result: InitRes
         firstCommit: firstCommit() ? { message: message().trim() } : null,
         remote: remote().trim() || null,
       });
-      props.onDone(result);
+      // Busy until the repository has opened, so the dialog can't be closed or run again halfway.
+      await props.onDone(result);
     } catch (e) {
       props.onError(e);
     } finally {

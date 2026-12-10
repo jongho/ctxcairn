@@ -64,6 +64,8 @@ export default function FileHistory(props: Props) {
   function move(delta: number) {
     const next = Math.max(0, Math.min(commits().length - 1, at() + delta));
     setAt(next);
+    // Keys keep the file view while stepping through, except onto the commit that deleted it: there is no file then.
+    if (commits()[next]?.status === "D") setWhole(false);
     list.querySelector(`[data-index="${next}"]`)?.scrollIntoView({ block: "nearest" });
   }
 

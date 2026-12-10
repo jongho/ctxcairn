@@ -6,6 +6,7 @@ import { type MessageKey, t } from "../i18n";
 import Icon, { type IconName } from "./Icon";
 import { followCursor } from "./followCursor";
 import { modal } from "./dialogFocus";
+import { composing } from "../ime";
 
 export interface Command {
   title: MessageKey;
@@ -66,7 +67,7 @@ export default function Palette(props: { commands: Command[]; onClose: () => voi
             setAt(0);
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter") run(found()[at()]);
+            if (e.key === "Enter" && !composing(e)) run(found()[at()]);
             else if (e.key === "ArrowDown") setAt((i) => Math.max(0, Math.min(found().length - 1, i + 1)));
             else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
             else return;

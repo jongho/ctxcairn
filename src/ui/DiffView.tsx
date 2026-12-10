@@ -512,7 +512,8 @@ export function DiffNotice(p: { diff: FileDiffDto; onExpand: () => void }) {
           <div>{submoduleSummary(p.diff)}</div>
           <Show when={p.diff.submoduleOld || p.diff.submoduleNew}>
             <div class="submodule-ids">
-              {p.diff.submoduleOld?.slice(0, 10) ?? "—"} → {p.diff.submoduleNew?.slice(0, 10) ?? t("diff.submoduleNotCheckedOut")}
+              {/* Removed: no commit after. Otherwise none after means the working folder has nothing checked out. */}
+              {p.diff.submoduleOld?.slice(0, 10) ?? "—"} → {p.diff.submoduleNew?.slice(0, 10) ?? (p.diff.status === "D" ? "—" : t("diff.submoduleNotCheckedOut"))}
             </div>
           </Show>
         </div>

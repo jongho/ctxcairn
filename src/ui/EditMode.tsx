@@ -934,8 +934,11 @@ export default function EditMode(props: Props) {
     const x = tabs.find((y) => y.path === path);
     if (!x) return;
     const live = path === shownPath && editor ? editor.state.doc.toString() : textOf(path);
+    const session = props.session;
     try {
-      const got = await api.lineMarks(props.session, { path, text: live ?? null, encoding: x.file?.encoding ?? "" });
+      const got = await api.lineMarks(session, { path, text: live ?? null, encoding: x.file?.encoding ?? "" });
+      // Another repository opened meanwhile, maybe with a file at the same path.
+      if (session !== props.session) return;
       // A new file is all added lines. Instead of marking each line, show a single strip in the scroll area.
       const lines = live != null ? live.split("\n").length - (live.endsWith("\n") ? 1 : 0) : (x.markLines ?? 0);
       const list = got.state === "new" ? [{ line: 1, kind: "add" }, ...(lines > 1 ? [{ line: lines, kind: "add" }] : [])] : got.marks;
@@ -1005,25 +1008,31 @@ export default function EditMode(props: Props) {
   async function loadTab(path: string) {
     const now = tabs.find((x) => x.path === path);
     if (!now) return;
+    // Answers for a repository left meanwhile are dropped: the next one may have a tab at the same path.
+    const session = props.session;
+    const left = () => session !== props.session;
     try {
-      const linkPromise = api.linkInfo(props.session, path);
+      const linkPromise = api.linkInfo(session, path);
       if (now.md) {
         // Fetch link info and rendered HTML in parallel so normal Markdown opens in one round-trip.
         // If the path turns out to be a symlink, the render result or error is discarded.
-        const renderPromise = api.mdRender(props.session, path).then(
+        const renderPromise = api.mdRender(session, path).then(
           (rendered) => ({ ok: true as const, rendered }),
           (err) => ({ ok: false as const, err }),
         );
         const link = await linkPromise;
+        if (left()) return;
         if (link) {
           patch(path, { link, mode: "view", rendered: undefined, backlinks: undefined, backlinksLoaded: undefined, file: undefined, loading: false });
           return;
         }
         const res = await renderPromise;
+        if (left()) return;
         if (!res.ok) throw res.err;
         patch(path, { link: undefined, rendered: res.rendered, loading: false });
       } else {
         const link = await linkPromise;
+        if (left()) return;
         if (link) {
           patch(path, { link, mode: "view", rendered: undefined, backlinks: undefined, backlinksLoaded: undefined, file: undefined, loading: false });
           return;
@@ -1043,21 +1052,23 @@ export default function EditMode(props: Props) {
         }
       }
     } catch (e) {
-      props.onError(e);
+      if (!left()) props.onError(e);
     } finally {
-      patch(path, { loading: false });
+      if (!left()) patch(path, { loading: false });
     }
-    void refreshMarks(path);
+    if (!left()) void refreshMarks(path);
   }
 
   /// Enters edit. Reads the text the first time. For files that can't be edited, shows the reason and stays in view.
   async function beginEdit(path: string, quiet = false, mode: ViewMode = "edit") {
     const now = tabs.find((x) => x.path === path);
     if (!now || now.link) return;
+    const session = props.session;
     try {
       let file = now.file;
       if (!file) {
-        file = await api.textRead(props.session, path);
+        file = await api.textRead(session, path);
+        if (session !== props.session) return;
         patch(path, { file, saved: file.text });
       }
       if (file.reason) {
@@ -1066,9 +1077,10 @@ export default function EditMode(props: Props) {
       }
       // Load the syntax before creating the editor. The editor starts with the syntax it was created with.
       await loadLanguage(path);
+      if (session !== props.session) return;
       patch(path, { mode });
     } catch (e) {
-      props.onError(e);
+      if (session === props.session) props.onError(e);
     }
   }
 
@@ -1149,6 +1161,18 @@ export default function EditMode(props: Props) {
       window.setTimeout(() => void writeDraft(path), DRAFT_MS),
     );
   }
+  // Turned on with edits already unsaved: they become drafts too, not only those typed from now on.
+  createEffect(
+    on(
+      () => settings.keepDrafts,
+      (keep) => {
+        if (keep) for (const x of tabs) if (x.dirty) scheduleDraft(x.path);
+      },
+      { defer: true },
+    ),
+  );
+  /// Draft writes under way, so a flush waits for them as well as for those not yet started.
+  const draftWrites = new Set<Promise<void>>();
 
   /// Keeps the tab's unsaved edits as its draft, or forgets the draft when nothing is unsaved anymore.
   async function writeDraft(path: string) {
@@ -1161,6 +1185,9 @@ export default function EditMode(props: Props) {
     const text = path === shownPath && editor ? editor.state.doc.toString() : textOf(path);
     if (text == null) return;
     const { file } = x;
+    let finished = () => {};
+    const writing = new Promise<void>((resolve) => (finished = resolve));
+    draftWrites.add(writing);
     try {
       const done = await api.draftSave(session, {
         path,
@@ -1175,6 +1202,9 @@ export default function EditMode(props: Props) {
       if (done.evicted > 0) props.onNotice(t("draft.evicted", { count: done.evicted }));
     } catch (e) {
       console.error("draft_save", e);
+    } finally {
+      draftWrites.delete(writing);
+      finished();
     }
   }
 
@@ -1185,22 +1215,24 @@ export default function EditMode(props: Props) {
   }
 
   async function flushDrafts() {
-    await Promise.all([...draftTimers.keys()].map((path) => writeDraft(path)));
+    await Promise.all([...[...draftTimers.keys()].map((path) => writeDraft(path)), ...draftWrites]);
   }
 
   /// Opens a file's draft from an earlier run: the file as it is now underneath, the draft's text on top (one undo
   /// brings the file back). If the file changed since the draft was made, it is flagged so saving asks first.
   async function restoreDraft(path: string, draft: Draft) {
+    const session = props.session;
     let file: TextFile;
     try {
-      file = await api.textRead(props.session, path);
+      file = await api.textRead(session, path);
     } catch (e) {
       // Deleted meanwhile: the draft is all there is. Saving creates the file again.
       if (!(e instanceof ApiError && e.code === "not-found")) throw e;
       file = { text: "", encoding: draft.encoding, eol: draft.eol, eolSource: "file", eolCounts: { crlf: 0, lf: 0, cr: 0 }, bom: draft.bom, token: "", size: 0, reason: "" };
     }
-    if (file.reason) return;
+    if (file.reason || session !== props.session) return;
     await loadLanguage(path);
+    if (session !== props.session) return;
     const external = draft.base !== file.token;
     // The stamp the draft was made against, so saving over a file changed since then is caught.
     const base = { ...file, encoding: draft.encoding, eol: draft.eol, bom: draft.bom, token: draft.base };
@@ -1217,9 +1249,10 @@ export default function EditMode(props: Props) {
   async function refreshPreview(path: string) {
     const text = path === shownPath && editor ? editor.state.doc.toString() : textOf(path);
     if (text == null) return;
+    const session = props.session;
     try {
-      const rendered = await api.mdPreview(props.session, text, isHtml(path));
-      if (tab()?.path === path) setPreview(rendered);
+      const rendered = await api.mdPreview(session, text, isHtml(path));
+      if (session === props.session && tab()?.path === path) setPreview(rendered);
     } catch (e) {
       console.error("md_preview", e);
     }
@@ -1345,8 +1378,11 @@ export default function EditMode(props: Props) {
 
   /// Rereads from disk and replaces the editor content with it. Text being edited is discarded (undo can bring it back).
   async function reload(path: string) {
+    const session = props.session;
     try {
-      const file = await api.textRead(props.session, path);
+      const file = await api.textRead(session, path);
+      // Another repository opened meanwhile: its draft and tab at this path are not this file's.
+      if (session !== props.session) return;
       dropDraft(path);
       patch(path, { file, saved: file.text, dirty: false, external: false, convert: undefined });
       const state = path === shownPath && editor ? editor.state : states.get(path);
@@ -1356,9 +1392,12 @@ export default function EditMode(props: Props) {
         else states.set(path, change.state);
       }
       const now = tabs.find((x) => x.path === path);
-      if (now?.md) patch(path, { rendered: await api.mdRender(props.session, path) });
+      if (now?.md) {
+        const rendered = await api.mdRender(session, path);
+        if (session === props.session) patch(path, { rendered });
+      }
     } catch (e) {
-      props.onError(e);
+      if (session === props.session) props.onError(e);
     }
   }
 
@@ -1521,10 +1560,11 @@ export default function EditMode(props: Props) {
       place = capture(x);
       if (x.md && x.file) {
         const live = liveText(x.path) ?? x.file.text;
-        void api.mdPreview(props.session, live, isHtml(x.path)).then(
+        const session = props.session;
+        void api.mdPreview(session, live, isHtml(x.path)).then(
           (rendered) => {
             const now = tabs.find((y) => y.path === x.path);
-            if (!now) return;
+            if (!now || session !== props.session) return;
             patch(x.path, {
               rendered: { ...rendered, token: now.rendered?.token ?? "", format: now.rendered?.format ?? null },
               mode: "view",
@@ -1803,8 +1843,11 @@ export default function EditMode(props: Props) {
     if (!quick()) return undefined;
     const q = quickText().trim();
     const usable = searchableRepos().sort((a, b) => b.path.length - a.path.length);
+    // Full paths first, then last names: `app/` is the repository `app`, not `examples/app` met by its name.
+    for (const n of usable) if (q.startsWith(`${n.path}/`)) return { repo: n.path, rest: q.slice(n.path.length + 1) };
     for (const n of usable) {
-      for (const prefix of [n.path, baseOf(n.path)]) if (q.startsWith(`${prefix}/`)) return { repo: n.path, rest: q.slice(prefix.length + 1) };
+      const name = baseOf(n.path);
+      if (q.startsWith(`${name}/`)) return { repo: n.path, rest: q.slice(name.length + 1) };
     }
     return undefined;
   });
@@ -2136,6 +2179,7 @@ export default function EditMode(props: Props) {
     const session = props.session;
     if (!only) {
       await Promise.all(["", ...Object.keys(dirs).filter((d) => d && expanded[d])].map((d) => loadDir(d)));
+      if (session !== props.session) return;
       // Files edited in them touch neither their HEAD nor their index, so they are counted again here too.
       void countRepos(shownRepos());
     }
@@ -2149,6 +2193,7 @@ export default function EditMode(props: Props) {
       try {
         if (x.link) {
           const link = await api.linkInfo(session, x.path);
+          if (session !== props.session) return;
           if (link) patch(x.path, { link });
           else {
             patch(x.path, { link: undefined, loading: true });
@@ -2158,6 +2203,7 @@ export default function EditMode(props: Props) {
         }
         if (x.file) {
           const file = await api.textRead(session, x.path);
+          if (session !== props.session) return;
           // The same content can still have new change marks (a commit made in Git mode), so those are reread below.
           if (file.token !== x.file.token) {
             // With no text being edited, quietly follow. Otherwise just flag it and ask when saving.
@@ -2170,10 +2216,12 @@ export default function EditMode(props: Props) {
           }
         } else if (x.md) {
           const rendered = await api.mdRender(session, x.path);
+          if (session !== props.session) return;
           if (rendered.token !== x.rendered?.token) patch(x.path, { rendered, backlinksLoaded: false });
         } else if (x.path === tab()?.path) setViewRev((n) => n + 1);
         if (x.path === tab()?.path) void refreshMarks(x.path);
       } catch (e) {
+        if (session !== props.session) return;
         // The file was deleted. Close the tab if there's no text being edited.
         if (e instanceof ApiError && e.code === "not-found" && !x.dirty) closeTab(tabs.findIndex((y) => y.path === x.path), true);
       }
@@ -2215,7 +2263,14 @@ export default function EditMode(props: Props) {
           setPreview(undefined);
           setDiffing(undefined);
           setHistoryOf(undefined);
+          // A find still running, and boxes asking about the repository left.
+          setFinding(false);
+          setFindNested(false);
+          setQuick(false);
+          setNaming(undefined);
+          setRepos([]);
         });
+        findSeq++;
         namesFor = -1;
         void restore(props.root);
       },
@@ -2226,18 +2281,24 @@ export default function EditMode(props: Props) {
   /// It survives visiting other repositories and restarting the app. Stored in settings keyed by repository path.
   let stateRoot = "";
   let restoring = false;
+  /// Counts restores: one overtaken by a newer (another repository opened meanwhile) stops and leaves the state alone.
+  let restoreSeq = 0;
   async function restore(root: string) {
+    const seq = ++restoreSeq;
+    const overtaken = () => seq !== restoreSeq;
     restoring = true;
     stateRoot = "";
     const saved = settings.editState[root];
     let started = "";
     try {
       await loadDir("");
+      if (overtaken()) return;
       if (saved) {
         // Expand from the outermost folder. Folders deleted in the meantime are collapsed by loadDir.
         for (const dir of [...saved.expanded].sort((a, b) => a.split("/").length - b.split("/").length)) {
           setExpanded(dir, true);
           await loadDir(dir);
+          if (overtaken()) return;
         }
         if (saved.tabs.length) {
           setTabs(saved.tabs.map((x) => ({ path: x.path, pinned: x.pinned, md: hasRenderedView(x.path), mode: "view" as ViewMode, loading: true, saved: "", dirty: false, saving: false, external: false })));
@@ -2267,12 +2328,15 @@ export default function EditMode(props: Props) {
       }
       await restoreDrafts();
     } finally {
-      stateRoot = root;
-      restoring = false;
-      // A tab picked while restoring was skipped by the reading effect below (`restoring` isn't tracked). Read it now.
-      const x = tab();
-      if (x?.loading && !x.rendered && !x.file && !x.link && x.path !== started) void loadTab(x.path);
+      if (!overtaken()) finishRestore(root, started);
     }
+  }
+  function finishRestore(root: string, started: string) {
+    stateRoot = root;
+    restoring = false;
+    // A tab picked while restoring was skipped by the reading effect below (`restoring` isn't tracked). Read it now.
+    const x = tab();
+    if (x?.loading && !x.rendered && !x.file && !x.link && x.path !== started) void loadTab(x.path);
   }
   /// Reopens every file of this repository that has a draft, its tab included even if the tab wasn't kept.
   async function restoreDrafts() {
