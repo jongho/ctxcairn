@@ -1600,7 +1600,11 @@ fn not_nested(w: &Workdir, rel: &str) -> Api<()> {
             .parent()
             .zip(full.file_name())
             .and_then(|(dir, name)| dunce::canonicalize(dir).ok().map(|d| d.join(name)))
-            .unwrap_or(full);
+            .unwrap_or_else(|| full.clone());
+        // No link on the way: `containing` above already answered, without resolving every repository's path.
+        if resolved == full {
+            return Ok(());
+        }
         for n in crate::nested::list(w) {
             let repo_real = real(&root.join(&n.path));
             if resolved == repo_real || resolved.starts_with(&repo_real) {
