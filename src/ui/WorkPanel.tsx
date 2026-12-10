@@ -28,6 +28,8 @@ interface Props {
   onOpenInEdit?: (path: string) => void;
   /** Opens a repository inside this one (a submodule or one of its own), by its path relative to the top. */
   onOpenNested?: (path: string) => void;
+  /// A repository inside was added to `.gitignore`: lists of them show it as ignored now.
+  onNestedIgnored?: () => void;
 }
 
 /// A submodule with changes in the working folder: discarding them would change the submodule's own repository.
@@ -94,7 +96,9 @@ export default function WorkPanel(props: Props) {
     });
   }
 
-  const ignoreNested = (path: string) => change(() => api.ignoreNested(props.session, path));
+  async function ignoreNested(path: string) {
+    if (await change(() => api.ignoreNested(props.session, path))) props.onNestedIgnored?.();
+  }
 
   async function toggleAmend(on: boolean) {
     setAmend(on);

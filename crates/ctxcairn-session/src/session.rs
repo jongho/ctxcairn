@@ -112,6 +112,8 @@ pub struct Session {
     work_watcher: Mutex<Option<notify::RecommendedWatcher>>,
     /// The folders the working-folder watcher watches, and whether each is watched with everything inside it.
     work_plan: Arc<Mutex<Vec<(PathBuf, bool)>>>,
+    /// Top folders of the repositories inside, each watched by itself (not what's in it) for its `.git` going away.
+    work_tops: Arc<Mutex<Vec<PathBuf>>>,
     /// Repositories inside the working folder (see `nested`).
     pub(crate) nested: crate::nested::Cache,
     /// Present only with a working folder. Bare repositories have no write features.
@@ -208,6 +210,7 @@ impl Session {
             worktrees_watched: AtomicBool::new(false),
             work_watcher: Mutex::new(None),
             work_plan: Arc::new(Mutex::new(Vec::new())),
+            work_tops: Arc::new(Mutex::new(Vec::new())),
             nested: Default::default(),
             git,
             oplog,
@@ -228,6 +231,7 @@ impl Session {
         self.nested.stop_watching();
         // As set_work_watch(false) does: a watcher started again must not take the old plan as already in place.
         self.work_plan.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.work_tops.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
@@ -696,6 +700,7 @@ impl Session {
             // Dropping the watcher disconnects the channel and ends the thread.
             *slot = None;
             self.work_plan.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.work_tops.lock().unwrap_or_else(|e| e.into_inner()).clear();
             return;
         }
         if slot.is_some() {
@@ -705,6 +710,7 @@ impl Session {
         let (tx, rx) = mpsc::channel::<WorkSignal>();
         let (dir_tx, dir_rx) = mpsc::channel::<String>();
         let plan = self.work_plan.clone();
+        let tops = self.work_tops.clone();
         // The spelling the watches are made with, so event paths can be made relative to it.
         let root = crate::edit::real(git.workdir());
         let handler = move |event: notify::Result<notify::Event>| {
@@ -722,8 +728,11 @@ impl Session {
                     | notify::EventKind::Remove(_)
                     | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
             );
-            // A repository moved in shows only as its folder arriving.
-            let moved_in = |p: &std::path::Path| matches!(event.kind, notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) && p.join(".git").exists();
+            // A repository moved in shows only as its folder arriving: renamed in, or, moved from outside on Windows
+            // and macOS, created.
+            let moved_in = |p: &std::path::Path| {
+                matches!(event.kind, notify::EventKind::Create(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) && p.join(".git").exists()
+            };
             let repo_dirs: Vec<&std::path::Path> = event
                 .paths
                 .iter()
@@ -742,6 +751,13 @@ impl Session {
             let outside_git = event.paths.iter().any(|p| !p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")));
             if !outside_git {
                 return;
+            }
+            // The rest of what happens in a repository inside, at its top, is that repository's (its `.git` was seen above).
+            {
+                let tops = tops.lock().unwrap_or_else(|e| e.into_inner());
+                if !tops.is_empty() && event.paths.iter().all(|p| p.parent().is_some_and(|d| tops.iter().any(|t| t == d))) {
+                    return;
+                }
             }
             // A folder touched by what happened inside it: whatever is watched in there is reported by itself, and a
             // nested worktree left out of the watch must stay out.
@@ -860,27 +876,35 @@ impl Session {
         let next = work_watch_plan(&root, &nested);
         // The plan lock is never held while (un)watching: the event handler takes it on notify's thread, which
         // `watch` itself may be waiting on.
-        let old = {
-            let plan = self.work_plan.lock().unwrap_or_else(|e| e.into_inner());
-            if *plan == next {
-                return true;
-            }
-            plan.clone()
-        };
+        let old = self.work_plan.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // Only what changed is touched. Watches kept as they are cost nothing, while a recursive one taken down and put
         // back walks its whole tree again (on Linux, one inotify watch per folder). A folder whose mode changed is in
         // both lists, so it is unwatched first and watched again.
         for entry in old.iter().filter(|e| !next.contains(e)) {
             let _ = watcher.unwatch(&entry.0);
         }
-        // The root was watched already if it is kept as it was.
-        let mut root_ok = old.iter().any(|e| e.0 == root && next.contains(e));
+        // The root was watched already if it is kept as it was (always, when the plan is the same).
+        let mut root_ok = old == next || old.iter().any(|e| e.0 == root && next.contains(e));
         for (dir, recursive) in next.iter().filter(|e| !old.contains(e)) {
             let mode = if *recursive { notify::RecursiveMode::Recursive } else { notify::RecursiveMode::NonRecursive };
             let ok = watcher.watch(dir, mode).is_ok();
             root_ok |= ok && *dir == root;
         }
         *self.work_plan.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        // Each repository inside is left out of the plan, its top folder too; that folder is watched by itself, so its
+        // `.git` going away (`rm -rf sub/.git`) is seen and the folder joins the plan again.
+        let next_tops: Vec<PathBuf> = nested.iter().filter(|n| **n != root && n.starts_with(&root)).cloned().collect();
+        let old_tops = std::mem::take(&mut *self.work_tops.lock().unwrap_or_else(|e| e.into_inner()));
+        for top in old_tops.iter().filter(|t| !next_tops.contains(t)) {
+            let _ = watcher.unwatch(top);
+        }
+        let mut kept = Vec::new();
+        for top in next_tops {
+            if old_tops.contains(&top) || watcher.watch(&top, notify::RecursiveMode::NonRecursive).is_ok() {
+                kept.push(top);
+            }
+        }
+        *self.work_tops.lock().unwrap_or_else(|e| e.into_inner()) = kept;
         root_ok
     }
 
@@ -902,7 +926,8 @@ fn work_fingerprint(git: &Git) -> Option<u64> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let status = ctxcairn_write::status::read(git).ok()?;
     for entry in status.staged.iter().chain(&status.unstaged).chain(&status.untracked).chain(&status.conflicted).take(500) {
-        (&entry.path, entry.code).hash(&mut hasher);
+        // A submodule's flags change with commits and edits inside it, which its folder's size and time don't show.
+        (&entry.path, entry.code, &entry.submodule).hash(&mut hasher);
         if let Ok(meta) = std::fs::metadata(git.workdir().join(&entry.path)) {
             (meta.len(), meta.modified().ok()).hash(&mut hasher);
         }
@@ -1104,8 +1129,11 @@ impl Manager {
                 at
             };
             let old = recent.remove(at);
-            self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&old);
-            self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&old);
+            // Kept until the locks are let go: dropping a session stops its watchers, which can wait on their threads.
+            let _gone = (
+                self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&old),
+                self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&old),
+            );
         }
     }
 
@@ -1193,8 +1221,10 @@ impl Manager {
 
     pub fn close(&self, id: u32) {
         self.recent.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != id);
-        self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
-        self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        // Dropped after the locks are let go: dropping a session stops its watchers, which can wait on their threads.
+        let session = self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        let folder = self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        drop((session, folder));
     }
 }
 

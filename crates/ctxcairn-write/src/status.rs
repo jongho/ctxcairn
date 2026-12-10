@@ -141,7 +141,7 @@ pub fn parse(raw: &[u8]) -> Status {
                         path: fields[10].to_owned(),
                         old_path: None,
                         code: 'U',
-                        submodule: None,
+                        submodule: fields[2].starts_with('S').then(|| fields[2].to_owned()),
                         nested_repo: false,
                     });
                 }

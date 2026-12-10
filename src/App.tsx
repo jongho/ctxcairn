@@ -501,6 +501,12 @@ export default function App() {
     if ((await open(`${s.path.replace(/[\\/]+$/, "")}/${rel.replace(/\/+$/, "")}`, { register: false, keepTrail: true })) === false) setTrail(before);
   }
 
+  /// A repository inside became ignored: the overview and the count read it again.
+  function nestedIgnored() {
+    setNestedRev((n) => n + 1);
+    void countNested();
+  }
+
   /// Checks out a submodule not checked out yet, with progress and Cancel as a fetch has.
   async function updateSubmodule(rel: string) {
     await runOp((id) => api.submoduleUpdate(id, rel), "nested.submoduleUpdate");
@@ -555,6 +561,7 @@ export default function App() {
           onClick={async () => {
             try {
               adoptWork(await api.ignoreNested(sessionId()!, p.path));
+              nestedIgnored();
             } catch (e) {
               fail(e);
             }
@@ -2518,6 +2525,7 @@ export default function App() {
                             onSelect={(f) => batch(() => (setWorkFile(f), setBottomClosed(false)))}
                             onOpenInEdit={openInEdit}
                             onOpenNested={openNested}
+                            onNestedIgnored={nestedIgnored}
                             onStatus={adoptWork}
                             onCommitted={async () => {
                               // Swap in the graph so the new commit is at the top.

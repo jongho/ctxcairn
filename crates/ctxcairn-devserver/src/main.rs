@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 
 const ADDRESS: &str = "127.0.0.1:1430";
 const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:1420", "http://127.0.0.1:1420"];
+/// Host names a request may carry: the UI dev server's, which the proxy passes on, and the bridge's own.
+const ALLOWED_HOSTS: [&str; 4] = ["localhost:1420", "127.0.0.1:1420", "localhost:1430", "127.0.0.1:1430"];
 /// Edit mode sends whole files of up to 5 MB (saving, keeping drafts); JSON escaping can grow that several times.
 const MAX_BODY: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINE: usize = 16 * 1024;
@@ -93,7 +95,7 @@ fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Events>) -> std::i
     let mut parts = request_line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
 
-    let (mut length, mut trusted, mut origin_ok) = (0usize, false, true);
+    let (mut length, mut trusted, mut origin_ok, mut host_ok) = (0usize, false, true, false);
     let mut header_count = 0usize;
     loop {
         let line = match read_bounded_line(&mut reader, MAX_HEADER_LINE) {
@@ -118,12 +120,15 @@ fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Events>) -> std::i
                 Err(_) => return respond(stream, 400, &json!({ "error": { "code": "bad-request", "message": "bad content-length" } })),
             },
             "x-ctxcairn-dev" => trusted = value == "1",
+            // A page whose own name was pointed at this address (DNS rebinding) sends its own name here, and no Origin
+            // on a GET: only the bridge's own names are answered.
+            "host" => host_ok = ALLOWED_HOSTS.contains(&value),
             // Every Origin given must be allowed, not just the last one.
             "origin" => origin_ok &= ALLOWED_ORIGINS.contains(&value),
             _ => {}
         }
     }
-    if !trusted || !origin_ok {
+    if !trusted || !origin_ok || !host_ok {
         return respond(stream, 403, &json!({ "error": { "code": "forbidden", "message": "the dev bridge only accepts calls from the UI dev server" } }));
     }
     if length > MAX_BODY {
