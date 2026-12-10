@@ -264,6 +264,18 @@ fn the_folder_watch_leaves_repositories_inside_out_and_sees_them_come_and_go() {
     std::fs::remove_dir_all(plain.dir.join("tool")).unwrap();
     assert!(seen(|e| matches!(e, Event::NestedChanged { .. })), "{:?}", events.lock().unwrap());
     assert_eq!(nested(), ["notes"]);
+
+    // Removing `.git` turns it back into an ordinary folder; once the watch notices, changes inside it are seen again.
+    events.lock().unwrap().clear();
+    std::fs::remove_dir_all(plain.dir.join("notes/.git")).unwrap();
+    // `notes` itself wasn't watched while it held `.git`, so a sibling change triggers the gone-check.
+    plain.put("ping.txt", b"x\n");
+    assert!(seen(|e| matches!(e, Event::NestedChanged { .. })), "{:?}", events.lock().unwrap());
+    assert_eq!(nested(), Vec::<String>::new());
+    std::thread::sleep(Duration::from_millis(300));
+    events.lock().unwrap().clear();
+    plain.put("notes/c.txt", b"three\n");
+    assert!(seen(|e| matches!(e, Event::FilesChanged { .. })), "{:?}", events.lock().unwrap());
 }
 
 #[test]

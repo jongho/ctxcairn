@@ -214,13 +214,23 @@ impl FolderSession {
                 repos |= new_folders.iter().any(|f| f.join(".git").exists() || !crate::nested::own_repos(f, &Default::default()).is_empty());
                 repos |= !dirs.is_empty() && session.nested.has_gone(&root);
                 if repos {
+                    let prev_nested = std::mem::take(&mut nested);
                     session.nested.clear();
                     nested = crate::nested::real_paths(&session.workdir());
-                    // What is now inside a repository stops being watched.
+                    // Folders that lost their `.git` became ordinary folders and need to be watched again.
+                    for old in prev_nested {
+                        if old.is_dir() && !nested.iter().any(|n| old.starts_with(n)) {
+                            new_folders.push(old);
+                        }
+                    }
+                    // What is now inside a repository — or no longer exists — stops being watched.
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(watcher) = slot.as_mut() {
                         watched.retain(|d| {
-                            let inside = d.is_dir() && nested.iter().any(|n| d.starts_with(n));
+                            if !d.is_dir() {
+                                return false;
+                            }
+                            let inside = nested.iter().any(|n| d.starts_with(n));
                             if inside {
                                 let _ = watcher.unwatch(d);
                             }

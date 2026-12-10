@@ -522,12 +522,19 @@ export default function EditMode(props: Props) {
   }
   createEffect(
     on([() => props.session, shownRepos] as const, ([session, shown], before) => {
-      if (before && before[0] !== session) setRepoChanges(reconcile({}));
+      if (before && before[0] !== session) {
+        if (before[1].length > 0) void api.watchNestedHeads(before[0], []).catch(() => {});
+        setRepoChanges(reconcile({}));
+      }
       // Ones newly on screen are counted; the others keep their numbers until their HEAD or index changes.
       void countRepos(shown.filter((p) => repoChanges[p] === undefined));
-      if (shown.length > 0 || (before && before[1].length > 0)) void api.watchNestedHeads(session, shown).catch(() => {});
+      if (shown.length > 0 || (before && before[0] === session && before[1].length > 0)) void api.watchNestedHeads(session, shown).catch(() => {});
     }),
   );
+  onCleanup(() => {
+    void api.watchNestedHeads(props.session, []).catch(() => {});
+    void api.watchOpenFiles(props.session, []).catch(() => {});
+  });
 
   /// Draws only visible rows. Even expanding a folder with very many files draws only what fits on screen.
   const slice = createMemo(() => {
@@ -639,8 +646,9 @@ export default function EditMode(props: Props) {
     on(
       () => [props.session, tabs.map((x) => x.path).filter((p) => !!repoOf(p)).join("\0")] as const,
       ([session, joined], before) => {
+        if (before && before[0] !== session && before[1]) void api.watchOpenFiles(before[0], []).catch(() => {});
         if (before && before[1] === joined && before[0] === session) return;
-        if (!joined && !before?.[1]) return;
+        if (!joined && !(before && before[0] === session && before[1])) return;
         void api.watchOpenFiles(session, joined ? joined.split("\0") : []).catch(() => {});
       },
     ),
@@ -1789,13 +1797,16 @@ export default function EditMode(props: Props) {
     return undefined;
   });
   const [repoNames] = createResource(
-    () => quickRepo()?.repo,
-    (repo) => api.nestedFileNames(props.session, repo).then((r) => r.names).catch(() => [] as string[]),
+    () => {
+      const repo = quickRepo()?.repo;
+      return repo ? ([props.session, repo] as const) : undefined;
+    },
+    ([session, repo]) => api.nestedFileNames(session, repo).then((r) => r.names).catch(() => [] as string[]),
   );
   const quickHits = createMemo(() => {
     if (!quick()) return [];
     const inRepo = quickRepo();
-    const pool = inRepo ? (repoNames.latest ?? []) : names();
+    const pool = inRepo ? (repoNames.loading ? [] : (repoNames() ?? [])) : names();
     const q = inRepo ? inRepo.rest.trim() : quickText().trim();
     if (!q) return pool.slice(0, 50);
     const scored: { path: string; score: number }[] = [];
@@ -2692,15 +2703,23 @@ export default function EditMode(props: Props) {
                     value={replaceText()}
                     onInput={(e) => setReplaceText(e.currentTarget.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !composing(e)) void replaceIn(foundGroups().map(([p]) => p));
+                      if (
+                        e.key === "Enter" &&
+                        (e.metaKey || e.ctrlKey) &&
+                        !composing(e) &&
+                        !findNested() &&
+                        !foundGroups().some(([p]) => !!repoOf(p))
+                      ) {
+                        void replaceIn(foundGroups().map(([p]) => p));
+                      }
                     }}
                     spellcheck={false}
                   />
                   <button
                     type="button"
                     class="secondary small-button"
-                    disabled={replacing() || !findText() || foundGroups().length === 0 || findNested()}
-                    title={findNested() ? t("edit.replaceNestedOff") : t("edit.replaceAllHint")}
+                    disabled={replacing() || !findText() || foundGroups().length === 0 || findNested() || foundGroups().some(([p]) => !!repoOf(p))}
+                    title={findNested() || foundGroups().some(([p]) => !!repoOf(p)) ? t("edit.replaceNestedOff") : t("edit.replaceAllHint")}
                     onClick={() => void replaceIn(foundGroups().map(([p]) => p))}
                   >
                     {t("edit.replaceAll")}

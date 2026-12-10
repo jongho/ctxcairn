@@ -213,7 +213,7 @@ fn watch_names(files: Watched, report: impl Fn(Vec<String>) + Send + 'static) ->
         }
         for path in &event.paths {
             let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { continue };
-            if let Some(names) = watched.get(dir) {
+            if let Some(names) = watched.get(dir).or_else(|| watched.get(&crate::edit::real(dir))) {
                 for (_, rel) in names.iter().filter(|(n, _)| n == name) {
                     let _ = tx.send(rel.clone());
                 }
@@ -341,7 +341,9 @@ fn ignored(w: &Workdir, root: &Path, rels: &[String]) -> HashSet<String> {
     }
     match w.git {
         Some(git) => {
-            let input: Vec<u8> = rels.iter().flat_map(|r| format!("{r}/\0").into_bytes()).collect();
+            // Asked without a trailing `/`: git still treats a folder as one and applies folder-only rules, while a
+            // blank line in a CRLF `.gitignore` matches every path asked with a trailing `/`.
+            let input: Vec<u8> = rels.iter().flat_map(|r| format!("{r}\0").into_bytes()).collect();
             // Exit code 1 means none is ignored, which `run` reports as an error; the output is empty then anyway.
             let Ok((_, out)) = git.run_raw(&["check-ignore", "-z", "--stdin"], Some(&input)) else { return HashSet::new() };
             out.stdout

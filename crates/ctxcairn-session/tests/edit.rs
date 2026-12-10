@@ -1131,3 +1131,48 @@ fn repositories_inside_are_searched_only_when_asked_and_never_replaced_in() {
     assert_eq!(names["names"], json!(["tools/helper/src/a.txt"]));
     assert_eq!(r.call("nested_file_names", json!({ "repo": "tools" })).unwrap_err().code, "not-found");
 }
+
+#[test]
+fn crlf_gitignore_blank_line_does_not_mark_all_nested_repos_ignored() {
+    let r = open("e-nested-crlf-ignore");
+    let root = r.fixture.dir.clone();
+    std::fs::write(root.join(".gitignore"), "vendor/\r\n\r\n").unwrap();
+    std::fs::create_dir_all(root.join("vendor/lib")).unwrap();
+    git_in(&root.join("vendor/lib"), &["init", "-q"]);
+    std::fs::create_dir_all(root.join("tools/helper")).unwrap();
+    git_in(&root.join("tools/helper"), &["init", "-q"]);
+
+    let list = r.call("nested_list", json!({})).unwrap();
+    let by_path = |p: &str| list.as_array().unwrap().iter().find(|n| n["path"] == p).cloned().unwrap();
+    assert_eq!(by_path("vendor/lib")["ignored"], true);
+    assert_eq!(by_path("tools/helper")["ignored"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_do_not_bypass_nested_replace_or_submodule_guards() {
+    let r = open("e-nested-symlink-guard");
+    let root = r.fixture.dir.clone();
+    std::fs::create_dir_all(root.join("tools/helper/src")).unwrap();
+    std::fs::write(root.join("tools/helper/src/a.txt"), "needle inside\n").unwrap();
+    git_in(&root.join("tools/helper"), &["init", "-q"]);
+    std::os::unix::fs::symlink(root.join("tools/helper"), root.join("alias")).unwrap();
+
+    // Set up the submodule before the first RPC so the session's cached nested list sees it.
+    let sub_oid = r.fixture.git_text(&["rev-parse", "HEAD"]);
+    r.fixture.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},libs/sub", sub_oid.trim())]);
+    std::fs::create_dir_all(root.join("libs/sub")).unwrap();
+    std::os::unix::fs::symlink(root.join("libs"), root.join("libs-link")).unwrap();
+
+    // Accessing a regular file inside a nested repository through a symlinked folder is still refused.
+    let err = r
+        .call("replace_in_files", json!({ "query": "needle", "replacement": "pin", "paths": ["alias/src/a.txt"] }))
+        .unwrap_err();
+    assert_eq!(err.code, "nested-repository");
+    assert_eq!(std::fs::read_to_string(root.join("tools/helper/src/a.txt")).unwrap(), "needle inside\n");
+
+    // A submodule reached through a symlinked parent folder cannot be moved or renamed either.
+    assert_eq!(r.call("file_rename", json!({ "from": "libs-link/sub", "to": "libs-link/sub2" })).unwrap_err().code, "holds-submodule");
+    // Moving the symlink itself only touches the link, not the submodule it points to.
+    r.call("file_rename", json!({ "from": "libs-link", "to": "libs-link2" })).unwrap();
+}

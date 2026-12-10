@@ -46,11 +46,20 @@ fn config(git: &Git, key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// `-b` for `git init` came with git 2.28.
-fn supports_b(version: &str) -> bool {
+fn version_at_least(version: &str, want: (u32, u32)) -> bool {
     let mut parts = version.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse::<u32>().unwrap_or(0));
     let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-    (major, minor) >= (2, 28)
+    (major, minor) >= want
+}
+
+/// `-b` for `git init` came with git 2.28.
+fn supports_b(version: &str) -> bool {
+    version_at_least(version, (2, 28))
+}
+
+/// `--pathspec-from-file` came with git 2.25.
+fn supports_pathspec_from_file(version: &str) -> bool {
+    version_at_least(version, (2, 25))
 }
 
 /// A file that should most likely not be committed, by its name.
@@ -246,11 +255,24 @@ pub(crate) fn gitignore_text(existing: Option<&str>, templates: &[String], ignor
 
 /// Stages everything for the first commit except folders that hold repositories of their own. Plain `git add -A`
 /// would record each of those as a gitlink: an embedded repository nobody else can check out.
-fn stage_all(git: &Git) -> Result<ctxcairn_write::git::Output, ctxcairn_write::GitError> {
+fn stage_all(git: &Git, version: &str) -> Result<ctxcairn_write::git::Output, ctxcairn_write::GitError> {
     let nested: Vec<String> = ctxcairn_write::status::read(git)
         .map(|s| s.untracked.into_iter().filter(|e| e.nested_repo).map(|e| e.path).collect())
         .unwrap_or_default();
+    if nested.is_empty() {
+        return git.run(&["add", "-A"], None);
+    }
     let excludes: Vec<String> = nested.iter().map(|p| format!(":(exclude,literal){}", p.trim_end_matches('/'))).collect();
+    // Pass pathspecs on stdin when git supports it so a folder holding hundreds of repositories doesn't hit Windows's
+    // command-line length limit.
+    if supports_pathspec_from_file(version) {
+        let mut stdin = b".\0".to_vec();
+        for ex in &excludes {
+            stdin.extend_from_slice(ex.as_bytes());
+            stdin.push(0);
+        }
+        return git.run(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(&stdin));
+    }
     let mut args = vec!["add", "-A", "--", "."];
     args.extend(excludes.iter().map(String::as_str));
     git.run(&args, None)
@@ -323,7 +345,7 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
         && let Some(first) = &input.first_commit
     {
         let message = if first.message.trim().is_empty() { "Initial commit" } else { first.message.trim() };
-        match stage_all(&git).and_then(|_| git.run(&["commit", "-q", "-m", message], None)) {
+        match stage_all(&git, &version).and_then(|_| git.run(&["commit", "-q", "-m", message], None)) {
             Ok(_) => committed = true,
             Err(e) => failed = Some(("commit", e.to_string())),
         }
