@@ -1796,12 +1796,16 @@ export default function EditMode(props: Props) {
     }
     return undefined;
   });
+  // Keyed by a string, so typing past the repository's name doesn't list its files again.
   const [repoNames] = createResource(
     () => {
       const repo = quickRepo()?.repo;
-      return repo ? ([props.session, repo] as const) : undefined;
+      return repo ? `${props.session}\0${repo}` : undefined;
     },
-    ([session, repo]) => api.nestedFileNames(session, repo).then((r) => r.names).catch(() => [] as string[]),
+    (key) => {
+      const [session, repo] = key.split("\0");
+      return api.nestedFileNames(Number(session), repo).then((r) => r.names).catch(() => [] as string[]);
+    },
   );
   const quickHits = createMemo(() => {
     if (!quick()) return [];
