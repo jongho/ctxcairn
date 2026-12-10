@@ -43,7 +43,7 @@ const MAX_LINE_BYTES: usize = 5000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
-    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree` · `unsafe-repository` · `no-repository` · `nested-repository` · `submodule` · `holds-submodule`
+    /// `bad-request` · `not-found` · `stale` · `git` · `no-worktree` · `cancelled` · `busy` · `auth` · `push-rejected` · `pull-diverged` · `local-changes` · `branch-in-worktree` · `lock-held` · `holds-worktree` · `unsafe-repository` · `no-repository` · `nested-repository` · `submodule` · `holds-submodule` · `submodule-unregistered`
     pub code: &'static str,
     pub message: String,
 }
@@ -154,6 +154,15 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         manager.watch_open_files(session, &input.paths)?;
         return Ok(Value::Null);
     }
+    if command == "watch_nested_heads" {
+        #[derive(Deserialize)]
+        struct In {
+            paths: Vec<String>,
+        }
+        let input: In = args(input)?;
+        manager.watch_nested_heads(session, &input.paths)?;
+        return Ok(Value::Null);
+    }
     if command == "set_work_watch" {
         #[derive(Deserialize)]
         struct In {
@@ -191,6 +200,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "unstage" => crate::work::unstage(s, args(input)?),
         "discard" => crate::work::discard(s, args(input)?),
         "ignore_nested" => crate::work::ignore_nested(s, args(input)?),
+        "submodule_update" => crate::remote::submodule_update(s, args(input)?),
         "apply_lines" => crate::work::apply_lines(s, args(input)?),
         "commit" => crate::work::commit(s, args(input)?),
         "branches" => json(crate::remote::branch_list(s)?),
@@ -226,6 +236,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "text_read" => crate::edit::text_read(&s.workdir()?, args(input)?),
         "text_write" => crate::edit::text_write(&s.workdir()?, args(input)?),
         "file_names" => crate::edit::file_names(&s.workdir()?),
+        "nested_file_names" => crate::edit::nested_file_names(&s.workdir()?, args(input)?),
         "find_in_files" => crate::edit::find(&s.workdir()?, args(input)?),
         "file_history" => crate::edit::file_history(s, args(input)?),
         "line_marks" => crate::edit::line_marks(s, args(input)?),
@@ -272,6 +283,7 @@ fn folder_dispatch(manager: &Manager, f: &FolderSession, command: &str, input: V
         "text_read" => crate::edit::text_read(&w, args(input)?),
         "text_write" => crate::edit::text_write(&w, args(input)?),
         "file_names" => crate::edit::file_names(&w),
+        "nested_file_names" => crate::edit::nested_file_names(&w, args(input)?),
         "find_in_files" => crate::edit::find(&w, args(input)?),
         "replace_in_files" => crate::edit::replace_in_files(&w, args(input)?),
         "backlinks" => crate::edit::backlinks(&w, args(input)?),

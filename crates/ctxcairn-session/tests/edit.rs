@@ -1102,3 +1102,32 @@ fn repositories_inside_are_listed_marked_and_kept_apart() {
     let list = r.call("nested_list", json!({})).unwrap();
     assert!(list.as_array().unwrap().iter().any(|n| n["path"] == "tools2/helper"), "{list}");
 }
+
+#[test]
+fn repositories_inside_are_searched_only_when_asked_and_never_replaced_in() {
+    let r = open("e-nested-find");
+    let root = r.fixture.dir.clone();
+    std::fs::write(root.join("top.txt"), "needle at the top\n").unwrap();
+    std::fs::create_dir_all(root.join("tools/helper/src")).unwrap();
+    std::fs::write(root.join("tools/helper/src/a.txt"), "a Needle inside\n").unwrap();
+    git_in(&root.join("tools/helper"), &["init", "-q"]);
+
+    let paths = |found: &serde_json::Value| -> Vec<String> {
+        found["hits"].as_array().unwrap().iter().map(|h| h["path"].as_str().unwrap().to_owned()).collect()
+    };
+    let only_here = r.call("find_in_files", json!({ "query": "needle" })).unwrap();
+    assert_eq!(paths(&only_here), ["top.txt"]);
+    let with_inside = r.call("find_in_files", json!({ "query": "needle", "nested": true })).unwrap();
+    assert_eq!(paths(&with_inside), ["top.txt", "tools/helper/src/a.txt"]);
+    // A folder inside it is searched by its rules.
+    let under = r.call("find_in_files", json!({ "query": "needle", "nested": true, "dir": "tools/helper/src" })).unwrap();
+    assert_eq!(paths(&under), ["tools/helper/src/a.txt"]);
+
+    let refused = r.call("replace_in_files", json!({ "query": "needle", "replacement": "pin", "paths": ["top.txt", "tools/helper/src/a.txt"] })).unwrap_err();
+    assert_eq!(refused.code, "nested-repository");
+    assert_eq!(std::fs::read_to_string(root.join("top.txt")).unwrap(), "needle at the top\n", "nothing is replaced when one path is refused");
+
+    let names = r.call("nested_file_names", json!({ "repo": "tools/helper" })).unwrap();
+    assert_eq!(names["names"], json!(["tools/helper/src/a.txt"]));
+    assert_eq!(r.call("nested_file_names", json!({ "repo": "tools" })).unwrap_err().code, "not-found");
+}

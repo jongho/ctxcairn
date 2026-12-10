@@ -59,6 +59,10 @@ Shown in light or dark to match your GitHub theme.
 - Merge and rebase, with conflict resolution.
 - Undo and redo, with an operation history.
 - Register repositories and folders, and switch between them quickly.
+- Repositories inside the open one (submodules, and repositories of their own such as clones kept in a subfolder) are
+  kept apart: they show as one row each in the changes list and can't be staged by mistake, submodule changes show
+  the commits they point to, and the toolbar goes into one and back out. A folder holding several repositories lists
+  them with branch, last commit, and changes, and making it a repository offers to add them to `.gitignore`.
 
 **Edit mode**
 
@@ -73,6 +77,10 @@ Shown in light or dark to match your GitHub theme.
   forms side by side, and in vertical text.
 - Built-in editor (CodeMirror 6) with find and replace across files, line-ending (LF/CRLF/CR) detection and conversion,
   and customizable editor backgrounds. Searches ignore case, accents, and full- and half-width forms unless set to match case.
+- Repositories inside the folder are marked in the tree, with a dot for their uncommitted changes. Their files open
+  and save as usual, but history and change markers are left to them. Find across files can include them (without
+  replacing there), and quick open looks inside one when typed as `name/`. Submodules not yet checked out can be
+  checked out from the tree.
 - Text in legacy encodings (Shift_JIS, EUC-JP, GBK, Big5, EUC-KR, windows-1251, KOI8-R, windows-1252, …) is
   recognized, leaning toward the encodings of your languages, and saved back in the same encoding.
 - Unsaved edits are kept as drafts across restarts — files on disk change only when you save.

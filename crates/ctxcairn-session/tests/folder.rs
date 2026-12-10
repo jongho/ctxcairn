@@ -202,6 +202,70 @@ fn git_init_outside_is_noticed_and_the_repository_takes_over() {
     assert_eq!(manager.open_paths().len(), 1);
 }
 
+fn git_init(dir: &Path) {
+    let out = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+}
+
+#[test]
+fn the_folder_watch_leaves_repositories_inside_out_and_sees_them_come_and_go() {
+    use ctxcairn_session::Event;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let plain = Plain::new("nested-watch");
+    plain.put("notes/a.txt", b"one\n");
+    plain.put("tool/src/main.rs", b"fn main() {}\n");
+    git_init(&plain.dir.join("tool"));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    let folder = open(&manager, &plain.dir, false).unwrap();
+    let nested = || -> Vec<String> {
+        call(&manager, &folder, "nested_list", json!({})).unwrap().as_array().unwrap().iter().map(|n| n["path"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(nested(), ["tool"]);
+    assert_eq!(call(&manager, &folder, "set_work_watch", json!({ "enabled": true })).unwrap(), true);
+    std::thread::sleep(Duration::from_millis(300));
+    let seen = |pick: fn(&Event) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if events.lock().unwrap().iter().any(pick) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    };
+
+    // Files made inside the repository within: not this folder's.
+    plain.put("tool/src/new.rs", b"x\n");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(events.lock().unwrap().is_empty(), "{:?}", events.lock().unwrap());
+
+    // A repository made in a watched folder.
+    git_init(&plain.dir.join("notes"));
+    assert!(seen(|e| matches!(e, Event::NestedChanged { .. })), "{:?}", events.lock().unwrap());
+    assert_eq!(nested(), ["notes", "tool"]);
+    // Inside it is no longer watched.
+    std::thread::sleep(Duration::from_millis(300));
+    events.lock().unwrap().clear();
+    plain.put("notes/b.txt", b"two\n");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(events.lock().unwrap().is_empty(), "{:?}", events.lock().unwrap());
+
+    // One removed.
+    std::fs::remove_dir_all(plain.dir.join("tool")).unwrap();
+    assert!(seen(|e| matches!(e, Event::NestedChanged { .. })), "{:?}", events.lock().unwrap());
+    assert_eq!(nested(), ["notes"]);
+}
+
 #[test]
 fn drafts_follow_a_folder_into_its_repository_and_back() {
     let fixture = support::Fixture::new("folder-drafts");

@@ -225,6 +225,12 @@ export const api = {
   dirList: (session: number, path: string) => rpc<{ entries: DirEntryDto[]; truncated: boolean }>("dir_list", { session, path }),
   /// Repositories inside the open folder: submodules, other worktrees, and repositories of their own.
   nestedList: (session: number) => rpc<NestedRepo[]>("nested_list", { session }),
+  /** Checks out a submodule recorded but not checked out (`git submodule update --init`, that one alone). */
+  submoduleUpdate: (session: number, path: string) => rpc<OpResult>("submodule_update", { session, path }),
+  /** Reports `nestedReposChanged` when `HEAD` or the index of these repositories inside changes. `[]` stops. */
+  watchNestedHeads: (session: number, paths: string[]) => rpc<null>("watch_nested_heads", { session, paths }),
+  /** File names of the repository inside at `repo`, each starting with `repo/`. */
+  nestedFileNames: (session: number, repo: string) => rpc<{ names: string[]; truncated: boolean }>("nested_file_names", { session, repo }),
   /// Watches these open files where they are inside repositories within the folder (outside its own watch).
   watchOpenFiles: (session: number, paths: string[]) => rpc<null>("watch_open_files", { session, paths }),
   linkInfo: (session: number, path: string) => rpc<LinkInfo | null>("link_info", { session, path }),
@@ -235,7 +241,8 @@ export const api = {
   textWrite: (session: number, input: { path: string; text: string; encoding: string; eol: string; bom: boolean; token: string; force?: boolean }) =>
     rpc<{ token: string; size: number }>("text_write", { session, ...input }),
   fileNames: (session: number) => rpc<{ names: string[]; truncated: boolean }>("file_names", { session }),
-  findInFiles: (session: number, query: string, caseSensitive: boolean) => rpc<GrepResult>("find_in_files", { session, query, caseSensitive }),
+  /** `nested`: the repositories inside are searched too, each by its own rules. */
+  findInFiles: (session: number, query: string, caseSensitive: boolean, nested = false) => rpc<GrepResult>("find_in_files", { session, query, caseSensitive, nested }),
   fileHistory: (session: number, path: string, skip: number) => rpc<FileHistory>("file_history", { session, path, skip }),
   lineMarks: (session: number, input: { path: string; text: string | null; encoding: string }) => rpc<LineMarks>("line_marks", { session, ...input }),
   replaceInFiles: (session: number, input: { query: string; replacement: string; caseSensitive: boolean; paths: string[]; dryRun: boolean }) =>

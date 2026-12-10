@@ -44,9 +44,12 @@ export default function NestedRepos(props: Props) {
 
   async function count(rels: string[]) {
     if (rels.length === 0) return;
+    const root = props.root;
     setCounting(true);
     try {
-      const full = await api.repoBadges(rels.map((r) => join(props.root, r)));
+      const full = await api.repoBadges(rels.map((r) => join(root, r)));
+      // Another folder opened in the meantime.
+      if (root !== props.root) return;
       setBadges((b) => ({ ...b, ...Object.fromEntries(full.map((x, i) => [rels[i], x])) }));
     } finally {
       setCounting(false);
@@ -59,6 +62,8 @@ export default function NestedRepos(props: Props) {
       if (!found || found.length === 0) return;
       const usable = found.filter((n) => n.kind !== "submodule-missing").map((n) => n.path);
       const light = await api.repoHeads(usable.map((r) => join(props.root, r))).catch(() => [] as RepoBadge[]);
+      // A newer list came in the meantime.
+      if (list() !== found) return;
       // Counted ones that came back first stay: they say more.
       const counted = (b: Record<string, RepoBadge>) => Object.fromEntries(Object.entries(b).filter(([, x]) => !x.light));
       setBadges((b) => ({ ...Object.fromEntries(light.map((x, i) => [usable[i], x])), ...counted(b) }));
