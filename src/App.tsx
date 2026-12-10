@@ -280,6 +280,7 @@ export default function App() {
     "lock-held": "error.lockHeld",
     "holds-worktree": "error.holdsWorktree",
     "holds-submodule": "error.holdsSubmodule",
+    "submodule-unregistered": "error.submoduleUnregistered",
     "unsafe-repository": "error.unsafeRepository",
     "nested-repository": "error.nestedRepository",
     submodule: "error.submodule",
@@ -469,6 +470,13 @@ export default function App() {
     const before = trail();
     setTrail([...before, { path: s.path, name: s.name }]);
     if (!(await open(`${s.path.replace(/[\\/]+$/, "")}/${rel.replace(/\/+$/, "")}`, { register: false, keepTrail: true }))) setTrail(before);
+  }
+
+  /// Checks out a submodule not checked out yet, with progress and Cancel as a fetch has.
+  async function updateSubmodule(rel: string) {
+    await runOp((id) => api.submoduleUpdate(id, rel), "nested.submoduleUpdate");
+    setNestedRev((n) => n + 1);
+    void countNested();
   }
 
   /// Back to the repository at `at` in the trail.
@@ -1590,6 +1598,7 @@ export default function App() {
       if (event.type === "workChanged") return void refreshWork();
       if (event.type === "filesChanged") return void edit?.filesChanged(event.dirs);
       if (event.type === "openFilesChanged") return void edit?.openFilesChanged(event.paths);
+      if (event.type === "nestedReposChanged") return void edit?.nestedReposChanged(event.paths);
       if (event.type === "nestedChanged") {
         setNestedRev((n) => n + 1);
         return void countNested();
@@ -2096,6 +2105,7 @@ export default function App() {
                 onFile={setEditFile}
                 onOpenWorktree={(path) => void open(path)}
                 onOpenNested={(rel) => void openNested(rel)}
+                onSubmoduleUpdate={isFolder() || opBusy() ? undefined : (rel) => void updateSubmodule(rel)}
                 nestedRev={nestedRev()}
                 folder={repoKind() === "folder"}
                 onShowCommit={(id) => (batch(() => (setSettings("mode", "git"), setWorkMode(false))), void jump(id))}
@@ -2546,6 +2556,18 @@ export default function App() {
                 {t("hud.open", { ms: s().totalMs.toFixed(1) })}
               </span>
               <span>{t("hud.switch", { ms: switchMs().toFixed(0) })}</span>
+              {/* In Edit mode the work bar isn't on screen: a job started from here (getting a submodule) shows here. */}
+              <Show when={settings.mode === "edit" ? job() : undefined}>
+                {(running) => (
+                  <span class="hud-zoom hud-job">
+                    {t("remote.running", { kind: t(running().kind) })}
+                    <Show when={running().phase}> · {running().phase} {running().percent != null ? `${running().percent}%` : ""}</Show>
+                    <button type="button" onClick={() => void api.cancelJob(s().session).catch(() => undefined)}>
+                      {t("remote.cancel")}
+                    </button>
+                  </span>
+                )}
+              </Show>
               <span class="spacer" />
               <Show when={!isTauri}>
                 <span>{t("hud.bridge")}</span>

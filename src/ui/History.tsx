@@ -20,6 +20,7 @@ const KINDS: Record<string, MessageKey> = {
   "branch-delete": "opkind.branchDelete",
   "branch-rename": "opkind.branchRename",
   fetch: "opkind.fetch",
+  "submodule-update": "opkind.submoduleUpdate",
   pull: "opkind.pull",
   push: "opkind.push",
   merge: "opkind.merge",

@@ -3,7 +3,7 @@
 /**
  * Events the core sends to the UI.
  */
-export type EventDto = { "type": "repoChanged", session: number, generation: number, } | { "type": "workChanged", session: number, } | { "type": "filesChanged", session: number, dirs: Array<string>, } | { "type": "worktreesChanged", session: number, } | { "type": "openFilesChanged", session: number, paths: Array<string>, } | { "type": "nestedChanged", session: number, } | { "type": "folderBecameRepo", session: number, } | { "type": "authPrompt", id: number, 
+export type EventDto = { "type": "repoChanged", session: number, generation: number, } | { "type": "workChanged", session: number, } | { "type": "filesChanged", session: number, dirs: Array<string>, } | { "type": "worktreesChanged", session: number, } | { "type": "openFilesChanged", session: number, paths: Array<string>, } | { "type": "nestedReposChanged", session: number, paths: Array<string>, } | { "type": "nestedChanged", session: number, } | { "type": "folderBecameRepo", session: number, } | { "type": "authPrompt", id: number, 
 /**
  * `username` (password is collected too) · `password` · `passphrase` · `confirm` · `other`
  */
