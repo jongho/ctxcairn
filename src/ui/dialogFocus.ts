@@ -34,6 +34,16 @@ export function hasVisibleModal(): boolean {
   return !!shownTop();
 }
 
+/// A press on a dialog's backdrop that doesn't close it (a sign-in prompt, a dialog busy) would leave focus on the page,
+/// where Escape and the dialog's other keys no longer reach it. The press still clicks; only the focus stays.
+function onDown(e: MouseEvent) {
+  const el = shownTop();
+  const target = e.target;
+  if (el && target instanceof Element && !el.contains(target) && (target.classList.contains("overlay") || target.classList.contains("popover-backdrop"))) {
+    e.preventDefault();
+  }
+}
+
 function onKey(e: KeyboardEvent) {
   const el = shownTop();
   if (!el || e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -70,7 +80,10 @@ export function modal(el: HTMLElement) {
   // Taken now, before the dialog is in the document and anything in it takes focus.
   const active = document.activeElement;
   const opener = active instanceof HTMLElement && active !== document.body ? active : undefined;
-  if (open.length === 0) document.addEventListener("keydown", onKey);
+  if (open.length === 0) {
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown, true);
+  }
   open.push(el);
   queueMicrotask(() => {
     if (el.contains(document.activeElement)) return;
@@ -79,7 +92,10 @@ export function modal(el: HTMLElement) {
   onCleanup(() => {
     const i = open.indexOf(el);
     if (i >= 0) open.splice(i, 1);
-    if (open.length === 0) document.removeEventListener("keydown", onKey);
+    if (open.length === 0) {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown, true);
+    }
     // After the dialog has left the document focus sits on the body, unless the action put it somewhere.
     queueMicrotask(() => {
       const now = document.activeElement;

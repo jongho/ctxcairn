@@ -404,7 +404,13 @@ export default function PdfView(props: Props) {
           tabIndex={0}
           onWheel={onWheel}
           onScroll={onScroll}
-          onKeyDown={(e) => e.key === "Escape" && findOpen() && !e.isComposing && (closeFind(), e.preventDefault())}
+          onKeyDown={(e) => {
+            // Only the find bar closes: in a dialog (file history) the key would close that too.
+            if (e.key !== "Escape" || !findOpen() || e.isComposing) return;
+            closeFind();
+            e.preventDefault();
+            e.stopPropagation();
+          }}
         >
           <Show when={doc()}>
             {(d) => (
