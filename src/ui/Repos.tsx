@@ -13,6 +13,7 @@ import { compareText, t } from "../i18n";
 import { copyText } from "./ContextMenu";
 import Icon from "./Icon";
 import { type RepoEntry, setSettings, settings } from "../settings";
+import { shortcutKey } from "../shortcuts";
 import { followCursor } from "./followCursor";
 import { modal } from "./dialogFocus";
 
@@ -404,6 +405,12 @@ export default function Repos(props: {
     e.preventDefault();
   }
 
+  const isToggleKey = (e: KeyboardEvent) => {
+    const mod = e.metaKey || e.ctrlKey;
+    const key = shortcutKey(e);
+    return mod && !e.shiftKey && !e.altKey && (key === "o" || (key === "p" && settings.mode === "git"));
+  };
+
   return (
     <div class="overlay" onClick={() => !busy() && props.onClose()}>
       <div
@@ -413,7 +420,7 @@ export default function Repos(props: {
         aria-label={t("repos.title")}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (e.key === "Escape") {
+          if (e.key === "Escape" || isToggleKey(e)) {
             e.preventDefault();
             e.stopPropagation();
             if (!busy()) props.onClose();
@@ -712,7 +719,7 @@ export default function Repos(props: {
             onInput={(e) => setAdding(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !composing(e) && !busy() && adding().trim()) void add(adding());
-              if (e.key !== "Escape") e.stopPropagation();
+              if (e.key !== "Escape" && !isToggleKey(e)) e.stopPropagation();
             }}
             spellcheck={false}
           />
@@ -740,7 +747,7 @@ export default function Repos(props: {
             onInput={(e) => setCloneUrl(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !composing(e) && !busy() && cloneUrl().trim()) void clone();
-              if (e.key !== "Escape") e.stopPropagation();
+              if (e.key !== "Escape" && !isToggleKey(e)) e.stopPropagation();
             }}
             spellcheck={false}
           />

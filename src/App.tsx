@@ -1676,9 +1676,6 @@ export default function App() {
         } else if (showSettings() && !confirming() && mod && (e.key === "," || e.code === "Comma")) {
           setShowSettings(false);
           e.preventDefault();
-        } else if (showRepos() && !confirming() && mod && (key === "o" || (key === "p" && settings.mode === "git"))) {
-          setShowRepos(false);
-          e.preventDefault();
         }
         return;
       }
@@ -1775,7 +1772,7 @@ export default function App() {
         // Save even when focus is outside the editor. Also keeps the browser's "Save Page" from appearing anywhere in the app.
         if (settings.mode === "edit") edit?.save();
         if (settings.mode === "edit" || isTauri) e.preventDefault();
-      } else if (mod && (shortcutKey(e) === "o" || (shortcutKey(e) === "p" && settings.mode === "git"))) {
+      } else if (mod && !e.shiftKey && (shortcutKey(e) === "o" || (shortcutKey(e) === "p" && settings.mode === "git"))) {
         // Quick repository switch. In edit mode Ctrl/⌘ P is quick file open, so P is taken only in Git mode (O works anywhere).
         setShowRepos((v) => !v);
         e.preventDefault();
@@ -1827,9 +1824,9 @@ export default function App() {
         (mod && (key === "r" || (key === "u" && !e.shiftKey) || key === "j")) ||
         e.key === "F5" ||
         e.key === "F7" ||
-        // Print, Save Page, and Find Next while a dialog is open: the app's own uses of these keys are behind it, and
-        // inputs in dialogs stop them on their way up.
-        (hasVisibleModal() && ((mod && !e.altKey && (key === "p" || key === "s" || key === "g")) || e.key === "F3")) ||
+        // Find, Open, Print, Save Page, and Find Next while a dialog is open: the app's own uses of these keys are
+        // behind it, and inputs in dialogs stop them on their way up.
+        (hasVisibleModal() && ((mod && !e.altKey && (key === "f" || key === "o" || key === "p" || key === "s" || key === "g")) || e.key === "F3")) ||
         (e.altKey && !mod && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !isEditableTarget(e.target))
       ) {
         e.preventDefault();

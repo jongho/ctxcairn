@@ -141,16 +141,21 @@ impl FolderSession {
                 return;
             }
             // Anything else in a repository's top folder belongs to that repository.
-            {
+            let paths: Vec<&PathBuf> = {
                 let tops = tops_seen.lock().unwrap_or_else(|e| e.into_inner());
-                if !tops.is_empty() && event.paths.iter().all(|p| p.parent().is_some_and(|d| tops.contains(d))) {
-                    return;
+                if tops.is_empty() {
+                    event.paths.iter().collect()
+                } else {
+                    event.paths.iter().filter(|p| !p.parent().is_some_and(|d| tops.contains(d))).collect()
                 }
-            }
-            if event.paths.iter().all(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))) {
+            };
+            if paths.is_empty() {
                 return;
             }
-            if is_touch(&event.kind) && event.paths.iter().all(|p| p.is_dir()) {
+            if paths.iter().all(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))) {
+                return;
+            }
+            if is_touch(&event.kind) && paths.iter().all(|p| p.is_dir()) {
                 return;
             }
             let comes_or_goes = matches!(
@@ -160,14 +165,14 @@ impl FolderSession {
             if !comes_or_goes {
                 return;
             }
-            for dir in event.paths.iter().filter_map(|p| listed_in(&top, p)) {
+            for dir in paths.iter().filter_map(|p| listed_in(&top, p)) {
                 let _ = tx.send(Signal::Dir(dir));
             }
-            for dir in event.paths.iter().filter_map(|p| folder_itself(&top, p, &event.kind)) {
+            for dir in paths.iter().filter_map(|p| folder_itself(&top, p, &event.kind)) {
                 let _ = tx.send(Signal::Dir(dir));
             }
-            for path in event.paths.iter().filter(|p| p.is_dir()) {
-                let _ = tx.send(Signal::NewFolder(path.clone()));
+            for path in paths.iter().filter(|p| p.is_dir()) {
+                let _ = tx.send(Signal::NewFolder((*path).clone()));
             }
         };
         let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
@@ -189,8 +194,9 @@ impl FolderSession {
                 refused = true;
             }
         }
-        *tops.lock().unwrap_or_else(|e| e.into_inner()) = watch_tops(&mut watcher, &nested, &mut watched);
-        self.watch_limited.store(limited || refused, Ordering::Relaxed);
+        let (initial_tops, tops_limited) = watch_tops(&mut watcher, &nested, &mut watched);
+        *tops.lock().unwrap_or_else(|e| e.into_inner()) = initial_tops;
+        self.watch_limited.store(limited || refused || tops_limited, Ordering::Relaxed);
         *slot = Some(watcher);
         drop(slot);
 
@@ -229,10 +235,16 @@ impl FolderSession {
                     let prev_nested = std::mem::take(&mut nested);
                     session.nested.clear();
                     nested = crate::nested::real_paths(&session.workdir());
-                    // Folders that lost their `.git` became ordinary folders and need to be watched again.
+                    // Folders that lost their `.git` became ordinary folders: watch them if not ignored, or drop their top watch.
+                    let mut unwatch_ignored = Vec::new();
                     for old in prev_nested {
                         if old.is_dir() && !nested.iter().any(|n| old.starts_with(n)) {
-                            new_folders.push(old);
+                            let rel = old.strip_prefix(&root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                            if rel.is_empty() || !crate::walk::ignored(&root, std::slice::from_ref(&rel)).is_empty() {
+                                unwatch_ignored.push(old);
+                            } else {
+                                new_folders.push(old);
+                            }
                         }
                     }
                     // What is now inside a repository — or no longer exists — stops being watched. A repository's top
@@ -243,11 +255,11 @@ impl FolderSession {
                             if !d.is_dir() {
                                 return false;
                             }
-                            let inside = nested.iter().any(|n| d.starts_with(n) && d != n);
-                            if inside {
+                            let drop_watch = nested.iter().any(|n| d.starts_with(n) && d != n) || unwatch_ignored.iter().any(|u| d == u);
+                            if drop_watch {
                                 let _ = watcher.unwatch(d);
                             }
-                            !inside
+                            !drop_watch
                         });
                     }
                     drop(slot);
@@ -287,7 +299,11 @@ impl FolderSession {
                 if refresh_tops {
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(watcher) = slot.as_mut() {
-                        *tops.lock().unwrap_or_else(|e| e.into_inner()) = watch_tops(watcher, &nested, &mut watched);
+                        let (next_tops, tops_limited) = watch_tops(watcher, &nested, &mut watched);
+                        *tops.lock().unwrap_or_else(|e| e.into_inner()) = next_tops;
+                        if tops_limited {
+                            session.watch_limited.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
                 if !dirs.is_empty() {
@@ -300,18 +316,30 @@ impl FolderSession {
 
 /// Watches the top folder of each repository inside whose parent is watched, so its `.git` going away is seen: nothing
 /// else there is watched, and without it the folder would stay left out after it stopped being a repository.
-fn watch_tops(watcher: &mut impl Watcher, nested: &[PathBuf], watched: &mut HashSet<PathBuf>) -> HashSet<PathBuf> {
+/// Returns the watched top folders and whether the watch limit or a system watch error left any out.
+fn watch_tops(watcher: &mut impl Watcher, nested: &[PathBuf], watched: &mut HashSet<PathBuf>) -> (HashSet<PathBuf>, bool) {
     let mut tops = HashSet::new();
+    let mut limited = false;
     for top in nested {
         if !top.parent().is_some_and(|p| watched.contains(p)) {
             continue;
         }
-        if watched.contains(top) || watcher.watch(top, notify::RecursiveMode::NonRecursive).is_ok() {
+        if watched.contains(top) {
+            tops.insert(top.clone());
+            continue;
+        }
+        if watched.len() >= MAX_WATCHED {
+            limited = true;
+            continue;
+        }
+        if watcher.watch(top, notify::RecursiveMode::NonRecursive).is_ok() {
             watched.insert(top.clone());
             tops.insert(top.clone());
+        } else if top.is_dir() {
+            limited = true;
         }
     }
-    tops
+    (tops, limited)
 }
 
 enum Signal {

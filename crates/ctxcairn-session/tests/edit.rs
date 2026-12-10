@@ -1123,8 +1123,10 @@ fn repositories_inside_are_searched_only_when_asked_and_never_replaced_in() {
     let under = r.call("find_in_files", json!({ "query": "needle", "nested": true, "dir": "tools/helper/src" })).unwrap();
     assert_eq!(paths(&under), ["tools/helper/src/a.txt"]);
 
-    let refused = r.call("replace_in_files", json!({ "query": "needle", "replacement": "pin", "paths": ["top.txt", "tools/helper/src/a.txt"] })).unwrap_err();
-    assert_eq!(refused.code, "nested-repository");
+    for path in ["tools/helper/src/a.txt", "./tools/helper/src/a.txt", "tools/helper//src/a.txt"] {
+        let refused = r.call("replace_in_files", json!({ "query": "needle", "replacement": "pin", "paths": ["top.txt", path] })).unwrap_err();
+        assert_eq!(refused.code, "nested-repository", "{path}");
+    }
     assert_eq!(std::fs::read_to_string(root.join("top.txt")).unwrap(), "needle at the top\n", "nothing is replaced when one path is refused");
 
     let names = r.call("nested_file_names", json!({ "repo": "tools/helper" })).unwrap();
