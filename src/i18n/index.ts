@@ -189,7 +189,8 @@ const ENCODING_GROUPS: { encodings: string[]; for: (lang: string, rest: string) 
 export function encodingChoices(): string[] {
   const order: string[] = ["UTF-8"];
   for (const tag of userLanguages()) {
-    const [lang, ...rest] = tag.toLowerCase().split(/[-_]/);
+    // A POSIX locale (`ko_KR.UTF-8`, `ko.UTF-8`, `sr_RS@latin`) carries an encoding and modifier after the region.
+    const [lang, ...rest] = tag.split(/[.@]/)[0].toLowerCase().split(/[-_]/);
     for (const group of ENCODING_GROUPS) if (group.for(lang, rest.join("-"))) order.push(...group.encodings);
   }
   for (const group of ENCODING_GROUPS) order.push(...group.encodings);

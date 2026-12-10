@@ -778,8 +778,8 @@ export default function App() {
   async function folderMade(path: string, repo: boolean, parent: string, initError?: unknown) {
     setNewFolder(false);
     setSettings("lastParent", parent);
-    await open(path, { asFolder: false });
-    if (repo) setSettings("mode", "git");
+    // Git mode only for the new repository: if it didn't open, the screen is still the one before.
+    if ((await open(path, { asFolder: false })) && repo) setSettings("mode", "git");
     if (initError !== undefined) fail(initError);
   }
 
@@ -2197,7 +2197,7 @@ export default function App() {
               when={!isFolder()}
               fallback={
                 <NoRepo onOpenOther={() => setShowRepos(true)} onInit={() => setInitFor(s().path)}>
-                  <NestedRepos session={s().session} root={s().path} variant="overview" rev={nestedRev()} onOpen={(rel) => void openNested(rel)} />
+                  <NestedRepos session={s().session} root={s().path} variant="overview" rev={nestedRev()} shown={settings.mode === "git"} onOpen={(rel) => void openNested(rel)} />
                 </NoRepo>
               }
             >
