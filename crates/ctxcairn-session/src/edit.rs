@@ -1596,11 +1596,7 @@ fn not_nested(w: &Workdir, rel: &str) -> Api<()> {
     // Also check with linked parent folders resolved (`alias -> repo`, then `alias/file`).
     if let Ok(full) = inside(w, rel) {
         let root = real(&w.root);
-        let resolved = full
-            .parent()
-            .zip(full.file_name())
-            .and_then(|(dir, name)| dunce::canonicalize(dir).ok().map(|d| d.join(name)))
-            .unwrap_or_else(|| full.clone());
+        let resolved = full.parent().zip(full.file_name()).map(|(dir, name)| real(dir).join(name)).unwrap_or_else(|| full.clone());
         // No link on the way: `containing` above already answered, without resolving every repository's path.
         if resolved == full {
             return Ok(());

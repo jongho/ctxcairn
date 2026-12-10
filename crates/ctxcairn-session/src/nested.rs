@@ -137,8 +137,16 @@ pub(crate) fn real_paths(w: &Workdir) -> Vec<PathBuf> {
 
 /// The entry `rel` is, or is inside, if any.
 pub(crate) fn containing(w: &Workdir, rel: &str) -> Option<NestedRepo> {
-    let rel = rel.trim_matches('/');
+    let rel = normalize_rel(rel);
+    if rel.is_empty() {
+        return None;
+    }
     list(w).into_iter().find(|n| rel == n.path || rel.starts_with(&format!("{}/", n.path)))
+}
+
+/// Normalizes a relative path (`./`, duplicate slashes, or `\`) into `/`-separated form for prefix matching.
+fn normalize_rel(rel: &str) -> String {
+    rel.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/")
 }
 
 /// Watches the open files (`rels`) that are inside repositories here, and reports them as `OpenFilesChanged` when they
