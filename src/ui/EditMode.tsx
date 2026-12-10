@@ -1554,16 +1554,18 @@ export default function EditMode(props: Props) {
   const [namesRead, setNamesRead] = createSignal(false);
   let namesFor = -1;
   async function loadNames(force = false) {
-    if (!force && namesFor === props.session && names().length) return names();
+    if (!force && namesFor === props.session && namesRead()) return names();
     const session = props.session;
     try {
       const listed = await api.fileNames(session);
+      if (props.session !== session) return names();
       namesFor = session;
       setNames(listed.names);
     } catch (e) {
+      if (props.session !== session) return names();
       props.onError(e);
     }
-    if (props.session === session) setNamesRead(true);
+    setNamesRead(true);
     return names();
   }
 

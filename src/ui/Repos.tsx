@@ -416,8 +416,6 @@ export default function Repos(props: {
       <div
         ref={(e) => ((dialogBox = e), modal(e))}
         class="dialog repos"
-        // Clicking somewhere empty in it keeps focus here, not on the page, so its keys (Escape, Ctrl/⌘ O) still reach it.
-        tabIndex={-1}
         role="dialog"
         aria-label={t("repos.title")}
         onClick={(e) => e.stopPropagation()}

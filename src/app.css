@@ -5631,7 +5631,8 @@ kbd {
   font: inherit;
 }
 
-/* A dialog box takes focus itself when it has no field (see `dialogFocus.ts`); that isn't a control to outline. */
-.dialog[tabindex="-1"]:focus {
+/* A dialog box takes focus itself when it has no field or is clicked on empty space (see `dialogFocus.ts`); that isn't a control to outline. */
+.dialog[tabindex="-1"]:focus,
+.palette[tabindex="-1"]:focus {
   outline: none;
 }
