@@ -17,6 +17,10 @@ pub fn is_html(path: &str) -> bool {
 const RAW: &[&str] = &["script", "style", "textarea", "title", "xmp", "noembed", "noframes", "iframe", "plaintext"];
 const HIDDEN: &[&str] = &["head", "template", "svg", "math", "select", "object", "video", "audio", "canvas", "map", "frameset", "dialog"];
 
+/// How deep elements nest at most. Deeper ones keep their text but not their element: what each tag checks against
+/// the open ones then stays bounded, however many a page opens without closing (`<b>` a million times).
+const MAX_OPEN: usize = 256;
+
 /// Elements that never have content or an end tag.
 const VOID: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "keygen", "link", "meta", "param", "source", "track", "wbr",
@@ -351,6 +355,9 @@ pub fn render(source: &str) -> Rendered {
                     Some(t) if !t.is_empty() => format!(" title=\"{}\"", escape(t)),
                     _ => String::new(),
                 };
+                if open.len() >= MAX_OPEN {
+                    continue;
+                }
                 // A link inside a link, or one with no address, keeps only its text.
                 let kind = if open.contains(&"a") || href.trim().is_empty() { Target::Refused } else { target(href) };
                 match kind {
@@ -374,7 +381,7 @@ pub fn render(source: &str) -> Rendered {
             ("a", true) => close(&mut open, &mut out, |n| n == "a" || n == "span"),
             (_, false) => {
                 let Some(kept) = block(name) else { continue };
-                if VOID.contains(&name) {
+                if VOID.contains(&name) || open.len() >= MAX_OPEN {
                     continue;
                 }
                 if marked(kept) && in_pre == 0 {
@@ -446,6 +453,16 @@ fn image(tag: &Tag, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_nesting_is_capped_and_quick() {
+        let source = "<b>".repeat(200_000) + "x";
+        let started = std::time::Instant::now();
+        let r = render(&source);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(r.html.matches("<b>").count() <= MAX_OPEN, "{}", r.html.matches("<b>").count());
+        assert!(r.html.contains('x'));
+    }
 
     /// The start of every tag in the output, through its name and attributes.
     fn tags(html: &str) -> Vec<&str> {
