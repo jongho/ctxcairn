@@ -138,7 +138,9 @@ export type FontWeight = (typeof FONT_WEIGHTS)[number];
 /// Emphasis for each weight. Every weight must have one: adding a weight above fails to compile until it does.
 const MEDIUM_OF: Record<FontWeight, number> = { 300: 500, 400: 500, 500: 600 };
 const BOLD_OF: Record<FontWeight, number> = { 300: 600, 400: 600, 500: 700 };
-/// Headings and bold in rendered documents (700 by default in browsers).
+/// `<b>` and `<strong>` where `bolder` (what browsers use) falls short: from 300 it gives only 400.
+const STRONG_OF: Record<FontWeight, number | undefined> = { 300: 700, 400: undefined, 500: undefined };
+/// Headings and table headers in rendered documents (700 by default in browsers).
 const TEXT_BOLD_OF: Record<FontWeight, number> = { 300: 700, 400: 700, 500: 700 };
 
 const KEY = "ctxcairn.settings.v1";
@@ -267,11 +269,21 @@ createRoot(() => {
       ["--font-w-medium", MEDIUM_OF[ui]],
       ["--font-w-bold", BOLD_OF[ui]],
       ["--text-w", text],
+      ["--text-w-medium", MEDIUM_OF[text]],
+      ["--text-w-semibold", BOLD_OF[text]],
       ["--text-w-bold", TEXT_BOLD_OF[text]],
       ["--mono-w", code],
       ["--mono-w-bold", BOLD_OF[code]],
     ] as const) {
       root.setProperty(name, String(value));
+    }
+    // `<b>` and `<strong>` stay `bolder` (see `app.css`) except from a Light weight, where that would be only 400.
+    for (const [name, weight] of [
+      ["--font-w-strong", ui],
+      ["--text-w-strong", text],
+    ] as const) {
+      if (STRONG_OF[weight]) root.setProperty(name, String(STRONG_OF[weight]));
+      else root.removeProperty(name);
     }
     // CSS picks colors from this attribute. When following the system, the attribute is removed and @media takes over.
     if (settings.theme === "system") delete document.documentElement.dataset.theme;
