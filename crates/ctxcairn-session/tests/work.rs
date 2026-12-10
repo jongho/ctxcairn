@@ -691,10 +691,11 @@ fn a_repository_inside_is_listed_once_and_never_staged_or_discarded() {
     assert_eq!(nested, ["vendor/other/"]);
     assert!(untracked.iter().any(|e| e["path"] == "new.txt" && e["nestedRepo"] == false));
 
-    for path in ["vendor/other/", "vendor/other", "vendor/other/inner.txt"] {
+    for path in ["vendor/other/", "vendor/other", "vendor/other/inner.txt", "vendor", ".", "./"] {
         assert_eq!(r.call("stage", json!({ "paths": [path] })).unwrap_err().code, "nested-repository", "{path}");
         assert_eq!(r.call("discard", json!({ "paths": [path] })).unwrap_err().code, "nested-repository", "{path}");
     }
+    assert_eq!(r.call("stage", json!({ "paths": ["sub/../vendor"] })).unwrap_err().code, "bad-request");
     // Staging everything leaves the repository out.
     r.call("stage", json!({ "all": true })).unwrap();
     let staged = r.fixture.git_text(&["ls-files", "-s"]);

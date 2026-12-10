@@ -253,8 +253,8 @@ impl FolderSession {
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(watcher) = slot.as_mut() {
                         watched.retain(|d| {
-                            // Gone, or moved out of the folder: on Linux the watch would follow the folder there.
-                            if !d.is_dir() {
+                            // Gone, replaced by a link, or moved out of the folder: on Linux the watch would follow it there.
+                            if !d.symlink_metadata().is_ok_and(|m| m.is_dir()) {
                                 let _ = watcher.unwatch(d);
                                 return false;
                             }
@@ -270,11 +270,12 @@ impl FolderSession {
                 }
                 let refresh_tops = repos || !new_folders.is_empty();
                 // A folder made (or moved in) after the watch started is watched too, with what it already holds.
-                if !new_folders.is_empty() {
+                // Also prune folders deleted or moved out even when no new folder arrived.
+                if !new_folders.is_empty() || (!repos && !dirs.is_empty()) {
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(watcher) = slot.as_mut() {
                         watched.retain(|d| {
-                            let here = d.is_dir();
+                            let here = d.symlink_metadata().is_ok_and(|m| m.is_dir());
                             if !here {
                                 let _ = watcher.unwatch(d);
                             }

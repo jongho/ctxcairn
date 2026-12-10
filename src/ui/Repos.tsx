@@ -7,7 +7,7 @@
 
 import { composing } from "../ime";
 import { fold as foldText } from "../fold";
-import { createMemo, createSignal, For, Match, onMount, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onMount, Show, Switch, untrack } from "solid-js";
 import { api, isTauri, pickFolder, type RepoBadge, type WorktreeInfo } from "../api";
 import { compareText, t } from "../i18n";
 import { copyText } from "./ContextMenu";
@@ -418,6 +418,16 @@ export default function Repos(props: {
     return mod && !e.shiftKey && !e.altKey && (key === "o" || (key === "p" && settings.mode === "git"));
   };
 
+  // Swapping Clone -> Cancel or disabling Scan/Add drops focus to document.body; keep it inside the dialog so Escape
+  // and Ctrl/⌘ O still reach this dialog's busy guard without stealing focus from a dialog stacked above it.
+  createEffect(() => {
+    busy();
+    queueMicrotask(() => {
+      const now = document.activeElement;
+      if (dialogBox?.isConnected && (!now || now === document.body)) dialogBox.focus({ preventScroll: true });
+    });
+  });
+
   return (
     <div class="overlay" onClick={() => !busy() && props.onClose()}>
       <div
@@ -491,7 +501,7 @@ export default function Repos(props: {
                 </div>
                 <Show when={props.onNewWorktree}>
                   {(create) => (
-                    <button type="button" class="small-button repos-new-wt" onClick={() => create()()}>
+                    <button type="button" class="small-button repos-new-wt" disabled={!!busy()} onClick={() => create()()}>
                       {t("worktree.new")}
                     </button>
                   )}
@@ -608,6 +618,7 @@ export default function Repos(props: {
                                           <button
                                             type="button"
                                             class="repo-group"
+                                            disabled={!!busy()}
                                             onClick={(e) => {
                                               e.stopPropagation();
                                               props.onInit(repo.path);
@@ -642,6 +653,7 @@ export default function Repos(props: {
                             <button
                               type="button"
                               class="repo-remove"
+                              disabled={!!busy()}
                               title={t("repos.remove")}
                               aria-label={t("repos.remove")}
                               onClick={(e) => {

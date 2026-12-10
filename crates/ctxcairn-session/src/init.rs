@@ -222,9 +222,11 @@ pub struct InitIn {
 }
 
 /// The lines `.gitignore` gains: those of the chosen templates and the chosen paths, minus lines it already has.
-/// Each template's lines come under a `# id` comment.
-pub(crate) fn gitignore_text(existing: Option<&str>, templates: &[String], ignore: &[String]) -> Option<String> {
-    let have: std::collections::HashSet<&str> = existing.unwrap_or("").lines().map(str::trim).collect();
+/// Each template's lines come under a `# id` comment. Preserves non-UTF-8 bytes in the existing file as is.
+pub(crate) fn gitignore_bytes(existing: Option<&[u8]>, templates: &[String], ignore: &[String]) -> Option<Vec<u8>> {
+    let raw = existing.unwrap_or(&[]);
+    let lossy = String::from_utf8_lossy(raw);
+    let have: std::collections::HashSet<&str> = lossy.lines().map(str::trim).collect();
     let mut blocks: Vec<String> = Vec::new();
     for id in templates {
         let Some((_, lines)) = TEMPLATES.iter().find(|(t, _)| t == id) else { continue };
@@ -247,17 +249,25 @@ pub(crate) fn gitignore_text(existing: Option<&str>, templates: &[String], ignor
     if blocks.is_empty() {
         return None;
     }
-    let mut text = existing.unwrap_or("").to_owned();
     // Same line endings as the file already has; LF for a new one.
-    let crlf = text.contains("\r\n");
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    let crlf = raw.windows(2).any(|w| w == b"\r\n");
+    let eol: &[u8] = if crlf { b"\r\n" } else { b"\n" };
+    let mut out = raw.to_vec();
+    if !out.is_empty() && !out.ends_with(b"\n") {
+        out.extend_from_slice(eol);
     }
-    if !text.is_empty() {
-        text.push('\n');
+    if !out.is_empty() {
+        out.extend_from_slice(eol);
     }
-    text.push_str(&blocks.join("\n"));
-    Some(if crlf { text.replace("\r\n", "\n").replace('\n', "\r\n") } else { text })
+    let appended = blocks.join("\n");
+    let appended = if crlf { appended.replace('\n', "\r\n") } else { appended };
+    out.extend_from_slice(appended.as_bytes());
+    Some(out)
+}
+
+#[cfg(test)]
+pub(crate) fn gitignore_text(existing: Option<&str>, templates: &[String], ignore: &[String]) -> Option<String> {
+    gitignore_bytes(existing.map(str::as_bytes), templates, ignore).map(|b| String::from_utf8(b).unwrap())
 }
 
 /// A path as a `.gitignore` pattern that matches only itself: `*`, `?`, `[`, and `\` stand for themselves, and spaces
@@ -346,7 +356,7 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
     // One that exists but can't be read isn't written over: its rules would be lost.
     let existing = match (&meta, linked) {
         (Some(_), false) => match std::fs::read(&gitignore) {
-            Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            Ok(bytes) => Ok(Some(bytes)),
             Err(e) => Err(e.to_string()),
         },
         _ => Ok(None),
@@ -358,10 +368,10 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
         match existing {
             Err(e) => failed = Some(("gitignore", e)),
             Ok(existing) => {
-                if let Some(text) = gitignore_text(existing.as_deref(), &input.templates, &input.ignore) {
+                if let Some(bytes) = gitignore_bytes(existing.as_deref(), &input.templates, &input.ignore) {
                     if linked {
                         failed = Some(("gitignore", ".gitignore is not a regular file that can be added to".to_owned()));
-                    } else if let Err(e) = crate::edit::write_atomic(&gitignore, text.as_bytes()) {
+                    } else if let Err(e) = crate::edit::write_atomic(&gitignore, &bytes) {
                         failed = Some(("gitignore", e.to_string()));
                     }
                 }
@@ -494,6 +504,11 @@ mod tests {
             gitignore_text(None, &[], &["src/routes/[id]/.env".to_owned(), "a*b?.txt".to_owned(), "notes ".to_owned(), "sub/".to_owned()]).unwrap(),
             "/src/routes/\\[id]/.env\n/a\\*b\\?.txt\n/notes\\ \n/sub/\n"
         );
+        // Existing non-UTF-8 bytes are preserved verbatim when appending new rules.
+        let legacy = b"# \xbb\xf5\xc6\xfa\xb4\xf5\n*.bak\n";
+        let out = gitignore_bytes(Some(legacy), &[], &[".env".to_owned()]).unwrap();
+        assert!(out.starts_with(legacy));
+        assert!(out.ends_with(b"\n\n/.env\n"));
     }
 
     #[test]

@@ -969,20 +969,30 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // A short name of its own: the file's name in it could pass the length limit, and two saves at once (the editor and
     // a replace) would share one temporary file.
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temp = dir.join(format!(".ctxcairn-{}-{seq}.tmp", std::process::id()));
     let permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        // Made readable by the owner alone while the content goes in, when an original's permissions come after: a
-        // private file's content is never in a file others can read.
-        #[cfg(unix)]
-        if permissions.is_some() {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
+    // Create exclusively so a pre-existing file or symlink is never overwritten, advancing `SEQ` past stale temp files.
+    let (temp, mut file) = {
+        let mut attempt = 0u32;
+        loop {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let candidate = dir.join(format!(".ctxcairn-{}-{seq}.tmp", std::process::id()));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            // Made readable by the owner alone while the content goes in, when an original's permissions come after: a
+            // private file's content is never in a file others can read.
+            #[cfg(unix)]
+            if permissions.is_some() {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            match options.open(&candidate) {
+                Ok(file) => break (candidate, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 64 => attempt += 1,
+                Err(e) => return Err(e),
+            }
         }
-        let mut file = options.open(&temp)?;
+    };
+    let result = (|| {
         file.write_all(bytes)?;
         // Make sure the content reaches disk before renaming. Otherwise a power loss could leave an empty file.
         file.sync_all()?;

@@ -64,6 +64,7 @@ pub fn format(extension: &str, data: &[u8]) -> Option<Format> {
 pub fn loadable(format: Format, data: &[u8]) -> Option<(Vec<u8>, &'static str)> {
     match format {
         Format::Collection => {
+            be32(data, 8).filter(|&n| n > 0)?;
             let offset = be32(data, 12)? as usize;
             let font = standalone(data, offset)?;
             let mime = if font.starts_with(b"OTTO") { "font/otf" } else { "font/ttf" };
@@ -200,15 +201,16 @@ type Tables = HashMap<[u8; 4], Vec<u8>>;
 
 /// The wanted tables of the font whose table directory starts at `at` (0, or a collection's offset).
 fn sfnt_tables(data: &[u8], at: usize) -> Option<Tables> {
-    let count = be16(data, at + 4)? as usize;
+    let count = be16(data, at.checked_add(4)?)? as usize;
+    let dir = at.checked_add(12)?;
     let mut tables = Tables::new();
     for i in 0..count {
-        let record = at + 12 + i * 16;
+        let record = dir.checked_add(i.checked_mul(16)?)?;
         let t = tag(data, record)?;
         // The first record of a tag counts; a file repeating one (thousands of times) is not copied each time.
         if WANTED.contains(&&t) && !tables.contains_key(&t) {
-            let offset = be32(data, record + 8)? as usize;
-            let len = be32(data, record + 12)? as usize;
+            let offset = be32(data, record.checked_add(8)?)? as usize;
+            let len = be32(data, record.checked_add(12)?)? as usize;
             if len <= table_limit(&t)
                 && let Some(body) = data.get(offset..offset.checked_add(len)?)
             {
@@ -221,13 +223,14 @@ fn sfnt_tables(data: &[u8], at: usize) -> Option<Tables> {
 
 /// A collection member as a file of its own: its table directory followed by its tables, offsets rewritten.
 fn standalone(data: &[u8], at: usize) -> Option<Vec<u8>> {
-    let count = be16(data, at + 4)? as usize;
-    let head = 12 + count * 16;
+    let count = be16(data, at.checked_add(4)?)? as usize;
+    let dir = at.checked_add(12)?;
+    let head = 12usize.checked_add(count.checked_mul(16)?)?;
     let mut out = data.get(at..at.checked_add(head)?)?.to_vec();
     for i in 0..count {
-        let record = at + 12 + i * 16;
-        let offset = be32(data, record + 8)? as usize;
-        let len = be32(data, record + 12)? as usize;
+        let record = dir.checked_add(i.checked_mul(16)?)?;
+        let offset = be32(data, record.checked_add(8)?)? as usize;
+        let len = be32(data, record.checked_add(12)?)? as usize;
         let body = data.get(offset..offset.checked_add(len)?)?;
         // Tables may all point at the same bytes: the copy is bounded, not the sum of what they claim.
         if out.len() + len > MAX_FONT_BYTES {

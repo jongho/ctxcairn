@@ -343,21 +343,26 @@ fn checked(paths: &[String]) -> Api<()> {
 fn no_nested_repo(git: &Git, now: Option<&status::Status>, paths: &[String]) -> Api<()> {
     let root = git.workdir();
     // A path's folders, as git takes them: `./` and doubled slashes dropped, and on Windows `\` separating too.
-    let parts_of = |path: &str| -> Vec<String> {
-        path.split(|c| c == '/' || (cfg!(windows) && c == '\\')).filter(|p| !p.is_empty() && *p != ".").map(str::to_owned).collect()
-    };
-    // Per path, the depths (1 = first component) of folders on its way that hold a `.git`.
-    let hits: Vec<(&String, Vec<String>, Vec<usize>)> = paths
-        .iter()
-        .map(|path| {
-            let parts = parts_of(path);
-            let depths = (1..=parts.len()).filter(|&d| root.join(parts[..d].join("/")).join(".git").exists()).collect();
-            (path, parts, depths)
-        })
-        .collect();
-    // A folder staged whole takes in a repository anywhere below it too (`vendor` holding `vendor/lib/.git`). The
-    // status lists such a repository as an untracked entry of its own, so it is read for any folder asked.
-    let folders = hits.iter().any(|(_, parts, _)| !parts.is_empty() && root.join(parts.join("/")).is_dir());
+    // Absolute paths and `..` can't be matched reliably by component prefixes, so refuse them outright.
+    let mut hits: Vec<(&String, Vec<String>, Vec<usize>)> = Vec::with_capacity(paths.len());
+    for path in paths {
+        if std::path::Path::new(path).is_absolute() {
+            return Err(ApiError::new("bad-request", format!("the path points outside the working tree: {path}")));
+        }
+        let parts: Vec<String> = path
+            .split(|c| c == '/' || (cfg!(windows) && c == '\\'))
+            .filter(|p| !p.is_empty() && *p != ".")
+            .map(str::to_owned)
+            .collect();
+        if parts.iter().any(|p| p == "..") {
+            return Err(ApiError::new("bad-request", format!("the path points outside the working tree: {path}")));
+        }
+        let depths = (1..=parts.len()).filter(|&d| root.join(parts[..d].join("/")).join(".git").exists()).collect();
+        hits.push((path, parts, depths));
+    }
+    // A folder staged whole (including `.` for the whole working tree) takes in a repository anywhere below it too.
+    // The status lists such a repository as an untracked entry of its own, so it is read for any folder asked.
+    let folders = hits.iter().any(|(_, parts, _)| parts.is_empty() || root.join(parts.join("/")).is_dir());
     if !folders && hits.iter().all(|(_, _, d)| d.is_empty()) {
         return Ok(());
     }
@@ -374,11 +379,10 @@ fn no_nested_repo(git: &Git, now: Option<&status::Status>, paths: &[String]) -> 
         // A folder on the way with a `.git` of its own (inside a submodule too: its files are its repository's), or the
         // path itself when it is such a folder but not one of our submodules; or one below the folder asked.
         let refused = depths.iter().any(|&d| d < parts.len() || !tracked_gitlink(git, now, &parts[..d].join("/")))
-            || (!joined.is_empty()
-                && now.untracked.iter().any(|e| {
-                    let inner = e.path.trim_end_matches('/');
-                    e.nested_repo && inner != joined && crate::nested::rel_within(inner, &joined)
-                }));
+            || now.untracked.iter().any(|e| {
+                let inner = e.path.trim_end_matches('/');
+                e.nested_repo && (joined.is_empty() || (inner != joined && crate::nested::rel_within(inner, &joined)))
+            });
         if refused {
             return Err(ApiError::new(
                 "nested-repository",

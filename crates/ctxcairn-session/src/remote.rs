@@ -319,7 +319,7 @@ fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> 
     let git = match op {
         Some(op) => {
             let (key, value) = ctxcairn_write::askpass::Broker::op_env(op);
-            tied = git.clone().with_env(key, value);
+            tied = git.clone().with_envs(session.helper_envs.clone()).with_env(key, value);
             &tied
         }
         None => git,
@@ -488,7 +488,7 @@ pub fn auto_pull(session: &Session, input: AutoPullIn) -> Api<Value> {
             return Err(ApiError::new("bad-request", format!("not a remote name: {remote}")));
         }
         let (key, value) = ctxcairn_write::askpass::Broker::quiet_env();
-        let mut quiet = git.clone().with_env(key, value);
+        let mut quiet = git.clone().with_envs(session.helper_envs.clone()).with_env(key, value);
         let op = session.broker.as_ref().map(|broker| broker.begin());
         if let Some(op) = op {
             let (key, value) = ctxcairn_write::askpass::Broker::op_env(op);

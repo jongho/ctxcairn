@@ -1570,7 +1570,7 @@ export default function EditMode(props: Props) {
               mode: "view",
             });
           },
-          props.onError,
+          (e) => session === props.session && props.onError(e),
         );
         return;
       }
@@ -2210,6 +2210,7 @@ export default function EditMode(props: Props) {
             if (x.dirty) patch(x.path, { external: true });
             else {
               await reload(x.path);
+              if (session !== props.session) return;
               // The reading view shows its own copy of the text.
               if (x.path === tab()?.path) setViewRev((n) => n + 1);
             }
@@ -2326,7 +2327,7 @@ export default function EditMode(props: Props) {
           }
         }
       }
-      await restoreDrafts();
+      await restoreDrafts(overtaken);
     } finally {
       if (!overtaken()) finishRestore(root, started);
     }
@@ -2339,13 +2340,15 @@ export default function EditMode(props: Props) {
     if (x?.loading && !x.rendered && !x.file && !x.link && x.path !== started) void loadTab(x.path);
   }
   /// Reopens every file of this repository that has a draft, its tab included even if the tab wasn't kept.
-  async function restoreDrafts() {
+  async function restoreDrafts(overtaken: () => boolean) {
     if (!settings.keepDrafts) return;
     const session = props.session;
     const paths = await api.draftPaths(session).catch(() => [] as string[]);
+    if (overtaken() || session !== props.session) return;
     for (const path of paths) {
       const draft = await api.draftRead(session, path).catch(() => null);
-      if (!draft || session !== props.session) continue;
+      if (overtaken() || session !== props.session) return;
+      if (!draft) continue;
       if (!tabs.some((x) => x.path === path)) {
         setTabs(tabs.length, { path, pinned: true, md: hasRenderedView(path), mode: "view", loading: true, saved: "", dirty: false, saving: false, external: false });
         if (at() < 0) setAt(0);
@@ -2355,6 +2358,7 @@ export default function EditMode(props: Props) {
       } catch (e) {
         console.error("draft restore", path, e);
       }
+      if (overtaken() || session !== props.session) return;
     }
   }
   // Selecting a tab reads it if not yet read (restored tabs read only the initially selected one).

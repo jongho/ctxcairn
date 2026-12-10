@@ -495,10 +495,8 @@ export default function App() {
   async function openNested(rel: string) {
     const s = summary();
     if (!s) return;
-    const before = trail();
-    setTrail([...before, { path: s.path, name: s.name }]);
-    // Put back only on failure: an open overtaken by another leaves the trail to that one.
-    if ((await open(`${s.path.replace(/[\\/]+$/, "")}/${rel.replace(/\/+$/, "")}`, { register: false, keepTrail: true })) === false) setTrail(before);
+    const nextTrail = [...trail(), { path: s.path, name: s.name }];
+    await open(`${s.path.replace(/[\\/]+$/, "")}/${rel.replace(/\/+$/, "")}`, { register: false, trail: nextTrail });
   }
 
   /// A repository inside became ignored: the overview and the count read it again.
@@ -519,8 +517,7 @@ export default function App() {
     const before = trail();
     const target = before[at];
     if (!target) return;
-    setTrail(before.slice(0, at));
-    if ((await open(target.path, { register: false, keepTrail: true })) === false) setTrail(before);
+    await open(target.path, { register: false, trail: before.slice(0, at) });
   }
 
   /// The menu of the "Repositories inside" button: back out along the trail, or into one inside.
@@ -559,11 +556,15 @@ export default function App() {
         <button
           class="secondary"
           onClick={async () => {
+            const session = sessionId();
+            if (session == null) return;
             try {
-              adoptWork(await api.ignoreNested(sessionId()!, p.path));
+              const status = await api.ignoreNested(session, p.path);
+              if (sessionId() !== session) return;
+              adoptWork(status);
               nestedIgnored();
             } catch (e) {
-              fail(e);
+              if (sessionId() === session) fail(e);
             }
           }}
         >
@@ -631,16 +632,20 @@ export default function App() {
 
   /// Opens a repository, worktree, or a folder git doesn't manage. Returns whether it opened.
   /// `register: false` leaves the repository list alone (a repository only looked into, from the one around it).
-  /// `keepTrail` keeps the way back to the repositories around it.
+  /// `trail` replaces the breadcrumb trail atomically once the open succeeds (defaults to clearing it).
   /// Counts opens: one overtaken by a later (a slow repository, then a quick one) leaves the screen to the later.
   let openSeq = 0;
   /// Opens a repository or folder. `undefined` when another open overtook this one: neither done nor failed.
-  async function open(target: string, opts: { asFolder?: boolean; register?: boolean; keepTrail?: boolean } = {}): Promise<boolean | undefined> {
+  async function open(
+    target: string,
+    opts: { asFolder?: boolean; register?: boolean; trail?: { path: string; name: string }[] } = {},
+  ): Promise<boolean | undefined> {
     if (!target.trim()) return false;
     const seq = ++openSeq;
     // Save the text being edited before leaving. Going to another repository closes edit-mode tabs.
-    if (!(await flushEdits())) return false;
+    const flushed = await flushEdits();
     if (seq !== openSeq) return undefined;
+    if (!flushed) return false;
     restoring = undefined;
     setBusy(true);
     setError("");
@@ -702,7 +707,7 @@ export default function App() {
       // which worktree was open last, so opening it goes back there.
       const home = next.linked && next.main ? next.main : next.path;
       if (opts.register !== false) registerRepo(home);
-      if (!opts.keepTrail) setTrail([]);
+      setTrail(opts.trail ?? []);
       void countNested();
       setNestedRev((n) => n + 1);
       setSettings("repos", (r) => r.path === home, {
@@ -1677,6 +1682,10 @@ export default function App() {
       // While a modal dialog is visible, keep workspace shortcuts behind it from firing (allowing Escape and toggling
       // the active top-level dialog off with its own shortcut).
       if (hasVisibleModal()) {
+        if (authQueue().length > 0) {
+          if (e.key === "Escape") e.preventDefault();
+          return;
+        }
         if (e.key === "Escape") {
           if (e.defaultPrevented) return;
           if (confirming()) setConfirming(undefined);
@@ -1686,7 +1695,6 @@ export default function App() {
           else if (showHistory()) setShowHistory(false);
           else if (showSettings()) setShowSettings(false);
           else if (showBranches()) setShowBranches(false);
-          else if (showRepos()) setShowRepos(false);
           else if (gitInfo()?.found === false && !gitMissingClosed()) setGitMissingClosed(true);
           e.preventDefault();
           return;

@@ -102,8 +102,8 @@ export function modal(el: HTMLElement) {
       const lost = !now || now === document.body || el.contains(now);
       if (!lost) return;
       if (opener?.isConnected && !opener.closest("[inert]")) opener.focus({ preventScroll: true });
-      // What opened it is gone (a menu item): the dialog still open underneath, if any, takes the keyboard back.
-      else shownTop()?.focus({ preventScroll: true });
+      // What opened it is gone or disabled (a menu item, or a button now busy): the dialog underneath takes focus back.
+      if (!opener || document.activeElement !== opener) shownTop()?.focus({ preventScroll: true });
     });
   });
 }

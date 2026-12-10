@@ -95,7 +95,7 @@ fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Events>) -> std::i
     let mut parts = request_line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
 
-    let (mut length, mut trusted, mut origin_ok, mut host_ok) = (0usize, false, true, false);
+    let (mut length, mut trusted, mut origin_ok, mut host_ok, mut host_seen) = (0usize, false, true, false, false);
     let mut header_count = 0usize;
     loop {
         let line = match read_bounded_line(&mut reader, MAX_HEADER_LINE) {
@@ -121,8 +121,11 @@ fn serve(stream: TcpStream, manager: &Manager, events: &Mutex<Events>) -> std::i
             },
             "x-ctxcairn-dev" => trusted = value == "1",
             // A page whose own name was pointed at this address (DNS rebinding) sends its own name here, and no Origin
-            // on a GET: only the bridge's own names are answered.
-            "host" => host_ok = ALLOWED_HOSTS.contains(&value),
+            // on a GET: only the bridge's own names are answered. Reject duplicate Host headers too.
+            "host" => {
+                host_ok = !host_seen && ALLOWED_HOSTS.contains(&value.to_ascii_lowercase().as_str());
+                host_seen = true;
+            }
             // Every Origin given must be allowed, not just the last one.
             "origin" => origin_ok &= ALLOWED_ORIGINS.contains(&value),
             _ => {}
