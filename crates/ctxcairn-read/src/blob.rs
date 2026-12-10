@@ -150,10 +150,11 @@ pub fn icns_png(data: &[u8]) -> Option<&[u8]> {
     let mut best: Option<(u32, &[u8])> = None;
     while at + 8 <= end {
         let len = u32::from_be_bytes(data[at + 4..at + 8].try_into().ok()?) as usize;
-        if len < 8 || at + len > end {
+        let Some(next) = at.checked_add(len) else { break };
+        if len < 8 || next > end {
             break;
         }
-        let body = &data[at + 8..at + len];
+        let body = &data[at + 8..next];
         // The width is the first field of IHDR, the chunk that always comes right after the signature.
         if body.starts_with(PNG)
             && let Some(width) = body.get(16..20).map(|w| u32::from_be_bytes(w.try_into().unwrap_or_default()))
@@ -161,7 +162,7 @@ pub fn icns_png(data: &[u8]) -> Option<&[u8]> {
         {
             best = Some((width, body));
         }
-        at += len;
+        at = next;
     }
     best.map(|(_, png)| png)
 }

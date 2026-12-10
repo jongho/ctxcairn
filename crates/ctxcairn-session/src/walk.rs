@@ -19,34 +19,10 @@ use crate::dto::{GrepHit, GrepResult};
 /// A walker over `dir` (inside `root`) that skips what `.gitignore` excludes.
 pub(crate) fn walker(root: &Path, dir: &Path) -> WalkBuilder {
     let root = root.to_owned();
-    // The walk reads `.gitignore` files from `dir` down; those of the folders from the top to above `dir` are read
-    // here, deepest first, and judge what the walk's own don't exclude.
-    let above: Vec<Gitignore> = match dir.strip_prefix(&root) {
-        Ok(rest) if !rest.as_os_str().is_empty() => {
-            let mut level = root.clone();
-            let mut levels = vec![level.clone()];
-            let mut parts: Vec<_> = rest.components().collect();
-            parts.pop();
-            for part in parts {
-                level.push(part);
-                levels.push(level.clone());
-            }
-            levels
-                .into_iter()
-                .rev()
-                .filter_map(|level| {
-                    let file = level.join(".gitignore");
-                    file.is_file().then(|| {
-                        let mut builder = GitignoreBuilder::new(&level);
-                        builder.add(&file);
-                        builder.build().ok()
-                    })?
-                })
-                .collect()
-        }
-        _ => Vec::new(),
-    };
-    let mut builder = WalkBuilder::new(dir);
+    let dir = dir.to_owned();
+    let start = if dir.starts_with(&root) { root.clone() } else { dir.clone() };
+    let narrow = start != dir;
+    let mut builder = WalkBuilder::new(&start);
     // Global excludes are matched relative to this; by default it is the process's current folder.
     builder.current_dir(root.clone());
     builder
@@ -61,21 +37,19 @@ pub(crate) fn walker(root: &Path, dir: &Path) -> WalkBuilder {
         .follow_links(false)
         .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(move |entry| {
+            let path = entry.path();
+            // When walking a subfolder, descend from the top so every `.gitignore` along the way (including `!`
+            // negations and ignored ancestors) applies in git's own order, while pruning siblings outside `dir`.
+            if narrow && !dir.starts_with(path) && !path.starts_with(&dir) {
+                return false;
+            }
             if entry.file_name().eq_ignore_ascii_case(".git") {
                 return false;
             }
             // A folder below the top that holds a repository of its own belongs to that repository.
             let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
-            let nested = entry.depth() > 0 && is_dir && entry.path() != root && entry.path().join(".git").exists();
-            if nested {
-                return false;
-            }
-            let excluded_above = entry.depth() > 0
-                && above.iter().find_map(|rules| {
-                    let found = rules.matched(entry.path(), is_dir);
-                    (found.is_ignore() || found.is_whitelist()).then(|| found.is_ignore())
-                }) == Some(true);
-            !excluded_above
+            let nested = entry.depth() > 0 && is_dir && path != root && path.join(".git").exists();
+            !nested
         });
     builder
 }
@@ -163,7 +137,7 @@ pub(crate) fn folders(root: &Path, max: usize) -> (Vec<PathBuf>, bool) {
 pub(crate) fn folders_in(root: &Path, dir: &Path, max: usize) -> (Vec<PathBuf>, bool) {
     let mut out = Vec::new();
     for entry in walker(root, dir).build().flatten() {
-        if entry.file_type().is_some_and(|t| t.is_dir()) {
+        if entry.path().starts_with(dir) && entry.file_type().is_some_and(|t| t.is_dir()) {
             if out.len() >= max {
                 return (out, true);
             }
@@ -193,13 +167,13 @@ pub(crate) fn grep(root: &Path, patterns: &[&str], options: &GrepOptions) -> Gre
     let hits = Mutex::new(Vec::new());
     let full = AtomicBool::new(false);
     walker(root, &start).build_parallel().run(|| {
-        let (hits, full, needles) = (&hits, &full, &needles);
+        let (hits, full, needles, start) = (&hits, &full, &needles, &start);
         Box::new(move |entry| {
             if full.load(Ordering::Relaxed) {
                 return WalkState::Quit;
             }
             let Ok(entry) = entry else { return WalkState::Continue };
-            if !entry.file_type().is_some_and(|t| t.is_file()) {
+            if !entry.path().starts_with(start) || !entry.file_type().is_some_and(|t| t.is_file()) {
                 return WalkState::Continue;
             }
             let Some(rel) = rel_of(root, entry.path()) else { return WalkState::Continue };
@@ -334,6 +308,13 @@ mod tests {
         let mut got: Vec<&str> = got.iter().map(String::as_str).collect();
         got.sort();
         assert_eq!(got, ["build", "build/keep.txt", "build/sub/a.txt", "docs/other.log"]);
+        // Subfolder walks keep child `!` negations and still skip ignored ancestors.
+        let opts = GrepOptions { case_sensitive: false, dir: "docs", extensions: &[], max_bytes: 1024, max_hits: 50, keep: &|_| true };
+        let docs_hits: Vec<String> = grep(&root, &["x"], &opts).hits.into_iter().map(|h| h.path).collect();
+        assert_eq!(docs_hits, ["docs/a.md", "docs/keep.log"]);
+        let build_opts = GrepOptions { dir: "build", ..opts };
+        assert!(grep(&root, &["x"], &build_opts).hits.is_empty());
+        assert!(folders_in(&root, &root.join("build"), 100).0.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

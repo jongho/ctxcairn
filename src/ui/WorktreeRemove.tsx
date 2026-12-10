@@ -106,7 +106,7 @@ export default function WorktreeRemove(props: {
                       setBusy(true);
                       try {
                         props.onUnlocked(await api.worktreeLock(props.session, props.path, false));
-                        void refetch();
+                        await refetch();
                       } catch (e) {
                         props.onError(e);
                       } finally {

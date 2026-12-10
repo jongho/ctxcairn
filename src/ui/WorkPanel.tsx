@@ -68,10 +68,11 @@ export default function WorkPanel(props: Props) {
     setBusy(true);
     try {
       const status = await run();
-      if (session === props.session) props.onStatus(status);
+      if (session !== props.session) return false;
+      props.onStatus(status);
       return true;
     } catch (e) {
-      props.onError(e);
+      if (session === props.session) props.onError(e);
       return false;
     } finally {
       setBusy(false);
@@ -125,7 +126,7 @@ export default function WorkPanel(props: Props) {
       props.onStatus(result.status);
       props.onCommitted(result.id);
     } catch (e) {
-      props.onError(e);
+      if (session === props.session) props.onError(e);
     } finally {
       setBusy(false);
     }

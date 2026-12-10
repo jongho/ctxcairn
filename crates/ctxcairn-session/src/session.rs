@@ -125,6 +125,8 @@ pub struct Session {
     pub job: Mutex<Option<Cancel>>,
     /// Broker that lets the app take the answer when git asks for a password.
     pub broker: Option<Broker>,
+    /// Environment that points git at the credential helper — passed only to remote commands, never to local ones.
+    pub(crate) helper_envs: Vec<(String, String)>,
     emit: OnceLock<Emit>,
 }
 
@@ -158,12 +160,13 @@ impl Session {
         let layout_ms = history.timings.layout_ms + ms(t);
         // The screen shows the working folder. For a bare repository, the repository folder itself.
         let shown = repo.workdir().unwrap_or(repo.path()).to_owned();
-        // The program invoked as the helper is the app itself. On launch, the app first checks whether it was invoked as the helper.
-        let envs = match (broker, helper.map_or_else(std::env::current_exe, Ok)) {
+        // The program invoked as the helper is the app itself. Kept off local git commands (hooks, filters) and
+        // attached only to remote operations in `remote.rs`.
+        let helper_envs = match (broker, helper.map_or_else(std::env::current_exe, Ok)) {
             (Some(b), Ok(exe)) => b.env(&exe),
             _ => Vec::new(),
         };
-        let git = repo.workdir().map(|dir| Git::new(dir).with_envs(envs));
+        let git = repo.workdir().map(Git::new);
         let oplog = OpLog::new(repo.path());
         let name = shown.file_name().map_or_else(|| shown.display().to_string(), |n| n.to_string_lossy().into_owned());
         let worktrees = ctxcairn_graph::worktrees::list(&repo);
@@ -217,6 +220,7 @@ impl Session {
             writing: Mutex::new(()),
             job: Mutex::new(None),
             broker: broker.cloned(),
+            helper_envs,
             emit: emit_slot,
         });
         session.continue_load(loader, done);
@@ -791,8 +795,10 @@ impl Session {
         *slot = Some(watcher);
         drop(slot);
         if !self.replan_work_watch() {
-            // Not even the working folder could be watched.
+            // Not even the working folder could be watched; clear saved plans so a later enable starts fresh.
             *self.work_watcher.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.work_plan.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.work_tops.lock().unwrap_or_else(|e| e.into_inner()).clear();
             return;
         }
 
@@ -877,11 +883,18 @@ impl Session {
         // The plan lock is never held while (un)watching: the event handler takes it on notify's thread, which
         // `watch` itself may be waiting on.
         let old = self.work_plan.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        // Only what changed is touched. Watches kept as they are cost nothing, while a recursive one taken down and put
-        // back walks its whole tree again (on Linux, one inotify watch per folder). A folder whose mode changed is in
-        // both lists, so it is unwatched first and watched again.
+        // Each repository inside is left out of the plan, its top folder too; that folder is watched by itself, so its
+        // `.git` going away (`rm -rf sub/.git`) is seen and the folder joins the plan again.
+        let next_tops: Vec<PathBuf> = nested.iter().filter(|n| **n != root && n.starts_with(&root)).cloned().collect();
+        let old_tops = self.work_tops.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // Unwatch everything being removed first (both plan entries and old nested tops), before adding new watches:
+        // a folder whose `.git` just went away leaves `old_tops` and joins `next` in the same replan, so unwatching
+        // `old_tops` afterward would tear down the watch `next` just registered.
         for entry in old.iter().filter(|e| !next.contains(e)) {
             let _ = watcher.unwatch(&entry.0);
+        }
+        for top in old_tops.iter().filter(|t| !next_tops.contains(t)) {
+            let _ = watcher.unwatch(top);
         }
         // The root was watched already if it is kept as it was (always, when the plan is the same).
         let mut root_ok = old == next || old.iter().any(|e| e.0 == root && next.contains(e));
@@ -890,20 +903,13 @@ impl Session {
             let ok = watcher.watch(dir, mode).is_ok();
             root_ok |= ok && *dir == root;
         }
-        *self.work_plan.lock().unwrap_or_else(|e| e.into_inner()) = next;
-        // Each repository inside is left out of the plan, its top folder too; that folder is watched by itself, so its
-        // `.git` going away (`rm -rf sub/.git`) is seen and the folder joins the plan again.
-        let next_tops: Vec<PathBuf> = nested.iter().filter(|n| **n != root && n.starts_with(&root)).cloned().collect();
-        let old_tops = std::mem::take(&mut *self.work_tops.lock().unwrap_or_else(|e| e.into_inner()));
-        for top in old_tops.iter().filter(|t| !next_tops.contains(t)) {
-            let _ = watcher.unwatch(top);
-        }
         let mut kept = Vec::new();
         for top in next_tops {
             if old_tops.contains(&top) || watcher.watch(&top, notify::RecursiveMode::NonRecursive).is_ok() {
                 kept.push(top);
             }
         }
+        *self.work_plan.lock().unwrap_or_else(|e| e.into_inner()) = next;
         *self.work_tops.lock().unwrap_or_else(|e| e.into_inner()) = kept;
         root_ok
     }
@@ -1103,38 +1109,42 @@ impl Manager {
 
     /// Moves the session just used to the end and, past the limit, evicts the least recently used one.
     fn touch(&self, id: u32) {
-        let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
-        recent.retain(|x| *x != id);
-        recent.push(id);
-        while recent.len() > MAX_SESSIONS {
-            // Switching between one repository's worktrees mustn't push other repositories out, so a linked worktree's
-            // session whose repository has another session open goes first. Otherwise the least recently used one.
-            let at = {
-                let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
-                let shared = |s: &Session| sessions.values().any(|o| o.id != s.id && o.common == s.common);
-                recent[..recent.len() - 1]
-                    .iter()
-                    .position(|id| sessions.get(id).is_some_and(|s| s.linked && shared(s)))
-                    .unwrap_or(0)
-            };
-            let busy = |id: &u32| self.get(*id).is_some_and(|s| s.job.lock().unwrap_or_else(|e| e.into_inner()).is_some());
-            // Sessions with a remote operation running are not evicted: the next idle one goes instead. If all are busy,
-            // checked again on the next overflow.
-            let at = if busy(&recent[at]) {
-                match recent[..recent.len() - 1].iter().position(|id| !busy(id)) {
-                    Some(free) => free,
-                    None => break,
-                }
-            } else {
-                at
-            };
-            let old = recent.remove(at);
-            // Kept until the locks are let go: dropping a session stops its watchers, which can wait on their threads.
-            let _gone = (
-                self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&old),
-                self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&old),
-            );
+        let mut evicted = Vec::new();
+        {
+            let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+            recent.retain(|x| *x != id);
+            recent.push(id);
+            while recent.len() > MAX_SESSIONS {
+                // Switching between one repository's worktrees mustn't push other repositories out, so a linked worktree's
+                // session whose repository has another session open goes first. Otherwise the least recently used one.
+                let at = {
+                    let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+                    let shared = |s: &Session| sessions.values().any(|o| o.id != s.id && o.common == s.common);
+                    recent[..recent.len() - 1]
+                        .iter()
+                        .position(|id| sessions.get(id).is_some_and(|s| s.linked && shared(s)))
+                        .unwrap_or(0)
+                };
+                let busy = |id: &u32| self.get(*id).is_some_and(|s| s.job.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+                // Sessions with a remote operation running are not evicted: the next idle one goes instead. If all are busy,
+                // checked again on the next overflow.
+                let at = if busy(&recent[at]) {
+                    match recent[..recent.len() - 1].iter().position(|id| !busy(id)) {
+                        Some(free) => free,
+                        None => break,
+                    }
+                } else {
+                    at
+                };
+                let old = recent.remove(at);
+                evicted.push((
+                    self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&old),
+                    self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&old),
+                ));
+            }
         }
+        // Dropped after releasing `recent` and the session maps: dropping a session stops its watchers and may wait on their threads.
+        drop(evicted);
     }
 
     /// Paths of open repositories. Most recently used last.
