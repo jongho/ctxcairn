@@ -322,7 +322,9 @@ export function onOpenSettings(handler: () => void): () => void {
 /** Requests the desktop window to close (runs through `beforeClose` so unsaved edits are flushed). */
 export function closeWindow() {
   if (!isTauri) return;
-  void getCurrentWindow().close();
+  void getCurrentWindow()
+    .close()
+    .catch(() => {});
 }
 
 /** Localizes the text of items we added to the app menu to the UI language. Keys are menu item ids. */
