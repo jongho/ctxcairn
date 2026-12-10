@@ -77,6 +77,8 @@ interface Theme {
   tag: string;
   worktree: string;
   font: string;
+  /** The HEAD commit's line. */
+  fontBold: string;
   mono: string;
 }
 
@@ -95,8 +97,10 @@ function readTheme(el: HTMLElement): Theme {
     remote: v("--ref-remote"),
     tag: v("--ref-tag"),
     worktree: v("--ref-worktree"),
-    font: `13px ${v("--font")}`,
-    mono: `12px ${v("--mono")}`,
+    // Weights as the settings make them (see `settings.ts`); the defaults if the variables can't be read.
+    font: `${v("--font-w") || "400"} 13px ${v("--font")}`,
+    fontBold: `${v("--font-w-bold") || "600"} 13px ${v("--font")}`,
+    mono: `${v("--mono-w") || "400"} 12px ${v("--mono")}`,
   };
 }
 
@@ -289,7 +293,7 @@ export default function GraphCanvas(props: Props) {
         ctx.fillText(ref.name, x + 6, mid + 0.5);
         x += w + 6;
       }
-      ctx.font = row.head ? `600 ${theme.font}` : theme.font;
+      ctx.font = row.head ? theme.fontBold : theme.font;
       ctx.fillStyle = theme.fg;
       ctx.fillText(row.subject, x, mid + 0.5);
     }
@@ -416,7 +420,7 @@ export default function GraphCanvas(props: Props) {
     createEffect(
       // Same when fonts change. The Canvas reads the font name from the variable and uses it directly.
       // The date format and language change what each row's date reads.
-      on([isDark, () => settings.fontUi, () => settings.fontCode, contentLang, () => settings.dateFormat, currentLanguage], () =>
+      on([isDark, () => settings.fontUi, () => settings.fontCode, () => settings.fontUiWeight, () => settings.fontCodeWeight, contentLang, () => settings.dateFormat, currentLanguage], () =>
         requestAnimationFrame(() => {
           theme = readTheme(scroller);
           schedule();
