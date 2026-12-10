@@ -72,6 +72,23 @@ pub(crate) fn blob(git: &Git, spec: &str) -> Vec<u8> {
     }
 }
 
+/// `git cat-file -s <name>`: the size of an object without reading it. 0 if absent.
+fn blob_size(git: &Git, spec: &str) -> u64 {
+    match git.run_raw(&["cat-file", "-s", spec], None) {
+        Ok((Some(0), out)) => String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The size [`working_bytes`] would read, without reading it.
+fn working_size(file: &std::path::Path) -> u64 {
+    match std::fs::symlink_metadata(file) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::read_link(file).map(|t| t.as_os_str().len() as u64).unwrap_or(0),
+        Ok(m) if m.is_file() => m.len(),
+        _ => 0,
+    }
+}
+
 /// Both sides of a diff. Staged changes are HEAD ↔ index; unstaged ones are index ↔ working folder.
 struct Sides {
     old: Vec<u8>,
@@ -82,9 +99,14 @@ struct Sides {
     untracked: bool,
     /// A submodule: its state flags. `old` and `new` then hold the commit ids it points to, not file contents.
     submodule: Option<String>,
+    /// Both sides together were past the limit asked for: their sizes, and `old` and `new` left empty.
+    too_large: Option<(u64, u64)>,
 }
 
-fn sides(session: &Session, path: &str, staged: bool) -> Api<Sides> {
+/// With `limit`, contents larger together than it are not read (a log of gigabytes would be held in memory whole);
+/// only their sizes are given, in `too_large`.
+fn sides(session: &Session, path: &str, staged: bool, limit: Option<u64>) -> Api<Sides> {
+    let over = |old: u64, new: u64| limit.is_some_and(|l| old.saturating_add(new) > l).then_some((old, new));
     let git = runner(session)?;
     let all = status::read(git).map_err(git_error)?;
     let find = |list: &[Entry]| list.iter().find(|e| e.path == path).cloned();
@@ -99,15 +121,19 @@ fn sides(session: &Session, path: &str, staged: bool) -> Api<Sides> {
                 old_path: entry.old_path,
                 untracked: false,
                 submodule: entry.submodule,
+                too_large: None,
             });
         }
+        let (old_spec, new_spec) = (format!("HEAD:{from}"), format!(":{path}"));
+        let too_large = if limit.is_some() { over(blob_size(git, &old_spec), blob_size(git, &new_spec)) } else { None };
         Ok(Sides {
-            old: blob(git, &format!("HEAD:{from}")),
-            new: blob(git, &format!(":{path}")),
+            old: if too_large.is_some() { Vec::new() } else { blob(git, &old_spec) },
+            new: if too_large.is_some() { Vec::new() } else { blob(git, &new_spec) },
             code: entry.code,
             old_path: entry.old_path,
             untracked: false,
             submodule: None,
+            too_large,
         })
     } else {
         let (entry, untracked) = match find(&all.unstaged) {
@@ -118,16 +144,27 @@ fn sides(session: &Session, path: &str, staged: bool) -> Api<Sides> {
         if entry.submodule.is_some() {
             // What it is checked out at now, if it is checked out at all.
             let now = if file.join(".git").exists() { Git::new(&file).head().map(String::into_bytes).unwrap_or_default() } else { Vec::new() };
-            return Ok(Sides { old: object_id(git, &format!(":{path}")), new: now, code: entry.code, old_path: None, untracked: false, submodule: entry.submodule });
+            return Ok(Sides {
+                old: object_id(git, &format!(":{path}")),
+                new: now,
+                code: entry.code,
+                old_path: None,
+                untracked: false,
+                submodule: entry.submodule,
+                too_large: None,
+            });
         }
+        let old_spec = format!(":{path}");
+        let too_large = if limit.is_some() { over(if untracked { 0 } else { blob_size(git, &old_spec) }, working_size(&file)) } else { None };
         Ok(Sides {
-            old: if untracked { Vec::new() } else { blob(git, &format!(":{path}")) },
+            old: if untracked || too_large.is_some() { Vec::new() } else { blob(git, &old_spec) },
             // For a deleted file the new side is empty.
-            new: working_bytes(&file),
+            new: if too_large.is_some() { Vec::new() } else { working_bytes(&file) },
             code: if untracked { 'A' } else { entry.code },
             old_path: None,
             untracked,
             submodule: None,
+            too_large,
         })
     }
 }
@@ -190,7 +227,8 @@ fn three() -> u32 {
 }
 
 pub fn work_diff(session: &Session, input: WorkDiffIn) -> Api<Value> {
-    let sides = sides(session, &input.path, input.staged)?;
+    let limit = (!input.force).then_some(crate::api::DIFF_MAX_BYTES as u64);
+    let sides = sides(session, &input.path, input.staged, limit)?;
     let mut dto = FileDiffDto {
         path: input.path.clone(),
         old_path: sides.old_path.clone(),
@@ -209,6 +247,12 @@ pub fn work_diff(session: &Session, input: WorkDiffIn) -> Api<Value> {
         dto.submodule_new = id(&sides.new);
         // The flags describe the working folder against the index, so they belong to the unstaged side only.
         dto.submodule_state = if input.staged { None } else { sides.submodule.clone() };
+        return json(dto);
+    }
+    if let Some((old_size, new_size)) = sides.too_large {
+        dto.old_size = old_size;
+        dto.new_size = new_size;
+        dto.too_large = true;
         return json(dto);
     }
     let owner = if input.staged { STAGED } else { UNSTAGED };
@@ -608,7 +652,7 @@ pub fn apply_lines(session: &Session, input: LinesIn) -> Api<Value> {
     }
     let git = runner(session)?;
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
-    let sides = sides(session, &input.path, staged)?;
+    let sides = sides(session, &input.path, staged, None)?;
     if token(&sides, input.context) != input.token {
         return Err(ApiError::new("stale", "the file changed in the meantime; review the diff and select again"));
     }

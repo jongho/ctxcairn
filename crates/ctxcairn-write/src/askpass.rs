@@ -439,6 +439,11 @@ fn serve(inner: &Inner, stream: TcpStream) -> std::io::Result<()> {
     if !same {
         return stream.write_all(b"cancel\n");
     }
+    // Only a remote operation under way is answered: a program that got the token some other way (a hook run by one,
+    // say) can't read what was remembered for other operations by asking under a number of its own.
+    if !lock(&inner.used).contains_key(&op) {
+        return stream.write_all(b"cancel\n");
+    }
     match resolve(inner, op, &unescape(prompt.trim_end_matches(['\n', '\r'])), quiet) {
         Some(value) => stream.write_all(format!("ok {}\n", escape(&value)).as_bytes()),
         None => stream.write_all(b"cancel\n"),
