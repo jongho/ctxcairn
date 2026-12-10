@@ -4,6 +4,7 @@
 //! [`Workdir`] a repository hands out, with git absent, so files are listed and searched by walking the folder
 //! (`walk.rs`). When `git init` runs in it, the watcher sees `.git` appear and the UI reopens it as a repository.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
@@ -105,6 +106,9 @@ impl FolderSession {
         let root = crate::edit::real(&self.path);
         let (tx, rx) = mpsc::channel::<Signal>();
         let top = root.clone();
+        // Top folders of repositories inside, watched only to see their `.git` go.
+        let tops: Arc<Mutex<HashSet<PathBuf>>> = Arc::default();
+        let tops_seen = Arc::clone(&tops);
         let handler = move |event: notify::Result<notify::Event>| {
             let Ok(event) = event else { return };
             if is_read(&event.kind) {
@@ -135,6 +139,13 @@ impl FolderSession {
                 }
                 let _ = tx.send(Signal::Repos);
                 return;
+            }
+            // Anything else in a repository's top folder belongs to that repository.
+            {
+                let tops = tops_seen.lock().unwrap_or_else(|e| e.into_inner());
+                if !tops.is_empty() && event.paths.iter().all(|p| p.parent().is_some_and(|d| tops.contains(d))) {
+                    return;
+                }
             }
             if event.paths.iter().all(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))) {
                 return;
@@ -168,7 +179,7 @@ impl FolderSession {
             return;
         }
         // The folders watched, so the limit counts each once and lets go of ones since deleted (their watch ends with them).
-        let mut watched: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::from([root.clone()]);
+        let mut watched: HashSet<PathBuf> = HashSet::from([root.clone()]);
         // A folder the system won't watch (out of watches) means changes there go unseen: reported like the cap.
         let mut refused = false;
         for dir in folders.iter().filter(|d| **d != root && !nested.iter().any(|n| d.starts_with(n))) {
@@ -178,6 +189,7 @@ impl FolderSession {
                 refused = true;
             }
         }
+        *tops.lock().unwrap_or_else(|e| e.into_inner()) = watch_tops(&mut watcher, &nested, &mut watched);
         self.watch_limited.store(limited || refused, Ordering::Relaxed);
         *slot = Some(watcher);
         drop(slot);
@@ -223,14 +235,15 @@ impl FolderSession {
                             new_folders.push(old);
                         }
                     }
-                    // What is now inside a repository — or no longer exists — stops being watched.
+                    // What is now inside a repository — or no longer exists — stops being watched. A repository's top
+                    // folder stays watched for its `.git`.
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(watcher) = slot.as_mut() {
                         watched.retain(|d| {
                             if !d.is_dir() {
                                 return false;
                             }
-                            let inside = nested.iter().any(|n| d.starts_with(n));
+                            let inside = nested.iter().any(|n| d.starts_with(n) && d != n);
                             if inside {
                                 let _ = watcher.unwatch(d);
                             }
@@ -240,6 +253,7 @@ impl FolderSession {
                     drop(slot);
                     emit(Event::NestedChanged { session: session.id });
                 }
+                let refresh_tops = repos || !new_folders.is_empty();
                 // A folder made (or moved in) after the watch started is watched too, with what it already holds.
                 if !new_folders.is_empty() {
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
@@ -269,12 +283,35 @@ impl FolderSession {
                         }
                     }
                 }
+                // After the folders above, so a repository inside a folder just moved in has its parent watched.
+                if refresh_tops {
+                    let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(watcher) = slot.as_mut() {
+                        *tops.lock().unwrap_or_else(|e| e.into_inner()) = watch_tops(watcher, &nested, &mut watched);
+                    }
+                }
                 if !dirs.is_empty() {
                     emit(Event::FilesChanged { session: session.id, dirs: dirs.into_iter().collect() });
                 }
             }
         });
     }
+}
+
+/// Watches the top folder of each repository inside whose parent is watched, so its `.git` going away is seen: nothing
+/// else there is watched, and without it the folder would stay left out after it stopped being a repository.
+fn watch_tops(watcher: &mut impl Watcher, nested: &[PathBuf], watched: &mut HashSet<PathBuf>) -> HashSet<PathBuf> {
+    let mut tops = HashSet::new();
+    for top in nested {
+        if !top.parent().is_some_and(|p| watched.contains(p)) {
+            continue;
+        }
+        if watched.contains(top) || watcher.watch(top, notify::RecursiveMode::NonRecursive).is_ok() {
+            watched.insert(top.clone());
+            tops.insert(top.clone());
+        }
+    }
+    tops
 }
 
 enum Signal {
