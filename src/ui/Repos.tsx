@@ -7,7 +7,7 @@
 
 import { composing } from "../ime";
 import { fold as foldText } from "../fold";
-import { createEffect, createMemo, createSignal, For, Match, onMount, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, untrack } from "solid-js";
 import { api, isTauri, pickFolder, type RepoBadge, type WorktreeInfo } from "../api";
 import { compareText, t } from "../i18n";
 import { copyText } from "./ContextMenu";
@@ -104,6 +104,8 @@ export default function Repos(props: {
   onNewFolder: () => void;
   onClose: () => void;
   onError: (e: unknown) => void;
+  /** Whether it is cloning or scanning: closing then waits, as with its own keys. */
+  onBusy?: (busy: boolean) => void;
 }) {
   const [query, setQuery] = createSignal("");
   const [badges, setBadges] = createSignal<Record<string, RepoBadge>>({});
@@ -420,6 +422,8 @@ export default function Repos(props: {
 
   // Swapping Clone -> Cancel or disabling Scan/Add drops focus to document.body; keep it inside the dialog so Escape
   // and Ctrl/⌘ O still reach this dialog's busy guard without stealing focus from a dialog stacked above it.
+  createEffect(() => props.onBusy?.(!!busy()));
+  onCleanup(() => props.onBusy?.(false));
   createEffect(() => {
     busy();
     queueMicrotask(() => {
