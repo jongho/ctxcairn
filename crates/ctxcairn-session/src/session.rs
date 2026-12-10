@@ -722,11 +722,13 @@ impl Session {
                     | notify::EventKind::Remove(_)
                     | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
             );
+            // A repository moved in shows only as its folder arriving.
+            let moved_in = |p: &std::path::Path| matches!(event.kind, notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) && p.join(".git").exists();
             let repo_dirs: Vec<&std::path::Path> = event
                 .paths
                 .iter()
-                .filter(|p| made_or_gone && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git")))
-                .filter_map(|p| p.parent())
+                .filter(|_| made_or_gone)
+                .filter_map(|p| if p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git")) { p.parent() } else { moved_in(p).then_some(p.as_path()) })
                 .filter(|dir| *dir != root && !dir.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")))
                 .collect();
             if !repo_dirs.is_empty() {
@@ -821,11 +823,12 @@ impl Session {
                 }
                 // A folder coming or going next to a repository inside may be that repository moving or going away.
                 if replan || repos {
-                    session.nested.clear();
+                    let before = session.nested.take();
                     session.replan_work_watch();
-                }
-                if repos {
-                    emit(Event::NestedChanged { session: session.id });
+                    let after = session.workdir().ok().map(|w| crate::nested::list(&w));
+                    if repos || (before.is_some() && before != after) {
+                        emit(Event::NestedChanged { session: session.id });
+                    }
                 }
                 // A status that couldn't be read this time (index locked by another git) says nothing: compare next time.
                 let Some(now) = work_fingerprint(&git) else {
@@ -1151,12 +1154,21 @@ impl Manager {
 
     /// Watches the open files inside repositories within this session's folder (see `nested::watch_open_files`).
     pub(crate) fn watch_open_files(&self, id: u32, paths: &[String]) -> crate::api::Api<()> {
+        self.with_workdir(id, |w| crate::nested::watch_open_files(w, id, paths, self.emit.clone()))
+    }
+
+    /// Watches what repositories within this session's folder show (see `nested::watch_heads`).
+    pub(crate) fn watch_nested_heads(&self, id: u32, paths: &[String]) -> crate::api::Api<()> {
+        self.with_workdir(id, |w| crate::nested::watch_heads(w, id, paths, self.emit.clone()))
+    }
+
+    fn with_workdir(&self, id: u32, run: impl FnOnce(&crate::workdir::Workdir)) -> crate::api::Api<()> {
         if let Some(folder) = self.get_folder(id) {
-            crate::nested::watch_open_files(&folder.workdir(), id, paths, self.emit.clone());
+            run(&folder.workdir());
             return Ok(());
         }
         let session = self.get(id).ok_or_else(|| crate::api::ApiError::new("not-found", "the repository session is closed or does not exist"))?;
-        crate::nested::watch_open_files(&session.workdir()?, id, paths, self.emit.clone());
+        run(&session.workdir()?);
         Ok(())
     }
 

@@ -501,6 +501,24 @@ fn working_folder_watch_skips_repositories_inside_and_sees_new_ones() {
     let list = r.call("nested_list", json!({})).unwrap();
     let paths: Vec<&str> = list.as_array().unwrap().iter().map(|n| n["path"].as_str().unwrap()).collect();
     assert_eq!(paths, ["clones/tool", "later"]);
+
+    // One moved in from outside: only its folder arriving is seen.
+    let outside = std::env::temp_dir().join(format!("ctxcairn-moved-in-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    assert!(Command::new("git").current_dir(&outside).args(["init", "-q"]).status().unwrap().success());
+    events.lock().unwrap().clear();
+    std::fs::rename(&outside, r.fixture.dir.join("moved")).unwrap();
+    assert!(wait(|e| matches!(e, Event::NestedChanged { .. })), "{:?}", events.lock().unwrap());
+    let list = r.call("nested_list", json!({})).unwrap();
+    assert!(list.as_array().unwrap().iter().any(|n| n["path"] == "moved"), "{list}");
+
+    // One removed: its `.git` isn't watched, but the folder holding it is.
+    events.lock().unwrap().clear();
+    std::fs::remove_dir_all(r.fixture.dir.join("clones/tool")).unwrap();
+    assert!(wait(|e| matches!(e, Event::NestedChanged { .. })), "{:?}", events.lock().unwrap());
+    let list = r.call("nested_list", json!({})).unwrap();
+    assert!(!list.as_array().unwrap().iter().any(|n| n["path"] == "clones/tool"), "{list}");
 }
 
 #[test]
@@ -730,4 +748,44 @@ fn a_repository_inside_can_be_ignored() {
     let status = r.call("ignore_nested", json!({ "path": "clones/a[1]/" })).unwrap();
     assert!(status["untracked"].as_array().unwrap().iter().all(|e| e["nestedRepo"] == false), "{status}");
     assert_eq!(std::fs::read_to_string(r.fixture.dir.join(".gitignore")).unwrap(), "*.log\n/clones/a\\[1]/\n");
+}
+
+#[test]
+fn staging_or_committing_in_a_repository_inside_is_reported() {
+    use ctxcairn_session::Event;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let fixture = support::Fixture::new("w-nested-heads");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let manager = Manager::new(move |e| sink.lock().unwrap().push(e));
+    let summary = dispatch(&manager, "open_repo", json!({ "path": fixture.dir })).unwrap();
+    let r = Repo { fixture, manager, session: summary["session"].as_u64().unwrap(), summary };
+    nested_repo(&r, "clones/tool");
+    // A path that isn't a repository inside is passed over.
+    r.call("watch_nested_heads", json!({ "paths": ["clones/tool", "digits.txt"] })).unwrap();
+    let reported = || {
+        events.lock().unwrap().iter().filter_map(|e| match e {
+            Event::NestedReposChanged { paths, .. } => Some(paths.clone()),
+            _ => None,
+        }).flatten().collect::<Vec<_>>()
+    };
+    let dir = r.fixture.dir.join("clones/tool");
+    std::fs::write(dir.join("inner.txt"), "changed\n").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(reported().is_empty(), "editing a file there touches neither HEAD nor the index");
+    assert!(Command::new("git").current_dir(&dir).env("GIT_CONFIG_GLOBAL", "/dev/null").args(["add", "-A"]).status().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reported().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(reported(), ["clones/tool"]);
+
+    // An empty list stops watching.
+    r.call("watch_nested_heads", json!({ "paths": [] })).unwrap();
+    events.lock().unwrap().clear();
+    assert!(Command::new("git").current_dir(&dir).env("GIT_CONFIG_GLOBAL", "/dev/null").args(["-c", "user.name=Hana Kim", "-c", "user.email=hana@example.test", "commit", "-q", "-m", "two"]).status().unwrap().success());
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(reported().is_empty());
 }

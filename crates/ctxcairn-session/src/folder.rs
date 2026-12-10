@@ -117,6 +117,25 @@ impl FolderSession {
                 let _ = tx.send(Signal::BecameRepo);
                 return;
             }
+            // A `.git` coming or going below the top: a repository inside was made or removed.
+            let made_or_gone = matches!(
+                event.kind,
+                notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+            );
+            let repo_dirs: Vec<&Path> = event
+                .paths
+                .iter()
+                .filter(|p| made_or_gone && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(".git")))
+                .filter_map(|p| p.parent())
+                .filter(|dir| *dir != top && !dir.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")))
+                .collect();
+            if !repo_dirs.is_empty() {
+                for dir in repo_dirs.iter().filter_map(|d| listed_in(&top, d)) {
+                    let _ = tx.send(Signal::Dir(dir));
+                }
+                let _ = tx.send(Signal::Repos);
+                return;
+            }
             if event.paths.iter().all(|p| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))) {
                 return;
             }
@@ -141,6 +160,9 @@ impl FolderSession {
             }
         };
         let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
+        // Repositories inside are left out, as from a repository's working-folder watch: each has its own build output
+        // and dependencies. The folder holding one is watched, so the repository coming or going is still seen.
+        let mut nested = crate::nested::real_paths(&self.workdir());
         let (folders, limited) = crate::walk::folders(&root, MAX_WATCHED);
         if watcher.watch(&root, notify::RecursiveMode::NonRecursive).is_err() {
             return;
@@ -149,7 +171,7 @@ impl FolderSession {
         let mut watched: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::from([root.clone()]);
         // A folder the system won't watch (out of watches) means changes there go unseen: reported like the cap.
         let mut refused = false;
-        for dir in folders.iter().filter(|d| **d != root) {
+        for dir in folders.iter().filter(|d| **d != root && !nested.iter().any(|n| d.starts_with(n))) {
             if watcher.watch(dir, notify::RecursiveMode::NonRecursive).is_ok() {
                 watched.insert(dir.clone());
             } else if dir.is_dir() {
@@ -169,6 +191,7 @@ impl FolderSession {
                 let mut dirs = std::collections::BTreeSet::new();
                 let mut new_folders = Vec::new();
                 let mut became_repo = false;
+                let mut repos = false;
                 for signal in std::iter::once(first).chain(rx.try_iter()) {
                     match signal {
                         Signal::Dir(dir) => {
@@ -176,6 +199,7 @@ impl FolderSession {
                         }
                         Signal::NewFolder(path) => new_folders.push(path),
                         Signal::BecameRepo => became_repo = true,
+                        Signal::Repos => repos = true,
                     }
                 }
                 let Some(session) = weak.upgrade() else { break };
@@ -184,6 +208,27 @@ impl FolderSession {
                 }
                 if became_repo {
                     emit(Event::FolderBecameRepo { session: session.id });
+                }
+                // A repository moved in, or one inside moved away or removed: neither shows a `.git` event here, since
+                // repositories inside aren't watched.
+                repos |= new_folders.iter().any(|f| f.join(".git").exists() || !crate::nested::own_repos(f, &Default::default()).is_empty());
+                repos |= !dirs.is_empty() && session.nested.has_gone(&root);
+                if repos {
+                    session.nested.clear();
+                    nested = crate::nested::real_paths(&session.workdir());
+                    // What is now inside a repository stops being watched.
+                    let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(watcher) = slot.as_mut() {
+                        watched.retain(|d| {
+                            let inside = d.is_dir() && nested.iter().any(|n| d.starts_with(n));
+                            if inside {
+                                let _ = watcher.unwatch(d);
+                            }
+                            !inside
+                        });
+                    }
+                    drop(slot);
+                    emit(Event::NestedChanged { session: session.id });
                 }
                 // A folder made (or moved in) after the watch started is watched too, with what it already holds.
                 if !new_folders.is_empty() {
@@ -196,7 +241,7 @@ impl FolderSession {
                                 continue;
                             }
                             for dir in crate::walk::folders(&folder, MAX_WATCHED).0 {
-                                if watched.contains(&dir) {
+                                if watched.contains(&dir) || nested.iter().any(|n| dir.starts_with(n)) {
                                     continue;
                                 }
                                 if watched.len() >= MAX_WATCHED {
@@ -226,6 +271,8 @@ enum Signal {
     Dir(String),
     NewFolder(PathBuf),
     BecameRepo,
+    /// A repository inside came or went.
+    Repos,
 }
 
 /// Whether neither `path` nor any folder above it is (or holds) a repository, so it opens in folder mode.

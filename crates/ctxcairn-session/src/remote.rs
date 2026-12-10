@@ -376,6 +376,31 @@ fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> 
 }
 
 #[derive(Deserialize)]
+pub struct SubmoduleIn {
+    /// Relative to the top.
+    path: String,
+}
+
+/// Checks out a submodule recorded here but not checked out: `git submodule update --init` for that one alone, not
+/// the submodules inside it. Asks for sign-in and can be cancelled as a fetch can.
+pub fn submodule_update(session: &Session, input: SubmoduleIn) -> Api<Value> {
+    use crate::nested::NestedKind;
+    let rel = input.path.trim_matches('/');
+    let found = crate::nested::list(&session.workdir()?).into_iter().find(|n| n.path == rel);
+    match found {
+        Some(n) if n.kind == NestedKind::SubmoduleMissing && n.registered => {}
+        Some(n) if n.kind == NestedKind::SubmoduleMissing => {
+            return Err(ApiError::new("submodule-unregistered", format!("{rel} isn't in .gitmodules, so git doesn't know where to get it")));
+        }
+        _ => return Err(ApiError::new("bad-request", format!("{rel} isn't a submodule waiting to be checked out"))),
+    }
+    let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
+    let result = network(session, "submodule-update", &["submodule", "update", "--init", "--progress", "--", rel], false);
+    session.nested.clear();
+    result
+}
+
+#[derive(Deserialize)]
 pub struct FetchIn {
     /// Fetch from all remotes if absent.
     remote: Option<String>,

@@ -13,7 +13,7 @@ import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { EditorSelection, EditorState, type Extension, type Text as Doc } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type LinkInfo, type MdRendered, type NestedRepo, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
 import { contentLang, formatBytes, type MessageKey, t } from "../i18n";
@@ -71,6 +71,8 @@ export interface EditHandle {
   filesChanged: (dirs: string[]) => void;
   /** Open files inside repositories within the folder changed on disk. */
   openFilesChanged: (paths: string[]) => void;
+  /** The `HEAD` or index of these repositories inside changed: their numbers of changes are counted again. */
+  nestedReposChanged: (paths: string[]) => void;
   /** Rereads the whole explorer and the git status. */
   refreshTree: () => void;
   /** Closes the current tab (asks if there are edits). False if there's no tab to close. */
@@ -112,6 +114,8 @@ interface Props {
   onOpenNested?: (rel: string) => void;
   /** Bumped when repositories inside came or went. */
   nestedRev?: number;
+  /** Checks out a submodule not checked out yet. Absent while that can't run (a plain folder, another job running). */
+  onSubmoduleUpdate?: (rel: string) => void;
   /** Shows a commit in Git mode's graph. */
   onShowCommit: (id: string) => void;
   onError: (e: unknown) => void;
@@ -366,11 +370,15 @@ export default function EditMode(props: Props) {
     const found = await api.nestedList(session).catch(() => undefined);
     if (found && session === props.session) setRepos(found);
   }
+  // Repositories inside came or went (one removed shows nowhere else: its folder may not be listed).
+  createEffect(on(() => props.nestedRev, () => void loadRepos(), { defer: true }));
   /// Most folders at the top are repositories: a folder that gathers them, whose list starts open.
   const mostlyRepos = () => {
     const top = (dirs[""] ?? []).filter((e) => e.dir && !e.symlink);
     return top.length > 0 && top.filter((e) => e.nested === "repo").length * 2 >= top.length;
   };
+  /// Repositories inside whose files can be searched: submodules checked out and repositories of their own.
+  const searchableRepos = () => repos().filter((n) => n.kind === "repo" || n.kind === "submodule");
   /// The repository inside that `path` is, or is in.
   const repoOf = (path: string) => repos().find((n) => path === n.path || path.startsWith(`${n.path}/`));
 
@@ -490,6 +498,37 @@ export default function EditMode(props: Props) {
     walk("", 0);
     return out;
   });
+  // ── Changes in repositories inside, on their folder rows ─────────────────────────────────────────
+  /// Their numbers of changes (a `git status` each, run in them), for the ones whose rows are in the explorer.
+  const [repoChanges, setRepoChanges] = createStore<Record<string, number | undefined>>({});
+  /// Up to this many repositories inside get counted: the ones higher in the explorer.
+  const COUNTED_REPOS = 50;
+  const shownRepos = createMemo(
+    () =>
+      rows()
+        .filter((r) => r.entry.nested === "repo" || r.entry.nested === "submodule")
+        .slice(0, COUNTED_REPOS)
+        .map((r) => r.entry.path),
+    undefined,
+    { equals: (a, b) => a.length === b.length && a.every((p, i) => p === b[i]) },
+  );
+  async function countRepos(rels: string[]) {
+    if (rels.length === 0) return;
+    const session = props.session;
+    const root = props.root.replace(/[\\/]+$/, "");
+    const counted = await api.repoBadges(rels.map((r) => `${root}/${r}`)).catch(() => []);
+    if (session !== props.session) return;
+    batch(() => counted.forEach((b, i) => setRepoChanges(rels[i], b.ok ? b.changes : undefined)));
+  }
+  createEffect(
+    on([() => props.session, shownRepos] as const, ([session, shown], before) => {
+      if (before && before[0] !== session) setRepoChanges(reconcile({}));
+      // Ones newly on screen are counted; the others keep their numbers until their HEAD or index changes.
+      void countRepos(shown.filter((p) => repoChanges[p] === undefined));
+      if (shown.length > 0 || (before && before[1].length > 0)) void api.watchNestedHeads(session, shown).catch(() => {});
+    }),
+  );
+
   /// Draws only visible rows. Even expanding a folder with very many files draws only what fits on screen.
   const slice = createMemo(() => {
     const first = Math.max(0, Math.floor(treeTop() / ROW_H) - 4);
@@ -1739,12 +1778,28 @@ export default function EditMode(props: Props) {
   const [quickAt, setQuickAt] = createSignal(0);
   let quickList: HTMLUListElement | undefined;
   followCursor(quickAt, () => quickList);
-  const quickHits = createMemo(() => {
+  /// Typed as `name/…` (or the path of one), quick open looks in that repository inside instead.
+  const quickRepo = createMemo(() => {
+    if (!quick()) return undefined;
     const q = quickText().trim();
+    const usable = searchableRepos().sort((a, b) => b.path.length - a.path.length);
+    for (const n of usable) {
+      for (const prefix of [n.path, baseOf(n.path)]) if (q.startsWith(`${prefix}/`)) return { repo: n.path, rest: q.slice(prefix.length + 1) };
+    }
+    return undefined;
+  });
+  const [repoNames] = createResource(
+    () => quickRepo()?.repo,
+    (repo) => api.nestedFileNames(props.session, repo).then((r) => r.names).catch(() => [] as string[]),
+  );
+  const quickHits = createMemo(() => {
     if (!quick()) return [];
-    if (!q) return names().slice(0, 50);
+    const inRepo = quickRepo();
+    const pool = inRepo ? (repoNames.latest ?? []) : names();
+    const q = inRepo ? inRepo.rest.trim() : quickText().trim();
+    if (!q) return pool.slice(0, 50);
     const scored: { path: string; score: number }[] = [];
-    for (const path of names()) {
+    for (const path of pool) {
       // Rank higher for name matches, lower for path-only matches.
       const score = fuzzy(baseOf(path), q) * 2 || fuzzy(path, q);
       if (score > 0) scored.push({ path, score });
@@ -1756,6 +1811,8 @@ export default function EditMode(props: Props) {
   const [side, setSide] = createSignal<"tree" | "find">("tree");
   const [findText, setFindText] = createSignal("");
   const [findCase, setFindCase] = createSignal(false);
+  /// Search the repositories inside too. Their results can't be replaced in: they belong to those repositories.
+  const [findNested, setFindNested] = createSignal(false);
   const [found, setFound] = createSignal<GrepResult>();
   const [finding, setFinding] = createSignal(false);
   let findBox: HTMLInputElement | undefined;
@@ -1825,7 +1882,7 @@ export default function EditMode(props: Props) {
       const seq = ++findSeq;
       setFinding(true);
       try {
-        const result = await api.findInFiles(props.session, query, findCase());
+        const result = await api.findInFiles(props.session, query, findCase(), findNested() && searchableRepos().length > 0);
         if (seq === findSeq) setFound(result);
       } catch (e) {
         if (seq === findSeq) props.onError(e);
@@ -1948,6 +2005,16 @@ export default function EditMode(props: Props) {
       items.push({ label: t("folder.openNested"), run: () => (props.onOpenNested ? props.onOpenNested(entry.path) : props.onOpenWorktree(path)) });
       items.push(null);
     }
+    if (entry?.nested === "submodule-missing") {
+      const registered = repos().some((n) => n.path === entry.path && n.registered);
+      const update = props.onSubmoduleUpdate;
+      items.push({
+        label: registered ? t("nested.submoduleUpdate") : `${t("nested.submoduleUpdate")} — ${t("nested.unregistered")}`,
+        disabled: !registered || !update,
+        run: () => update?.(entry.path),
+      });
+      items.push(null);
+    }
     items.push({ label: t("edit.newFile"), run: () => create(inDir, false) });
     items.push({ label: t("edit.newFolder"), run: () => create(inDir, true) });
     // A folder rereads itself and what's open inside it; the empty area rereads the whole explorer.
@@ -2035,7 +2102,11 @@ export default function EditMode(props: Props) {
   /// With `only`, just those open files are checked (folders aren't reread).
   async function resync(only?: string[]) {
     const session = props.session;
-    if (!only) await Promise.all(["", ...Object.keys(dirs).filter((d) => d && expanded[d])].map((d) => loadDir(d)));
+    if (!only) {
+      await Promise.all(["", ...Object.keys(dirs).filter((d) => d && expanded[d])].map((d) => loadDir(d)));
+      // Files edited in them touch neither their HEAD nor their index, so they are counted again here too.
+      void countRepos(shownRepos());
+    }
     for (const x of [...tabs]) {
       if (session !== props.session) return;
       if (only && !only.includes(x.path)) continue;
@@ -2444,6 +2515,7 @@ export default function EditMode(props: Props) {
       },
       filesChanged: (changed) => void rereadDirs(changed),
       openFilesChanged: (paths) => void resync(paths),
+      nestedReposChanged: (paths) => void countRepos(paths.filter((p) => shownRepos().includes(p))),
       refreshTree: () => void refreshTree(),
     });
   });
@@ -2566,7 +2638,23 @@ export default function EditMode(props: Props) {
                       </span>
                     )}
                   </Show>
-                  <Show when={row.entry.dir && !row.entry.symlink ? marks().folders.has(row.entry.path) : marks().files.get(row.entry.path)}>
+                  <Show when={row.entry.nested && repoChanges[row.entry.path] ? repoChanges[row.entry.path] : undefined}>
+                    {(count) => (
+                      <span class="tree-mark m-dir" title={t("edit.nestedChanges", { count: count() })} aria-label={t("edit.nestedChanges", { count: count() })}>
+                        ●
+                      </span>
+                    )}
+                  </Show>
+                  {/* A repository inside shows its own changes (above), not how this repository sees its folder. */}
+                  <Show
+                    when={
+                      row.entry.nested === "repo" || row.entry.nested === "submodule"
+                        ? undefined
+                        : row.entry.dir && !row.entry.symlink
+                          ? marks().folders.has(row.entry.path)
+                          : marks().files.get(row.entry.path)
+                    }
+                  >
                     {(mark) => <span class={`tree-mark m-${mark() === true ? "dir" : mark() === "?" ? "new" : mark()}`}>{mark() === true ? "●" : mark()}</span>}
                   </Show>
                 </div>
@@ -2611,8 +2699,8 @@ export default function EditMode(props: Props) {
                   <button
                     type="button"
                     class="secondary small-button"
-                    disabled={replacing() || !findText() || foundGroups().length === 0}
-                    title={t("edit.replaceAllHint")}
+                    disabled={replacing() || !findText() || foundGroups().length === 0 || findNested()}
+                    title={findNested() ? t("edit.replaceNestedOff") : t("edit.replaceAllHint")}
                     onClick={() => void replaceIn(foundGroups().map(([p]) => p))}
                   >
                     {t("edit.replaceAll")}
@@ -2624,6 +2712,15 @@ export default function EditMode(props: Props) {
           <label class="check small-check">
             <input type="checkbox" checked={findCase()} onChange={(e) => (setFindCase(e.currentTarget.checked), runFind())} />
             {t("edit.findCase")}
+          </label>
+          <label class="check small-check" title={searchableRepos().length > 0 ? t("edit.findNestedTip") : t("edit.findNestedNone")}>
+            <input
+              type="checkbox"
+              checked={findNested()}
+              disabled={searchableRepos().length === 0}
+              onChange={(e) => (setFindNested(e.currentTarget.checked), runFind())}
+            />
+            {t("edit.findNested")}
           </label>
           <p class="dim edit-find-count">
             {finding()
@@ -2638,13 +2735,14 @@ export default function EditMode(props: Props) {
                 <>
                   <div class="find-file" title={path} onClick={() => openTab(path)}>
                     <FileIcon name={baseOf(path)} /> <span class="find-file-name">{path}</span>
+                    <Show when={repoOf(path)}>{(n) => <span class="tree-worktree">{baseOf(n().path)}</span>}</Show>
                     <Show when={showReplace()}>
                       <button
                         type="button"
                         class="find-file-replace"
-                        title={t("edit.replaceFile")}
+                        title={repoOf(path) ? t("edit.replaceNestedOff") : t("edit.replaceFile")}
                         aria-label={t("edit.replaceFile")}
-                        disabled={replacing()}
+                        disabled={replacing() || !!repoOf(path)}
                         onClick={(e) => (e.stopPropagation(), void replaceIn([path]))}
                       >
                         ⇄
@@ -3087,7 +3185,7 @@ export default function EditMode(props: Props) {
           <div ref={modal} class="dialog palette quick-open" role="dialog" aria-label={t("edit.quickOpen")} onClick={(e) => e.stopPropagation()}>
             <input
               type="text"
-              placeholder={t("edit.quickOpenPlaceholder")}
+              placeholder={searchableRepos().length > 0 ? t("edit.quickOpenNested") : t("edit.quickOpenPlaceholder")}
               value={quickText()}
               ref={(el) => queueMicrotask(() => el.focus())}
               onInput={(e) => (setQuickText(e.currentTarget.value), setQuickAt(0))}

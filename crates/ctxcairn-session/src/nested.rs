@@ -19,6 +19,8 @@ use crate::workdir::Workdir;
 const MAX_DEPTH: usize = 4;
 /// Stops looking after this many.
 const MAX_FOUND: usize = 500;
+/// Stops looking after reading this many folders, so opening a very large folder (a home folder) isn't held up.
+const MAX_DIRS: usize = 20_000;
 /// Folders not looked into: full of files, and next to never holding a repository.
 const SKIP: [&str; 2] = ["node_modules", "target"];
 
@@ -55,17 +57,32 @@ pub(crate) struct Cache {
     found: Mutex<Option<Vec<NestedRepo>>>,
     /// Watches the folders of open files inside repositories here, which the folder's own watch leaves out.
     open_files: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Watches the `HEAD` and `index` of repositories here whose changes are shown.
+    heads: Mutex<Option<notify::RecommendedWatcher>>,
     /// The explorer changed the list (see [`notice`]) and watches made from it are out of date.
     changed: AtomicBool,
 }
 
 impl Cache {
     pub(crate) fn clear(&self) {
-        *self.found.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.take();
+    }
+
+    /// Empties the list, returning what it held.
+    pub(crate) fn take(&self) -> Option<Vec<NestedRepo>> {
+        self.found.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Whether a repository in the list has lost its `.git` (removed, or moved away), so the list is out of date.
+    /// `root` is the real path of the top.
+    pub(crate) fn has_gone(&self, root: &Path) -> bool {
+        let found = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        found.as_ref().is_some_and(|list| list.iter().any(|n| n.kind != NestedKind::SubmoduleMissing && !root.join(&n.path).join(".git").exists()))
     }
 
     pub(crate) fn stop_watching(&self) {
         *self.open_files.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.heads.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Whether [`notice`] changed the list since last asked.
@@ -130,7 +147,7 @@ pub(crate) fn containing(w: &Workdir, rel: &str) -> Option<NestedRepo> {
 /// list stops watching.
 pub(crate) fn watch_open_files(w: &Workdir, session: u32, rels: &[String], emit: crate::session::Emit) {
     let root = crate::edit::real(&w.root);
-    let mut files: std::collections::HashMap<PathBuf, Vec<(std::ffi::OsString, String)>> = Default::default();
+    let mut files: Watched = Default::default();
     for rel in rels {
         if containing(w, rel).is_none() {
             continue;
@@ -140,9 +157,52 @@ pub(crate) fn watch_open_files(w: &Workdir, session: u32, rels: &[String], emit:
         files.entry(crate::edit::real(dir)).or_default().push((name.to_owned(), rel.clone()));
     }
     let mut slot = w.nested.open_files.lock().unwrap_or_else(|e| e.into_inner());
-    *slot = None;
+    *slot = watch_names(files, move |paths| emit(crate::session::Event::OpenFilesChanged { session, paths }));
+}
+
+/// Watches `HEAD` and `index` of the repositories here at `rels`, and reports which changed as `NestedRepoChanged`:
+/// a commit, a checkout, or staging there, which changes what they show. Their folders, as with open files: git
+/// writes both by renaming a new file over the old. Replaces what was watched before; an empty list stops watching.
+pub(crate) fn watch_heads(w: &Workdir, session: u32, rels: &[String], emit: crate::session::Emit) {
+    let root = crate::edit::real(&w.root);
+    let known = list(w);
+    let mut files: Watched = Default::default();
+    for rel in rels {
+        let rel = rel.trim_matches('/');
+        if !known.iter().any(|n| n.path == rel && matches!(n.kind, NestedKind::Submodule | NestedKind::Repo)) {
+            continue;
+        }
+        let Some(dir) = git_dir(&root.join(rel)) else { continue };
+        let names = files.entry(crate::edit::real(&dir)).or_default();
+        for name in ["HEAD", "index"] {
+            names.push((name.into(), rel.to_owned()));
+        }
+    }
+    let mut slot = w.nested.heads.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = watch_names(files, move |paths| emit(crate::session::Event::NestedReposChanged { session, paths }));
+}
+
+/// The git folder of the repository at `dir`: its `.git` folder, or where its `.git` file points (a submodule, a
+/// worktree).
+fn git_dir(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let target = Path::new(target);
+    Some(if target.is_absolute() { target.to_owned() } else { dir.join(target) })
+}
+
+/// Folders to watch, each with the file names wanted there and what to report for each.
+type Watched = std::collections::HashMap<PathBuf, Vec<(std::ffi::OsString, String)>>;
+
+/// Watches each folder of `files` by itself and calls `report` with what to report for the files that changed,
+/// gathered over a moment. Nothing to watch gives `None`.
+fn watch_names(files: Watched, report: impl Fn(Vec<String>) + Send + 'static) -> Option<notify::RecommendedWatcher> {
     if files.is_empty() {
-        return;
+        return None;
     }
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let watched = files.clone();
@@ -160,20 +220,20 @@ pub(crate) fn watch_open_files(w: &Workdir, session: u32, rels: &[String], emit:
             }
         }
     };
-    let Ok(mut watcher) = notify::recommended_watcher(handler) else { return };
+    let mut watcher = notify::recommended_watcher(handler).ok()?;
     for dir in files.keys() {
         let _ = notify::Watcher::watch(&mut watcher, dir, notify::RecursiveMode::NonRecursive);
     }
-    *slot = Some(watcher);
     // Ends when the watcher, holding the sender, is dropped.
     std::thread::spawn(move || {
         while let Ok(first) = rx.recv() {
             std::thread::sleep(std::time::Duration::from_millis(150));
             let mut paths = std::collections::BTreeSet::from([first]);
             paths.extend(rx.try_iter());
-            emit(crate::session::Event::OpenFilesChanged { session, paths: paths.into_iter().collect() });
+            report(paths.into_iter().collect());
         }
     });
+    Some(watcher)
 }
 
 fn find(w: &Workdir) -> Vec<NestedRepo> {
@@ -207,9 +267,11 @@ fn find(w: &Workdir) -> Vec<NestedRepo> {
 /// A repository found isn't looked into.
 pub(crate) fn own_repos(root: &Path, known: &HashSet<String>) -> Vec<String> {
     let mut own = Vec::new();
-    let mut stack = vec![(root.to_owned(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        if own.len() >= MAX_FOUND {
+    // Breadth first: if the folder limit stops it, what was looked at is the nearest to the top.
+    let mut queue = std::collections::VecDeque::from([(root.to_owned(), 0usize)]);
+    let mut read = 0;
+    while let Some((dir, depth)) = queue.pop_front() {
+        if own.len() >= MAX_FOUND || read >= MAX_DIRS {
             break;
         }
         if depth > 0 {
@@ -226,6 +288,7 @@ pub(crate) fn own_repos(root: &Path, known: &HashSet<String>) -> Vec<String> {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        read += 1;
         for entry in entries.flatten() {
             let name = entry.file_name();
             if name.eq_ignore_ascii_case(".git") || SKIP.iter().any(|s| name == *s) {
@@ -233,7 +296,7 @@ pub(crate) fn own_repos(root: &Path, known: &HashSet<String>) -> Vec<String> {
             }
             // Links aren't followed: they could loop, or lead out of the folder.
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                stack.push((entry.path(), depth + 1));
+                queue.push_back((entry.path(), depth + 1));
             }
         }
     }

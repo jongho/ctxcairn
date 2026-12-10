@@ -13,6 +13,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use ctxcairn_read::{diff, htmldoc, markdown, pretty, text};
+use ctxcairn_write::Git;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -1046,6 +1047,9 @@ pub struct GrepIn {
     /// Search only under this folder. The whole tree if absent.
     #[serde(default)]
     dir: String,
+    /// Also search the repositories inside (submodules and repositories of their own), each by its own rules.
+    #[serde(default)]
+    nested: bool,
 }
 
 fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspecs: &[&str], keep: &(dyn Fn(&str) -> bool + Sync)) -> Api<GrepResult> {
@@ -1117,7 +1121,82 @@ pub fn find(w: &Workdir, input: GrepIn) -> Api<Value> {
     if input.query.is_empty() {
         return json(GrepResult::default());
     }
-    json(grep(w, &[&input.query], input.case_sensitive, &input.dir, &[], &|_| true)?)
+    let dir = input.dir.trim_matches('/');
+    // A folder inside a repository within is that repository's to search.
+    let mut result = if !dir.is_empty() && crate::nested::containing(w, dir).is_some() {
+        GrepResult::default()
+    } else {
+        grep(w, &[&input.query], input.case_sensitive, dir, &[], &|_| true)?
+    };
+    if !input.nested {
+        return json(result);
+    }
+    for (repo, sub_dir) in nested_in(w, dir) {
+        if result.truncated {
+            break;
+        }
+        let git = Git::new(real(&w.root).join(&repo.path));
+        let cache = crate::nested::Cache::default();
+        let inner = Workdir { root: git.workdir().to_owned(), git: Some(&git), repo: None, writing: w.writing, oplog: None, nested: &cache };
+        // A repository that can't be searched (git can't read it) is left out, not the whole search.
+        let Ok(found) = grep(&inner, &[&input.query], input.case_sensitive, &sub_dir, &[], &|_| true) else { continue };
+        for hit in found.hits {
+            if result.hits.len() >= MAX_HITS {
+                result.truncated = true;
+                break;
+            }
+            result.hits.push(GrepHit { path: format!("{}/{}", repo.path, hit.path), ..hit });
+        }
+        result.truncated |= found.truncated;
+    }
+    json(result)
+}
+
+/// The repositories inside to search for a search under `dir` (relative, `""` for all), each with the folder within
+/// it to search (`""` for all of it). Other worktrees and submodules not checked out are left out.
+fn nested_in(w: &Workdir, dir: &str) -> Vec<(crate::nested::NestedRepo, String)> {
+    use crate::nested::NestedKind;
+    crate::nested::list(w)
+        .into_iter()
+        .filter(|n| matches!(n.kind, NestedKind::Submodule | NestedKind::Repo))
+        .filter_map(|n| {
+            if dir.is_empty() || dir == n.path || n.path.starts_with(&format!("{dir}/")) {
+                Some((n, String::new()))
+            } else {
+                let sub = dir.strip_prefix(&format!("{}/", n.path))?.to_owned();
+                Some((n, sub))
+            }
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NestedNamesIn {
+    /// The repository inside, relative to the top.
+    repo: String,
+}
+
+/// The file names of a repository inside, relative to the top (its path first), for quick open.
+pub fn nested_file_names(w: &Workdir, input: NestedNamesIn) -> Api<Value> {
+    use crate::nested::NestedKind;
+    let rel = input.repo.trim_matches('/');
+    let repo = crate::nested::list(w)
+        .into_iter()
+        .find(|n| n.path == rel && matches!(n.kind, NestedKind::Submodule | NestedKind::Repo))
+        .ok_or_else(|| ApiError::new("not-found", format!("no repository inside at {rel}")))?;
+    let git = Git::new(real(&w.root).join(&repo.path));
+    let cache = crate::nested::Cache::default();
+    let inner = Workdir { root: git.workdir().to_owned(), git: Some(&git), repo: None, writing: w.writing, oplog: None, nested: &cache };
+    let mut listed = file_names(&inner)?;
+    if let Some(names) = listed.get_mut("names").and_then(Value::as_array_mut) {
+        for name in names.iter_mut() {
+            if let Some(s) = name.as_str() {
+                *name = Value::String(format!("{}/{s}", repo.path));
+            }
+        }
+    }
+    Ok(listed)
 }
 
 /// Places (byte ranges) where `query` occurs in the text. Literal match — not a regex. Case-insensitive search
@@ -1160,6 +1239,10 @@ pub fn replace_in_files(w: &Workdir, mut input: ReplaceIn) -> Api<Value> {
     let mut total = 0usize;
     // Every path is checked before any file is written, so a bad one stops the whole request, not half of it.
     let checked: Vec<PathBuf> = input.paths.iter().map(|rel| inside(w, rel)).collect::<Api<_>>()?;
+    // Files of repositories inside belong to them: changing them here would put them in this one's operation log.
+    for rel in &input.paths {
+        not_nested(w, rel)?;
+    }
     for (rel, path) in input.paths.iter().zip(checked) {
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
             skipped.push(ReplaceSkip { path: rel.clone(), reason: "symlink".to_owned() });
