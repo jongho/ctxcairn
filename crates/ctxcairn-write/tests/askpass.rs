@@ -42,8 +42,10 @@ fn fill(git: &Git, host: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// git as a remote operation runs it: with the helper and an operation begun for it.
 fn git_with(broker: &Broker) -> Git {
-    Git::new(std::env::temp_dir()).with_envs(broker.env(&helper()))
+    let (key, value) = Broker::op_env(broker.begin());
+    Git::new(std::env::temp_dir()).with_envs(broker.env(&helper())).with_env(key, value)
 }
 
 #[test]
@@ -155,4 +157,21 @@ fn only_a_helper_that_knows_the_token_is_answered() {
     let err = fill(&Git::new(std::env::temp_dir()).with_envs(envs), "token.example.test").unwrap_err();
     assert!(!err.contains("secret-should-not-leak"));
     assert!(seen.lock().unwrap().is_empty(), "a wrong token doesn't even show a dialog");
+}
+
+#[test]
+fn a_helper_outside_any_operation_is_not_answered_even_from_memory() {
+    let (b, seen) = broker(|p| (p.kind == Kind::Username).then(|| Answer { value: "test-user".into(), password: Some("kept-secret".into()), remember: true }));
+    fill(&git_with(&b), "op.example.test").unwrap();
+    assert_eq!(b.remembered().len(), 2);
+    // A program that got the token (a hook of a push, say) asks with no operation, or one never begun.
+    for op in [None, Some("0"), Some("999999")] {
+        let mut git = Git::new(std::env::temp_dir()).with_envs(b.env(&helper()));
+        if let Some(op) = op {
+            git = git.with_env(Broker::op_env(1).0, op.to_owned());
+        }
+        let out = fill(&git, "op.example.test");
+        assert!(!format!("{out:?}").contains("kept-secret"), "{op:?}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1, "no dialog for them either");
 }

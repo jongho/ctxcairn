@@ -790,3 +790,23 @@ fn staging_or_committing_in_a_repository_inside_is_reported() {
     std::thread::sleep(Duration::from_millis(600));
     assert!(reported().is_empty());
 }
+
+#[test]
+fn a_change_past_the_diff_limit_reports_its_sizes_without_a_diff() {
+    let r = open("w-large");
+    let big = "line\n".repeat(500_000); // 2.5 MB, past the 2 MB limit
+    r.write("big.txt", &big);
+    let d = r.diff("big.txt", false);
+    assert_eq!(d["tooLarge"], true);
+    assert_eq!(d["newSize"], big.len() as u64);
+    assert!(d["hunks"].as_array().is_none_or(|h| h.is_empty()));
+    // Staged, the sizes come from the objects.
+    r.call("stage", json!({ "paths": ["big.txt"] })).unwrap();
+    let d = r.diff("big.txt", true);
+    assert_eq!(d["tooLarge"], true);
+    assert_eq!(d["newSize"], big.len() as u64);
+    // Asked for anyway, the diff is made.
+    let d = r.call("work_diff", json!({ "path": "big.txt", "staged": true, "force": true })).unwrap();
+    assert_ne!(d["tooLarge"], true);
+    assert_eq!(d["added"], 500_000);
+}

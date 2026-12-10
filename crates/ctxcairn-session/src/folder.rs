@@ -171,6 +171,11 @@ impl FolderSession {
             for dir in paths.iter().filter_map(|p| folder_itself(&top, p, &event.kind)) {
                 let _ = tx.send(Signal::Dir(dir));
             }
+            if matches!(event.kind, notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) {
+                for path in &paths {
+                    let _ = tx.send(Signal::Gone((*path).clone()));
+                }
+            }
             // A link to a folder is not followed: what it points to may be anywhere, outside the folder too.
             for path in paths.iter().filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir())) {
                 let _ = tx.send(Signal::NewFolder((*path).clone()));
@@ -209,6 +214,7 @@ impl FolderSession {
                 std::thread::sleep(QUIET);
                 let mut dirs = std::collections::BTreeSet::new();
                 let mut new_folders = Vec::new();
+                let mut gone: Vec<PathBuf> = Vec::new();
                 let mut became_repo = false;
                 let mut repos = false;
                 for signal in std::iter::once(first).chain(rx.try_iter()) {
@@ -217,6 +223,7 @@ impl FolderSession {
                             dirs.insert(dir);
                         }
                         Signal::NewFolder(path) => new_folders.push(path),
+                        Signal::Gone(path) => gone.push(path),
                         Signal::BecameRepo => became_repo = true,
                         Signal::Repos => repos = true,
                     }
@@ -270,12 +277,14 @@ impl FolderSession {
                 }
                 let refresh_tops = repos || !new_folders.is_empty();
                 // A folder made (or moved in) after the watch started is watched too, with what it already holds.
-                // Also prune folders deleted or moved out even when no new folder arrived.
-                if !new_folders.is_empty() || (!repos && !dirs.is_empty()) {
+                // Folders deleted or moved out are let go too, even when no new folder arrived. Only those at or below a
+                // path that went are looked at: checking every watched folder on each save would cost thousands of
+                // file system calls, a lot on a network drive.
+                if !new_folders.is_empty() || (!repos && !gone.is_empty()) {
                     let mut slot = session.watcher.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(watcher) = slot.as_mut() {
                         watched.retain(|d| {
-                            let here = d.symlink_metadata().is_ok_and(|m| m.is_dir());
+                            let here = !gone.iter().any(|g| d.starts_with(g)) || d.symlink_metadata().is_ok_and(|m| m.is_dir());
                             if !here {
                                 let _ = watcher.unwatch(d);
                             }
@@ -355,6 +364,8 @@ fn watch_tops(watcher: &mut impl Watcher, nested: &[PathBuf], watched: &mut Hash
 enum Signal {
     Dir(String),
     NewFolder(PathBuf),
+    /// A path removed or moved: a folder watched at or below it may be gone.
+    Gone(PathBuf),
     BecameRepo,
     /// A repository inside came or went.
     Repos,
