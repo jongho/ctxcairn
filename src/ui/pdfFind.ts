@@ -24,8 +24,9 @@ export function findInPage(strs: string[], query: string, page: number, matchCas
   // Unless matching case, folded as every other search is (case, accents, width, `ß`), a whole character with its
   // marks at a time (a decomposed `한`, `ｶﾞ`, `e` + accent, a surrogate pair), as `fold.ts` does.
   const fold = (s: string) => (matchCase ? s : foldCluster(s));
-  const needle = clusters(query.replace(/\s+/g, ""))
-    .map(([a, b]) => fold(query.replace(/\s+/g, "").slice(a, b)))
+  const bare = query.replace(/\s+/g, "");
+  const needle = clusters(bare)
+    .map(([a, b]) => fold(bare.slice(a, b)))
     .join("");
   if (!needle) return [];
   let hay = "";

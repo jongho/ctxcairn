@@ -57,7 +57,11 @@ export default function WorktreeCreate(props: {
   let timer = 0;
   // Answers can come back out of order. Only the latest request's answer is used.
   let asked = 0;
-  onCleanup(() => window.clearTimeout(timer));
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    window.clearTimeout(timer);
+  });
   createEffect(
     on([branchName, mode], ([name]) => {
       if (edited()) return;
@@ -66,12 +70,13 @@ export default function WorktreeCreate(props: {
         const ticket = ++asked;
         try {
           const suggested = await api.worktreeSuggest(props.session, name || (mode() === "detached" ? "detached" : ""), props.location, props.base);
-          if (edited() || ticket !== asked) return;
+          if (disposed || edited() || ticket !== asked) return;
           setPath(suggested);
           // The end of a long path is what tells folders apart, so show that part.
           queueMicrotask(() => (pathBox.scrollLeft = pathBox.scrollWidth));
         } catch (e) {
-          props.onError(e);
+          // A failure for a request since replaced, or after the dialog closed, says nothing about what is shown.
+          if (!disposed && ticket === asked) props.onError(e);
         }
       }, 150);
     }),
@@ -181,7 +186,7 @@ export default function WorktreeCreate(props: {
           <Show when={props.location === "inside" && !props.base}>
             {" "}
             {t("worktree.insideHint")}{" "}
-            <button type="button" class="link" onClick={props.onSettings}>
+            <button type="button" class="link" disabled={busy()} onClick={props.onSettings}>
               {t("worktree.changeLocation")}
             </button>
           </Show>

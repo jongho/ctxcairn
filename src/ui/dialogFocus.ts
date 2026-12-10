@@ -100,7 +100,10 @@ export function modal(el: HTMLElement) {
     queueMicrotask(() => {
       const now = document.activeElement;
       const lost = !now || now === document.body || el.contains(now);
-      if (lost && opener?.isConnected && !opener.closest("[inert]")) opener.focus({ preventScroll: true });
+      if (!lost) return;
+      if (opener?.isConnected && !opener.closest("[inert]")) opener.focus({ preventScroll: true });
+      // What opened it is gone (a menu item): the dialog still open underneath, if any, takes the keyboard back.
+      else shownTop()?.focus({ preventScroll: true });
     });
   });
 }

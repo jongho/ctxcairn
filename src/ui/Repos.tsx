@@ -121,17 +121,22 @@ export default function Repos(props: {
   const [dragging, setDragging] = createSignal("");
   let box!: HTMLInputElement;
 
+  /// Counts reads of the badges, so an older read answering late doesn't replace a newer.
+  let badgeSeq = 0;
   async function loadBadges() {
     const paths = settings.repos.map((r) => r.path);
     if (paths.length === 0) return;
+    const seq = ++badgeSeq;
     try {
       const list = await api.repoBadges(paths);
+      if (seq !== badgeSeq) return;
       setBadges(Object.fromEntries(list.map((b) => [b.path, b])));
       const linked = list.filter((b) => b.main);
       const created = linked.length ? fold(linked) : [];
       // Badges are keyed by path, so an entry made by folding has none until it is read.
       if (created.length) {
         const more = await api.repoBadges(created);
+        if (seq !== badgeSeq) return;
         setBadges((now) => ({ ...now, ...Object.fromEntries(more.map((b) => [b.path, b])) }));
       }
     } catch (e) {
@@ -247,6 +252,8 @@ export default function Repos(props: {
   const target = (repo: RepoEntry) => repo.lastWorktree ?? repo.path;
 
   function activate(item: NavItem) {
+    // While cloning or scanning, opening another repository would close the list and with it the Cancel button.
+    if (busy()) return;
     if (item.kind === "worktree") {
       if (item.wt.current) props.onClose();
       else if (!item.wt.prunable && !item.wt.bare) props.onOpenWorktree(item.wt.path);
@@ -724,7 +731,7 @@ export default function Repos(props: {
             spellcheck={false}
           />
           <Show when={isTauri}>
-            <button type="button" class="secondary" onClick={async () => setAdding((await pickFolder()) ?? adding())}>
+            <button type="button" class="secondary" disabled={!!busy()} onClick={async () => setAdding((await pickFolder()) ?? adding())}>
               {t("app.browse")}
             </button>
           </Show>
@@ -734,7 +741,7 @@ export default function Repos(props: {
           <button type="button" class="secondary" disabled={!!busy() || !adding().trim()} title={t("repos.scanHint")} onClick={() => void scan(adding())}>
             {t("repos.scan")}
           </button>
-          <button type="button" class="secondary" onClick={() => props.onNewFolder()}>
+          <button type="button" class="secondary" disabled={!!busy()} onClick={() => props.onNewFolder()}>
             {t("newFolder.title")}
           </button>
         </div>

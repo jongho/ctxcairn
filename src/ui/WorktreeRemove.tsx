@@ -102,11 +102,15 @@ export default function WorktreeRemove(props: {
                     class="quiet"
                     disabled={busy()}
                     onClick={async () => {
+                      // Busy while it runs, so it isn't sent twice and the dialog isn't closed halfway.
+                      setBusy(true);
                       try {
                         props.onUnlocked(await api.worktreeLock(props.session, props.path, false));
                         void refetch();
                       } catch (e) {
                         props.onError(e);
+                      } finally {
+                        setBusy(false);
                       }
                     }}
                   >

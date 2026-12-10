@@ -77,6 +77,7 @@ export default function NewFolder(props: {
               <button
                 type="button"
                 class="secondary"
+                disabled={busy()}
                 onClick={async () => {
                   const picked = await pickFolder();
                   if (picked) setParent(picked);
