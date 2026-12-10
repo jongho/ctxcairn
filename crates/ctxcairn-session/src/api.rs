@@ -35,7 +35,7 @@ const MAX_FILES: usize = 3000;
 const STATS_BUDGET: Duration = Duration::from_millis(60);
 const STATS_MAX_BYTES: usize = 1024 * 1024;
 /// Diffs larger than this are collapsed.
-const DIFF_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const DIFF_MAX_BYTES: usize = 2 * 1024 * 1024;
 const DIFF_MAX_LINES: u32 = 20_000;
 /// Diffs of files larger than this are not syntax highlighted. Parsing from the top takes too long.
 const DIFF_HIGHLIGHT_MAX_BYTES: usize = 1024 * 1024;
