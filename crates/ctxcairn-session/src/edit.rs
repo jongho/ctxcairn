@@ -75,7 +75,7 @@ pub(crate) fn inside(w: &Workdir, rel: &str) -> Api<PathBuf> {
             Component::Normal(name) => {
                 // `.git` belongs to git. Neither shown nor edited — the top-level one, nor the `.git` file of a worktree
                 // or submodule inside the working folder.
-                if name.eq_ignore_ascii_case(".git") {
+                if name.eq_ignore_ascii_case(".git") || (cfg!(windows) && windows_git(&name.to_string_lossy())) {
                     return Err(bad("paths inside `.git` are not handled"));
                 }
             }
@@ -97,6 +97,12 @@ pub(crate) fn inside(w: &Workdir, rel: &str) -> Api<PathBuf> {
         return Err(bad("paths inside `.git` are not handled"));
     }
     Ok(full)
+}
+
+/// A name Windows opens as `.git`: it drops trailing dots and spaces (`.git.`, `.git `), and `.git:name` is a stream of it.
+fn windows_git(name: &str) -> bool {
+    let name = name.split(':').next().unwrap_or_default();
+    name.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git")
 }
 
 /// Where reading `rel` (already checked by `inside`, at `path`) should look when it is, or goes through, a symbolic link
@@ -967,7 +973,16 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = dir.join(format!(".ctxcairn-{}-{seq}.tmp", std::process::id()));
     let permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
     let result = (|| {
-        let mut file = std::fs::File::create(&temp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        // Made readable by the owner alone while the content goes in, when an original's permissions come after: a
+        // private file's content is never in a file others can read.
+        #[cfg(unix)]
+        if permissions.is_some() {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
         // Make sure the content reaches disk before renaming. Otherwise a power loss could leave an empty file.
         file.sync_all()?;
@@ -1056,6 +1071,8 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
     if !dir.is_empty() {
         inside(w, dir)?;
     }
+    // A folder named like a pattern (`[id]`, `*`) is that folder only.
+    let dir_spec = format!(":(literal){dir}");
     let Some(git) = w.git else {
         // Without git, the only pathspecs used here (`:(icase)*.md` and the like) become an extension filter.
         let extensions: Vec<String> = pathspecs.iter().filter_map(|p| p.strip_prefix(":(icase)*.")).map(str::to_lowercase).collect();
@@ -1067,7 +1084,7 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
         // search does (accents, widths, `ß` = `ss`).
         let mut args = vec!["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"];
         if !dir.is_empty() {
-            args.push(dir);
+            args.push(&dir_spec);
         }
         args.extend(pathspecs.iter().copied());
         let out = git.run(&args, None).map_err(classify)?;
@@ -1087,7 +1104,7 @@ fn grep(w: &Workdir, patterns: &[&str], case_sensitive: bool, dir: &str, pathspe
     }
     args.push("--");
     if !dir.is_empty() {
-        args.push(dir);
+        args.push(&dir_spec);
     }
     args.extend(pathspecs.iter().copied());
     let (code, out) = git.run_raw(&args, None).map_err(classify)?;
@@ -1547,6 +1564,8 @@ pub struct CreateIn {
 }
 
 pub fn file_create(w: &Workdir, input: CreateIn) -> Api<Value> {
+    // One change to the folder at a time: two renames onto one name could both find it free, and the second replace the first.
+    let _writing = w.writing.lock().unwrap_or_else(|e| e.into_inner());
     let path = inside(w, &input.path)?;
     if input.path.trim_matches('/').is_empty() {
         return Err(bad("the name is empty"));
@@ -1579,7 +1598,8 @@ fn no_worktree_inside(w: &Workdir, full: &Path, rel: &str) -> Api<()> {
     // Through a linked folder (`alias -> .worktrees`, then `alias/wt`) the typed path differs from where it leads, so
     // that is checked too. Only the folders along the way are resolved: deleting or moving a link itself touches only it.
     let real = full.parent().zip(full.file_name()).and_then(|(dir, name)| dunce::canonicalize(dir).ok().map(|d| d.join(name)));
-    match nested_worktrees(w).iter().find(|w| w.starts_with(full) || real.as_deref().is_some_and(|r| w.starts_with(r))) {
+    let within = crate::nested::path_within;
+    match nested_worktrees(w).iter().find(|w| within(w, full) || real.as_deref().is_some_and(|r| within(w, r))) {
         Some(w) => Err(ApiError::new(
             "holds-worktree",
             format!("{rel} holds the worktree {}; remove that worktree from the worktree list first", w.display()),
@@ -1603,7 +1623,7 @@ fn not_nested(w: &Workdir, rel: &str) -> Api<()> {
         }
         for n in crate::nested::list(w) {
             let repo_real = real(&root.join(&n.path));
-            if resolved == repo_real || resolved.starts_with(&repo_real) {
+            if crate::nested::path_within(&resolved, &repo_real) {
                 return Err(ApiError::new("nested-repository", format!("{rel} belongs to the repository {} inside this one", n.path)));
             }
         }
@@ -1622,11 +1642,12 @@ fn no_submodule_inside(w: &Workdir, full: &Path, rel: &str) -> Api<()> {
         if !matches!(n.kind, crate::nested::NestedKind::Submodule | crate::nested::NestedKind::SubmoduleMissing) {
             return false;
         }
-        if n.path == trimmed || n.path.starts_with(&format!("{trimmed}/")) {
+        if crate::nested::rel_within(&n.path, trimmed) {
             return true;
         }
         let sub_real = real(&root.join(&n.path));
-        sub_real.starts_with(full) || resolved.as_deref().is_some_and(|r| sub_real.starts_with(r))
+        let within = crate::nested::path_within;
+        within(&sub_real, full) || resolved.as_deref().is_some_and(|r| within(&sub_real, r))
     });
     match held {
         Some(n) => Err(ApiError::new("holds-submodule", format!("{trimmed} holds the submodule {}; change submodules with git", n.path))),
@@ -1675,6 +1696,8 @@ fn listed_apart(a: &Path, b: &Path) -> bool {
 
 /// Renames or moves to another folder. Never overwrites something that exists.
 pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
+    // One change to the folder at a time: two renames onto one name could both find it free, and the second replace the first.
+    let _writing = w.writing.lock().unwrap_or_else(|e| e.into_inner());
     let from = inside(w, &input.from)?;
     let to = inside(w, &input.to)?;
     if input.from.trim_matches('/').is_empty() || input.to.trim_matches('/').is_empty() {
@@ -1712,6 +1735,8 @@ pub fn file_rename(w: &Workdir, input: RenameIn) -> Api<Value> {
 
 /// Moves to the trash. Never deletes outright — leaves a way to restore.
 pub fn file_delete(w: &Workdir, input: PathIn) -> Api<Value> {
+    // One change to the folder at a time: two renames onto one name could both find it free, and the second replace the first.
+    let _writing = w.writing.lock().unwrap_or_else(|e| e.into_inner());
     let path = inside(w, &input.path)?;
     if input.path.trim_matches('/').is_empty() {
         return Err(bad("the working tree itself is not deleted"));

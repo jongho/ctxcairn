@@ -395,7 +395,7 @@ pub fn submodule_update(session: &Session, input: SubmoduleIn) -> Api<Value> {
         _ => return Err(ApiError::new("bad-request", format!("{rel} isn't a submodule waiting to be checked out"))),
     }
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
-    let result = network(session, "submodule-update", &["submodule", "update", "--init", "--progress", "--", rel], false);
+    let result = network(session, "submodule-update", &["--literal-pathspecs", "submodule", "update", "--init", "--progress", "--", rel], false);
     session.nested.clear();
     result
 }

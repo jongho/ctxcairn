@@ -126,7 +126,11 @@ pub struct Coverage {
 pub fn info(format: Format, data: &[u8]) -> Option<Info> {
     let (tables, fonts) = match format {
         Format::TrueType | Format::OpenType => (sfnt_tables(data, 0)?, 1),
-        Format::Collection => (sfnt_tables(data, be32(data, 12)? as usize)?, be32(data, 8)?),
+        // A collection holding no fonts has no first font's offset to read: damaged, as the file says nothing more.
+        Format::Collection => {
+            let fonts = be32(data, 8).filter(|&n| n > 0)?;
+            (sfnt_tables(data, be32(data, 12)? as usize)?, fonts)
+        }
         Format::Woff => (woff_tables(data)?, 1),
         Format::Woff2 => woff2_tables(data)?,
     };
@@ -181,6 +185,17 @@ fn tag(d: &[u8], at: usize) -> Option<[u8; 4]> {
 /// Tables the preview reads. The rest are skipped, so a WOFF never inflates the outlines.
 const WANTED: [&[u8; 4]; 5] = [b"name", b"cmap", b"maxp", b"OS/2", b"fvar"];
 
+/// The largest a wanted table is taken at, far above real fonts' (a full Unicode `cmap` is under 14 MB): a file
+/// claiming more is read without that table, not by holding hundreds of megabytes.
+fn table_limit(t: &[u8; 4]) -> usize {
+    match t {
+        b"cmap" => 16 * 1024 * 1024,
+        b"name" => 4 * 1024 * 1024,
+        b"fvar" => 256 * 1024,
+        _ => 64 * 1024,
+    }
+}
+
 type Tables = HashMap<[u8; 4], Vec<u8>>;
 
 /// The wanted tables of the font whose table directory starts at `at` (0, or a collection's offset).
@@ -194,7 +209,9 @@ fn sfnt_tables(data: &[u8], at: usize) -> Option<Tables> {
         if WANTED.contains(&&t) && !tables.contains_key(&t) {
             let offset = be32(data, record + 8)? as usize;
             let len = be32(data, record + 12)? as usize;
-            if let Some(body) = data.get(offset..offset.checked_add(len)?) {
+            if len <= table_limit(&t)
+                && let Some(body) = data.get(offset..offset.checked_add(len)?)
+            {
                 tables.insert(t, body.to_vec());
             }
         }
@@ -206,7 +223,7 @@ fn sfnt_tables(data: &[u8], at: usize) -> Option<Tables> {
 fn standalone(data: &[u8], at: usize) -> Option<Vec<u8>> {
     let count = be16(data, at + 4)? as usize;
     let head = 12 + count * 16;
-    let mut out = data.get(at..at + head)?.to_vec();
+    let mut out = data.get(at..at.checked_add(head)?)?.to_vec();
     for i in 0..count {
         let record = at + 12 + i * 16;
         let offset = be32(data, record + 8)? as usize;
@@ -241,7 +258,7 @@ fn woff_tables(data: &[u8]) -> Option<Tables> {
         let packed = be32(data, record + 8)? as usize;
         let full = be32(data, record + 12)? as usize;
         let Some(body) = data.get(offset..offset.checked_add(packed)?) else { continue };
-        if full > budget {
+        if full > budget || full > table_limit(&t) {
             continue;
         }
         if packed == full {
@@ -301,22 +318,41 @@ fn woff2_tables(data: &[u8]) -> Option<(Tables, u32)> {
     let mut fonts = 1;
     if &flavor == b"ttcf" {
         // Version (4 bytes), then the font count; the per-font table lists that follow aren't needed.
-        fonts = read_255_u16(data, &mut (at + 4))? as u32;
+        fonts = read_255_u16(data, &mut (at + 4)).filter(|&n| n > 0)? as u32;
         at = skip_collection_directory(data, at)?;
     }
     let body = data.get(at..at.checked_add(packed)?)?;
-    let mut stream = Vec::new();
-    brotli_decompressor::Decompressor::new(body, 4096)
-        .take(stream_at.min(MAX_UNPACKED) as u64)
-        .read_to_end(&mut stream)
-        .ok()?;
-    let mut tables = Tables::new();
+    // Only the wanted tables are kept as the stream goes by (the first of each tag, within its limit); the rest,
+    // outlines and all, are read through and dropped. The stream stops after the last of them.
+    let mut wanted: Vec<([u8; 4], usize, usize)> = Vec::new();
     for (t, start, len) in entries {
-        if WANTED.contains(&&t)
-            && !tables.contains_key(&t)
-            && let Some(body) = stream.get(start..start + len)
-        {
-            tables.insert(t, body.to_vec());
+        if WANTED.contains(&&t) && len <= table_limit(&t) && !wanted.iter().any(|(w, _, _)| *w == t) {
+            wanted.push((t, start, len));
+        }
+    }
+    let end = wanted.iter().map(|&(_, start, len)| start + len).max().unwrap_or(0).min(MAX_UNPACKED);
+    let mut parts: Vec<Vec<u8>> = wanted.iter().map(|&(_, _, len)| Vec::with_capacity(len.min(1024 * 1024))).collect();
+    let mut reader = brotli_decompressor::Decompressor::new(body, 4096).take(end as u64);
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut pos = 0usize;
+    while pos < end {
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return None,
+        };
+        for (i, &(_, start, len)) in wanted.iter().enumerate() {
+            let (from, to) = (start.max(pos), (start + len).min(pos + n));
+            if from < to {
+                parts[i].extend_from_slice(&chunk[from - pos..to - pos]);
+            }
+        }
+        pos += n;
+    }
+    let mut tables = Tables::new();
+    for ((t, _, len), part) in wanted.into_iter().zip(parts) {
+        if part.len() == len {
+            tables.insert(t, part);
         }
     }
     Some((tables, fonts))
@@ -573,7 +609,8 @@ fn format4(t: &[u8], at: usize) -> Vec<(u32, u32)> {
 
 fn format12(t: &[u8], at: usize) -> Vec<(u32, u32)> {
     let Some(groups) = be32(t, at + 12) else { return Vec::new() };
-    (0..groups as usize)
+    // Each group covers at least one of Unicode's 0x110000 code points: more than that many is a broken count.
+    (0..(groups as usize).min(0x11_0000))
         .map_while(|i| {
             let g = at + 16 + i * 12;
             let (start, end, glyph) = (be32(t, g)?, be32(t, g + 4)?, be32(t, g + 8)?);

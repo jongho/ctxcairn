@@ -28,6 +28,8 @@ interface Props {
   onOpenInEdit?: (path: string) => void;
   /** Opens a repository inside this one (a submodule or one of its own), by its path relative to the top. */
   onOpenNested?: (path: string) => void;
+  /// A repository inside was added to `.gitignore`: lists of them show it as ignored now.
+  onNestedIgnored?: () => void;
 }
 
 /// A submodule with changes in the working folder: discarding them would change the submodule's own repository.
@@ -58,14 +60,19 @@ export default function WorkPanel(props: Props) {
   const nestedCount = () => props.status.untracked.filter((e) => e.nestedRepo).length;
   const pendingTotal = () => props.status.conflicted.length + props.status.unstagedTotal + props.status.untrackedTotal;
 
-  /// Wraps calls that change the repository — one at a time, sending up the new status when done.
-  async function change(run: () => Promise<WorkStatus>) {
-    if (busy()) return;
+  /// Wraps calls that change the repository — one at a time, sending up the new status when done. A status for a
+  /// repository left meanwhile isn't sent: it would show on the one now open. Whether it went through.
+  async function change(run: () => Promise<WorkStatus>): Promise<boolean> {
+    if (busy()) return false;
+    const session = props.session;
     setBusy(true);
     try {
-      props.onStatus(await run());
+      const status = await run();
+      if (session === props.session) props.onStatus(status);
+      return true;
     } catch (e) {
       props.onError(e);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -74,8 +81,7 @@ export default function WorkPanel(props: Props) {
   const stage = (paths: string[]) => change(() => api.stage(props.session, paths));
   async function stageAll() {
     const skipped = nestedCount();
-    await change(() => api.stageAll(props.session));
-    if (skipped > 0) setDone(t("work.stageAllSkipped", { count: skipped }));
+    if ((await change(() => api.stageAll(props.session))) && skipped > 0) setDone(t("work.stageAllSkipped", { count: skipped }));
   }
   const unstage = (paths: string[]) => change(() => api.unstage(props.session, paths));
 
@@ -90,14 +96,17 @@ export default function WorkPanel(props: Props) {
     });
   }
 
-  const ignoreNested = (path: string) => change(() => api.ignoreNested(props.session, path));
+  async function ignoreNested(path: string) {
+    if (await change(() => api.ignoreNested(props.session, path))) props.onNestedIgnored?.();
+  }
 
   async function toggleAmend(on: boolean) {
     setAmend(on);
     // When amending, start from the previous commit's message. Don't overwrite anything already typed.
     if (on && !message().trim() && props.status.head) {
-      const last = await api.commitDetail(props.session, props.status.head).catch(() => undefined);
-      if (last && !message().trim()) setMessage(last.message.trimEnd());
+      const session = props.session;
+      const last = await api.commitDetail(session, props.status.head).catch(() => undefined);
+      if (last && session === props.session && amend() && !message().trim()) setMessage(last.message.trimEnd());
     }
   }
 
@@ -105,8 +114,11 @@ export default function WorkPanel(props: Props) {
     if (busy()) return;
     setBusy(true);
     setDone("");
+    const session = props.session;
     try {
-      const result = await api.commit(props.session, message(), amend());
+      const result = await api.commit(session, message(), amend());
+      // Committed in a repository left meanwhile: done there, but nothing here to update.
+      if (session !== props.session) return;
       setMessage("");
       setAmend(false);
       setDone(t("work.committed", { id: result.id.slice(0, 8) }));

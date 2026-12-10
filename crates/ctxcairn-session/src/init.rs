@@ -80,7 +80,8 @@ fn place_warnings(path: &Path) -> Vec<String> {
     if home().is_some_and(|h| crate::edit::real(&h) == path) {
         out.push("home".to_owned());
     }
-    let is_root = path.parent().is_none() || (cfg!(windows) && path.parent().is_some_and(|p| p.parent().is_none()));
+    // `C:\` and `/` have no parent; `C:\projects` has one, `C:\`, and is not the root.
+    let is_root = path.parent().is_none();
     if is_root {
         out.push("root".to_owned());
     }
@@ -232,8 +233,14 @@ pub(crate) fn gitignore_text(existing: Option<&str>, templates: &[String], ignor
             blocks.push(format!("# {id}\n{}\n", fresh.join("\n")));
         }
     }
-    // Anchored at the top, so only that file is meant, not every file of that name.
-    let paths: Vec<String> = ignore.iter().map(|p| format!("/{}", p.trim_start_matches('/'))).filter(|p| !have.contains(p.as_str())).collect();
+    // Anchored at the top, so only that file is meant, not every file of that name. A name that can't be written on
+    // one line is left out; the caller refuses it first.
+    let paths: Vec<String> = ignore
+        .iter()
+        .filter(|p| !p.contains(['\n', '\r']))
+        .map(|p| format!("/{}", literal_pattern(p.trim_start_matches('/'))))
+        .filter(|p| !have.contains(p.as_str()))
+        .collect();
     if !paths.is_empty() {
         blocks.push(format!("{}\n", paths.join("\n")));
     }
@@ -253,12 +260,33 @@ pub(crate) fn gitignore_text(existing: Option<&str>, templates: &[String], ignor
     Some(if crlf { text.replace("\r\n", "\n").replace('\n', "\r\n") } else { text })
 }
 
+/// A path as a `.gitignore` pattern that matches only itself: `*`, `?`, `[`, and `\` stand for themselves, and spaces
+/// at the end (which git drops) are kept. A `/` at the end (a folder) stays a folder mark.
+fn literal_pattern(path: &str) -> String {
+    let (body, dir) = path.strip_suffix('/').map_or((path, ""), |b| (b, "/"));
+    let mut out = String::with_capacity(body.len() + 4);
+    for c in body.chars() {
+        if matches!(c, '*' | '?' | '[' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    let kept = out.trim_end_matches(' ');
+    let spaces = out.len() - kept.len();
+    let mut out = kept.to_owned();
+    for _ in 0..spaces {
+        out.push_str("\\ ");
+    }
+    out.push_str(dir);
+    out
+}
+
 /// Stages everything for the first commit except folders that hold repositories of their own. Plain `git add -A`
 /// would record each of those as a gitlink: an embedded repository nobody else can check out.
 fn stage_all(git: &Git, version: &str) -> Result<ctxcairn_write::git::Output, ctxcairn_write::GitError> {
-    let nested: Vec<String> = ctxcairn_write::status::read(git)
-        .map(|s| s.untracked.into_iter().filter(|e| e.nested_repo).map(|e| e.path).collect())
-        .unwrap_or_default();
+    // Without the status, which repositories inside to leave out is unknown: `add -A` alone would take them in as
+    // gitlinks, so it is not run.
+    let nested: Vec<String> = ctxcairn_write::status::read(git)?.untracked.into_iter().filter(|e| e.nested_repo).map(|e| e.path).collect();
     if nested.is_empty() {
         return git.run(&["add", "-A"], None);
     }
@@ -315,12 +343,30 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
     // Likewise anything but a regular file of a sensible size (a pipe would block the read): it isn't touched.
     let meta = std::fs::symlink_metadata(&gitignore).ok();
     let linked = meta.as_ref().is_some_and(|m| !m.is_file() || m.len() > MAX_GITIGNORE_BYTES);
-    let existing = if linked || meta.is_none() { None } else { std::fs::read(&gitignore).ok().map(|b| String::from_utf8_lossy(&b).into_owned()) };
-    if !linked
-        && let Some(text) = gitignore_text(existing.as_deref(), &input.templates, &input.ignore)
-        && let Err(e) = crate::edit::write_atomic(&gitignore, text.as_bytes())
-    {
-        failed = Some(("gitignore", e.to_string()));
+    // One that exists but can't be read isn't written over: its rules would be lost.
+    let existing = match (&meta, linked) {
+        (Some(_), false) => match std::fs::read(&gitignore) {
+            Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            Err(e) => Err(e.to_string()),
+        },
+        _ => Ok(None),
+    };
+    // What is to be left out must be: if it can't go in `.gitignore`, nothing is committed (it would go in).
+    if let Some(bad) = input.ignore.iter().find(|p| p.contains(['\n', '\r'])) {
+        failed = Some(("gitignore", format!("a name with a line break can't be ignored: {bad:?}")));
+    } else {
+        match existing {
+            Err(e) => failed = Some(("gitignore", e)),
+            Ok(existing) => {
+                if let Some(text) = gitignore_text(existing.as_deref(), &input.templates, &input.ignore) {
+                    if linked {
+                        failed = Some(("gitignore", ".gitignore is not a regular file that can be added to".to_owned()));
+                    } else if let Err(e) = crate::edit::write_atomic(&gitignore, text.as_bytes()) {
+                        failed = Some(("gitignore", e.to_string()));
+                    }
+                }
+            }
+        }
     }
     if failed.is_none()
         && let Some(identity) = &input.identity
@@ -443,6 +489,11 @@ mod tests {
         assert_eq!(text, "node_modules/\r\n*.log\r\n\r\n# node\r\ndist/\r\n.env*\r\n!.env.example\r\n\r\n/.env\r\n");
         assert_eq!(gitignore_text(None, &["rust".to_owned()], &[]).unwrap(), "# rust\ntarget/\n");
         assert_eq!(gitignore_text(Some("target/\n"), &["rust".to_owned()], &[]), None);
+        // Names with pattern characters or spaces at the end match only themselves.
+        assert_eq!(
+            gitignore_text(None, &[], &["src/routes/[id]/.env".to_owned(), "a*b?.txt".to_owned(), "notes ".to_owned(), "sub/".to_owned()]).unwrap(),
+            "/src/routes/\\[id]/.env\n/a\\*b\\?.txt\n/notes\\ \n/sub/\n"
+        );
     }
 
     #[test]

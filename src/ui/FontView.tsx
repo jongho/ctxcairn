@@ -297,7 +297,8 @@ function FontCard(props: { info: FontInfo }) {
                 {(c) => (
                   <li classList={{ full: c.have === c.total, none: c.have === 0 }}>
                     <span>{t(`file.font.set.${c.set}` as MessageKey)}</span>
-                    <meter min={0} max={c.total} value={c.have} />
+                    {/* The numbers beside it say the same to a screen reader. */}
+                    <meter min={0} max={c.total} value={c.have} aria-hidden="true" />
                     <span class="mono">
                       {formatNumber(c.have)} / {formatNumber(c.total)}
                     </span>

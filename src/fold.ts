@@ -3,7 +3,7 @@
 // half-width forms (Ａ = A, ｶﾞ = ガ) compare equal. A match covers whole characters: text is folded in clusters (a
 // character and the marks — general category M — that follow it), and a match starts and ends on a cluster's edge.
 
-const JOINS = /^[ᅠ-ᇿힰ-퟿︀-️‍\u{e0100}-\u{e01ef}]$/u;
+const JOINS = /^[\u1160-\u11ff\ud7b0-\ud7ff\ufe00-\ufe0f\u200d\u{e0100}-\u{e01ef}]$/u;
 const MARK = /^\p{M}$/u;
 
 function continues(c: string): boolean {
@@ -32,7 +32,7 @@ export function foldCluster(s: string): string {
   return s
     .normalize("NFKD")
     .toLowerCase()
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .normalize("NFC")
     .replace(/ß/g, "ss")
     .replace(/ς/g, "σ")

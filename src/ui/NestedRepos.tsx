@@ -24,6 +24,8 @@ interface Props {
   onOpen: (rel: string) => void;
   /// Bumped when the repositories inside came or went.
   rev?: number;
+  /// On screen. Changes are counted (a `git status` each) only then: the overview stays mounted while Edit mode shows.
+  shown?: boolean;
 }
 
 /// Whether a panel was left open or closed, per folder, for as long as the app runs.
@@ -37,23 +39,25 @@ export default function NestedRepos(props: Props) {
     async ([session]) => (await api.nestedList(session).catch(() => [] as NestedRepo[])).filter((n) => n.kind !== "worktree"),
   );
   const [badges, setBadges] = createSignal<Record<string, RepoBadge>>({});
-  const [counting, setCounting] = createSignal(false);
+  /// The folder whose changes are being counted, if any. Per folder, so a count left running for the folder before
+  /// doesn't hold up the next one's.
+  const [counting, setCounting] = createSignal<string>();
   // Until opened or closed by hand, the panel follows `startOpen`, which is known only once the explorer has listed.
   const [chosen, setChosen] = createSignal(openState.get(props.root));
   createEffect(on(() => props.root, (root) => setChosen(openState.get(root)), { defer: true }));
-  const open = () => props.variant === "overview" || (chosen() ?? !!props.startOpen);
+  const open = () => props.shown !== false && (props.variant === "overview" || (chosen() ?? !!props.startOpen));
 
   async function count(rels: string[]) {
     if (rels.length === 0) return;
     const root = props.root;
-    setCounting(true);
+    setCounting(root);
     try {
       const full = await api.repoBadges(rels.map((r) => join(root, r)));
       // Another folder opened in the meantime.
       if (root !== props.root) return;
       setBadges((b) => ({ ...b, ...Object.fromEntries(full.map((x, i) => [rels[i], x])) }));
     } finally {
-      setCounting(false);
+      if (counting() === root) setCounting(undefined);
     }
   }
 
@@ -81,7 +85,7 @@ export default function NestedRepos(props: Props) {
     on([open, list] as const, ([isOpen, found]) => {
       if (!isOpen || !found) return;
       const missing = found.filter((n) => n.kind !== "submodule-missing" && badges()[n.path]?.light !== false).map((n) => n.path);
-      if (missing.length > 0 && !counting()) void count(missing.slice(0, COUNTED));
+      if (missing.length > 0 && counting() !== props.root) void count(missing.slice(0, COUNTED));
     }),
   );
 
@@ -133,7 +137,7 @@ export default function NestedRepos(props: Props) {
           </Show>
           <span class="spacer" />
           <Show when={open() && uncounted().length > 0}>
-            <button type="button" class="quiet small-button" disabled={counting()} onClick={() => void count(uncounted())}>
+            <button type="button" class="quiet small-button" disabled={counting() === props.root} onClick={() => void count(uncounted())}>
               {t("nested.count")}
             </button>
           </Show>
