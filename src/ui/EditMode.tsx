@@ -530,9 +530,15 @@ export default function EditMode(props: Props) {
       if (shown.length > 0 || (before && before[0] === session && before[1].length > 0)) void api.watchNestedHeads(session, shown).catch(() => {});
     }),
   );
+  // The last session shown: when the screen goes, `props.session` may already be empty.
+  let lastSession = props.session;
+  createEffect(() => {
+    if (props.session != null) lastSession = props.session;
+  });
   onCleanup(() => {
-    void api.watchNestedHeads(props.session, []).catch(() => {});
-    void api.watchOpenFiles(props.session, []).catch(() => {});
+    if (lastSession == null) return;
+    void api.watchNestedHeads(lastSession, []).catch(() => {});
+    void api.watchOpenFiles(lastSession, []).catch(() => {});
   });
 
   /// Draws only visible rows. Even expanding a folder with very many files draws only what fits on screen.
