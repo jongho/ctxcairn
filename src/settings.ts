@@ -209,9 +209,9 @@ function load(): Settings {
     if (!EDIT_BACKGROUNDS.includes(saved.editBackground)) saved.editBackground = defaults.editBackground;
     if (!EDIT_TINTS.includes(saved.editTint)) saved.editTint = defaults.editTint;
     if (!HAN_LANGS.includes(saved.hanLang)) saved.hanLang = defaults.hanLang;
-    for (const key of ["fontUiWeight", "fontTextWeight", "fontCodeWeight"] as const) {
-      if (!FONT_WEIGHTS.includes(saved[key])) saved[key] = 400;
-    }
+    // The weight choice is off the settings for now, so every font is Regular, whatever was chosen before. The
+    // settings and what applies them stay, to bring the choice back.
+    for (const key of ["fontUiWeight", "fontTextWeight", "fontCodeWeight"] as const) saved[key] = 400;
     if (!Array.isArray(saved.foldedRefs)) saved.foldedRefs = [];
     if (saved.dateFormat !== "locale") saved.dateFormat = "iso";
     // If a start mode is set, open in that mode regardless of the last mode.
