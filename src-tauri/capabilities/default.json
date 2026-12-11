@@ -8,6 +8,7 @@
   "permissions": [
     "core:default",
     "dialog:allow-open",
+    "dialog:allow-save",
     "core:webview:allow-set-webview-zoom",
     "core:window:allow-set-theme",
     "core:window:allow-destroy",
