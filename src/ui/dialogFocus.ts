@@ -66,8 +66,9 @@ function onKey(e: KeyboardEvent) {
  * Makes `el` a modal dialog for the keyboard, as a `ref`:
  * - As it opens, the keyboard moves into it, unless something in it already has focus (a field focusing itself).
  *   Otherwise focus stays on the button behind that opened it, and Space or Enter would press that button again under
- *   the dialog. The dialog box itself takes focus, not its first button: in a confirmation that would be the action
- *   asked about.
+ *   the dialog. The element marked `data-autofocus` takes focus — in a confirmation, Cancel for an irreversible action
+ *   and the action button for a safe one. Without one the dialog box itself does, not its first button, which could be
+ *   the action asked about.
  * - Tab and Shift+Tab go round inside it instead of on to the screen behind, where a hidden button could be pressed.
  * - When it closes, focus goes back to what had it before it opened — usually the button that opened it — unless the
  *   dialog's own action moved focus somewhere on purpose.
@@ -87,7 +88,8 @@ export function modal(el: HTMLElement) {
   open.push(el);
   queueMicrotask(() => {
     if (el.contains(document.activeElement)) return;
-    el.focus({ preventScroll: true });
+    const preferred = [...el.querySelectorAll<HTMLElement>("[data-autofocus]")].find((x) => x.getClientRects().length > 0 && !x.matches(":disabled"));
+    (preferred ?? el).focus({ preventScroll: true });
   });
   onCleanup(() => {
     const i = open.indexOf(el);

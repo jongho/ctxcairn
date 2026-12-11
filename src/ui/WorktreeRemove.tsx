@@ -128,7 +128,7 @@ export default function WorktreeRemove(props: {
           )}
         </Show>
         <div class="row end">
-          <button class="secondary" disabled={busy()} onClick={close}>
+          <button class="secondary" data-autofocus disabled={busy()} onClick={close}>
             {t("confirm.cancel")}
           </button>
           <button class="danger" disabled={busy() || !preview() || preview()!.locked != null} onClick={() => void remove()}>
