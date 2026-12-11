@@ -285,6 +285,10 @@ export const api = {
   conflictResolve: (session: number, path: string, token: string, choices: { pick: ConflictPick; text: string }[]) =>
     rpc<OpResult>("conflict_resolve", { session, path, token, choices }),
   conflictSide: (session: number, path: string, side: "ours" | "theirs") => rpc<OpResult>("conflict_side", { session, path, side }),
+  /** The newest commit both HEAD and `id` come from, or null if none has been read. */
+  mergeBase: (session: number, id: string) => rpc<string | null>("merge_base", { session, id }),
+  /** The nearest commit along `id`'s line where history parts, older or newer. Null when there is none. */
+  fork: (session: number, id: string, older: boolean) => rpc<string | null>("fork", { session, id, older }),
   patchText: (session: number, of: PatchOf) => rpc<PatchText>("patch_text", { session, of }),
   patchSave: (session: number, of: PatchOf, to: string) => rpc<null>("patch_save", { session, of, to }),
   patchInspect: (session: number, source: PatchSource) => rpc<PatchInfo>("patch_inspect", { session, source }),

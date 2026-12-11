@@ -101,6 +101,15 @@ export default function Icon(props: { name: IconName; size?: number }) {
   );
 }
 
+/// The refs to draw as badges. A worktree whose branch is on the same commit is shown on that branch's badge, as a
+/// folder icon after the branch's (`inWorktree`), not as a badge of its own: the two say where one line is checked out.
+export function badges<R extends { kind: string; worktree: string | null }>(refs: R[]): { ref: R; inWorktree: boolean }[] {
+  const held = new Set(refs.filter((r) => r.kind === "branch" && r.worktree).map((r) => r.worktree));
+  return refs
+    .filter((r) => !(r.kind === "worktree" && r.worktree && held.has(r.worktree)))
+    .map((ref) => ({ ref, inWorktree: ref.kind === "branch" && !!ref.worktree }));
+}
+
 /// The icon for a kind of ref: a local branch, a remote branch, a tag, or a worktree.
 export const refIcon = (kind: string): IconName =>
   kind === "remote" ? "cloud" : kind === "tag" ? "tag" : kind === "worktree" ? "repo" : "branch";
