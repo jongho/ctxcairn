@@ -522,7 +522,7 @@ export default function GraphCanvas(props: Props) {
 
   function onKey(e: KeyboardEvent) {
     // Alt+arrows and Ctrl/⌘ Shift+arrows belong to the app: Alt+↑ goes up to the repository around this one, and
-    // Ctrl/⌘ Shift ↑ opens the repository tree.
+    // Ctrl/⌘ Shift ↑ or ↓ and Alt ↓ open the repository tree.
     if (e.altKey || ((e.metaKey || e.ctrlKey) && e.shiftKey)) return;
     const page = Math.max(1, Math.floor(height / ROW_H) - 1);
     const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
