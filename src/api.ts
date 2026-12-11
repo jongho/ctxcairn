@@ -142,6 +142,8 @@ export const api = {
   /// Badges read from files only: branch, commit, and its time, without counting changes (`light`).
   repoHeads: (paths: string[]) => rpc<RepoBadge[]>("repo_heads", { paths }),
   repoScan: (dir: string) => rpc<string[]>("repo_scan", { dir }),
+  /// Repositories inside a folder that isn't open, relative to it (`/`-separated). Each isn't looked into.
+  nestedScan: (dir: string) => rpc<string[]>("nested_scan", { dir }),
   repoClone: (url: string, dir: string) => rpc<string>("repo_clone", { url, dir }),
   repoCloneCancel: () => rpc<boolean>("repo_clone_cancel", {}),
   closeRepo: (session: number) => rpc<null>("close_repo", { session }),

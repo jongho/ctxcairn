@@ -859,6 +859,28 @@ button.link:active:not(:disabled),
   white-space: nowrap;
 }
 
+/* The group title folds the group, as a folder in a tree. It looks like the title, not a button, and keeps the
+   header's height. */
+.sidebar section > h3 button.section-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  margin: -4px 0 -4px -4px;
+  padding: 0 4px;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+}
+
+.sidebar section > h3 button.section-fold .fold-mark {
+  width: 10px;
+  flex: none;
+  font-size: 9px;
+}
+
 .sidebar section > h3 button.link {
   flex: none;
   white-space: nowrap;
@@ -5040,6 +5062,65 @@ kbd {
 
 .palette li.on .palette-icon {
   color: var(--accent);
+}
+
+/* ── Repository tree ─────────────────────────────── */
+
+.repo-tree li {
+  gap: 6px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.repo-tree .tree-fold {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--dim);
+}
+
+.repo-tree .tree-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.repo-tree li.trail .tree-name,
+.repo-tree li.head .tree-name {
+  font-weight: var(--font-w-medium);
+}
+
+.repo-tree .tree-branch {
+  margin-left: auto;
+  padding-left: 12px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.repo-tree-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--raised-border);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* The key hint gives way before the button does. */
+.repo-tree-foot > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.repo-tree-foot button.link {
+  flex: none;
+  font-size: 11px;
 }
 
 /* ── Preview tabs and replace in files ─────────────────────────────── */
