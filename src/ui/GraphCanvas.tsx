@@ -13,7 +13,7 @@ import { contentLang, currentLanguage, formatTime } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { isDark } from "../theme";
 import { pixelRatio } from "../zoom";
-import { drawIcon, refIcon } from "./Icon";
+import { badges, drawIcon, refIcon } from "./Icon";
 
 /** Ref badge icon size. */
 const ICON = 11;
@@ -66,6 +66,8 @@ interface Props {
   onContext?: (row: Row, event: MouseEvent) => void;
   /** Double-clicked a row, or pressed Enter on the selected one. `at` is where a menu for it would open. */
   onActivate?: (row: Row, at: { x: number; y: number }) => void;
+  /** Alt ↑ or ↓ on a row: to the nearest fork along its line, newer or older. */
+  onFork?: (row: Row, older: boolean) => void;
   onDrawMs: (ms: number) => void;
   handle: (h: GraphHandle) => void;
 }
@@ -288,17 +290,20 @@ export default function GraphCanvas(props: Props) {
       }
       let x = textX;
       ctx.font = theme.mono;
-      for (const ref of row.refs) {
-        // An icon as well as the color says which kind it is: branch, remote, tag or worktree.
-        const w = ctx.measureText(ref.name).width + 12 + ICON + 3;
+      for (const { ref, inWorktree } of badges(row.refs)) {
+        // An icon as well as the color says which kind it is: branch, remote, tag or worktree. A branch checked out in
+        // a worktree adds the folder.
+        const icons = inWorktree ? 2 * ICON + 2 : ICON;
+        const w = ctx.measureText(ref.name).width + 12 + icons + 3;
         ctx.fillStyle =
           ref.kind === "branch" ? theme.branch : ref.kind === "remote" ? theme.remote : ref.kind === "worktree" ? theme.worktree : theme.tag;
         ctx.beginPath();
         ctx.roundRect(x, mid - 9, w, 18, 4);
         ctx.fill();
         drawIcon(ctx, refIcon(ref.kind), x + 5, mid - ICON / 2, ICON, theme.badgeFg);
+        if (inWorktree) drawIcon(ctx, "repo", x + 5 + ICON + 2, mid - ICON / 2, ICON, theme.badgeFg);
         ctx.fillStyle = theme.badgeFg;
-        ctx.fillText(ref.name, x + 6 + ICON + 3, mid + 0.5);
+        ctx.fillText(ref.name, x + 6 + icons + 3, mid + 0.5);
         x += w + 6;
       }
       ctx.font = row.head ? theme.fontBold : theme.font;
@@ -529,7 +534,14 @@ export default function GraphCanvas(props: Props) {
   });
 
   function onKey(e: KeyboardEvent) {
-    // Arrows with Alt aren't this list's.
+    // Alt/⌥ ↑ and ↓: to the nearest commit up or down this line where history parts.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      const row = selected >= 0 ? rowAt(selected) : undefined;
+      if (row) props.onFork?.(row, e.key === "ArrowDown");
+      e.preventDefault();
+      return;
+    }
+    // Other keys with Alt aren't this list's.
     if (e.altKey) return;
     const page = Math.max(1, Math.floor(height / ROW_H) - 1);
     const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
