@@ -37,7 +37,7 @@ import WorktreeRemove from "./ui/WorktreeRemove";
 import PatchApply from "./ui/PatchApply";
 import Shortcuts from "./ui/Shortcuts";
 import ShortcutHints from "./ui/ShortcutHints";
-import { keyOf, modAlt, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
+import { keyOf, shortcutAttrs, upKey, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
@@ -1782,13 +1782,8 @@ export default function App() {
         fail(e);
       }
     });
-    /// The keys that open (and close) the repository tree: Ctrl/⌘ Shift O, and Ctrl+Alt ↓ (⌥⌘↓ on Mac). The arrow is
-    /// left to a text field: the editor adds a cursor below with it.
-    const treeKey = (e: KeyboardEvent) => {
-      const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
-      if (mod && e.shiftKey && shortcutKey(e) === "o") return true;
-      return modAlt(e) && e.key === "ArrowDown" && !isEditableTarget(e.target);
-    };
+    /// The key that opens (and closes) the repository tree: Ctrl/⌘ Shift O.
+    const treeKey = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && !e.altKey && e.shiftKey && shortcutKey(e) === "o";
     const onKey = (e: KeyboardEvent) => {
       // With Alt the key is someone else's: ⌥⌘F is the editor's replace on Mac, and Windows reports AltGr, which types
       // characters (`@`, `}`, `ś`), as Ctrl+Alt.
@@ -1932,9 +1927,8 @@ export default function App() {
         // The repository tree: the folder around and the repositories inside, to go into one or back out.
         if (summary() && !busy() && (nestedCount() > 0 || trail().length > 0)) setShowTree(true);
         e.preventDefault();
-      } else if (modAlt(e) && e.key === "ArrowUp" && !isEditableTarget(e.target)) {
-        // Up to the repository this one was gone into from (Ctrl+Alt ↑, ⌥⌘↑ on Mac). The editor keeps it for a
-        // cursor above.
+      } else if (upKey(e) && !isEditableTarget(e.target)) {
+        // Up to the repository this one was gone into from. In a text field or the editor the key deletes, as there.
         goUp();
         e.preventDefault();
       } else if (mod && !e.shiftKey && (shortcutKey(e) === "o" || (shortcutKey(e) === "p" && settings.mode === "git"))) {
@@ -2898,6 +2892,7 @@ export default function App() {
             chain={[...trail(), { path: s().path, name: s().name }]}
             session={s().session}
             onGo={(path, steps) => void goTree(path, steps)}
+            onUp={trail().length > 0 ? goUp : undefined}
             onRegister={
               settings.repos.some((r) => r.path === s().path || r.path === s().main)
                 ? undefined

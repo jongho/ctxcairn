@@ -523,8 +523,7 @@ export default function GraphCanvas(props: Props) {
   });
 
   function onKey(e: KeyboardEvent) {
-    // Ctrl+Alt (⌥⌘) arrows belong to the app: ↑ goes up to the repository around this one, ↓ opens the repository
-    // tree. Other arrows with Alt aren't this list's either.
+    // Arrows with Alt aren't this list's.
     if (e.altKey) return;
     const page = Math.max(1, Math.floor(height / ROW_H) - 1);
     const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };

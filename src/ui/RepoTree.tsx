@@ -12,7 +12,7 @@ import { composing } from "../ime";
 import { modal } from "./dialogFocus";
 import { followCursor } from "./followCursor";
 import Icon from "./Icon";
-import { keyOf, modAlt } from "../shortcuts";
+import { upKey } from "../shortcuts";
 
 export interface TreeStep {
   path: string;
@@ -65,6 +65,8 @@ interface Props {
   onGo: (path: string, trail: TreeStep[]) => void;
   /** Adds the open repository to the repository list. Absent when it is there. */
   onRegister?: () => void;
+  /** Up to the repository around the open one. Absent at the top. */
+  onUp?: () => void;
   onClose: () => void;
 }
 
@@ -211,17 +213,21 @@ export default function RepoTree(props: Props) {
     const move = (to: number) => setAt(Math.max(0, Math.min(list.length - 1, to)));
     // Left and right move in the text while there is some; otherwise they fold and unfold, as in a tree.
     const sideways = query() === "";
-    if (e.key === "Enter" && !composing(e)) go(row);
+    if (((e.key === "Backspace" && query() === "" && !e.altKey && !e.ctrlKey && !e.metaKey) || upKey(e)) && props.onUp) {
+      // Straight out, as a file dialog goes up a folder. With text in the search, Backspace deletes it.
+      props.onClose();
+      props.onUp();
+    } else if (e.key === "Enter" && !composing(e)) go(row);
     else if (e.key === "ArrowDown") move(at() + 1);
-    else if (e.key === "ArrowUp" && !e.altKey) move(at() - 1);
+    else if (e.key === "ArrowUp") move(at() - 1);
     else if (e.key === "PageDown") move(at() + 10);
     else if (e.key === "PageUp") move(at() - 10);
     else if (e.key === "ArrowRight" && sideways && row) {
       if (!row.open && canUnfold(row)) setOpen(row, true);
       else if (row.open && row.children?.length) move(at() + 1);
-    } else if ((e.key === "ArrowLeft" && sideways) || (e.key === "ArrowUp" && modAlt(e))) {
+    } else if (e.key === "ArrowLeft" && sideways) {
       if (!row) return;
-      if (e.key === "ArrowLeft" && row.open && row.depth > 0 && canUnfold(row)) setOpen(row, false);
+      if (row.open && row.depth > 0 && canUnfold(row)) setOpen(row, false);
       else {
         // To the row around it.
         for (let i = at() - 1; i >= 0; i--) if (list[i].depth < row.depth) return void (setAt(i), e.preventDefault());
@@ -240,8 +246,7 @@ export default function RepoTree(props: Props) {
         onClick={(e) => e.stopPropagation()}
         // Here, not on the field: the keys keep working after a click elsewhere in the dialog.
         onKeyDown={(e) => {
-          // Escape, or Ctrl+Alt ↓ (⌥⌘↓) that opened it: the field has no use for it.
-          if (e.key === "Escape" || (modAlt(e) && e.key === "ArrowDown")) {
+          if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
             props.onClose();
@@ -316,7 +321,7 @@ export default function RepoTree(props: Props) {
           </Show>
         </ul>
         <footer class="repo-tree-foot dim">
-          <span>{t("tree.keys", { up: keyOf("repoUp") })}</span>
+          <span>{t("tree.keys")}</span>
           <span class="spacer" />
           <Show when={props.onRegister}>
             {(register) => (
