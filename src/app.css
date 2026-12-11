@@ -964,6 +964,34 @@ button.link:active:not(:disabled),
   background: var(--row-alt);
 }
 
+/* The kind of ref, in its badge color on the graph. */
+.ref-icon {
+  display: inline-flex;
+  vertical-align: -1px;
+  margin-right: 4px;
+  color: var(--ref-branch);
+}
+
+.ref-icon-remote {
+  color: var(--ref-remote);
+}
+
+.ref-icon-tag {
+  color: var(--ref-tag);
+}
+
+.ref-icon-worktree {
+  color: var(--ref-worktree);
+}
+
+.section-fold .ref-icon {
+  margin-right: 0;
+}
+
+.sidebar li.off .ref-icon {
+  opacity: 0.5;
+}
+
 /* A branch checked out in another worktree. git won't switch to or delete it here. */
 .in-worktree {
   display: inline-flex;
