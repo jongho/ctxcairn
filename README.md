@@ -6,6 +6,8 @@
 
 **Follow your AI's trail.**
 
+*CtxCairn* is read "context cairn" (/ˈkɒntekst keən/), or "C-T-X cairn". A cairn is a pile of stones that marks a trail.
+
 A lightweight desktop app to browse, edit, and version any folder — with or without Git.
 Built to sit alongside AI coding and writing agents: watch changes land in real time, review generated code and documents without a heavy IDE, and commit only what you want.
 It looks and works the same on Windows, macOS, and Linux, stays responsive on very large repositories, and needs no sign-in.
