@@ -1670,14 +1670,15 @@ export default function App() {
         fail(e);
       }
     });
-    /// The keys that open the repository tree: Ctrl/⌘ Shift O, Alt/⌥ O, and Ctrl/⌘ Shift ↑. The last two are left to a
-    /// text field where it has a use for them: ⌥O types a letter on Mac (ø, or ó on Polish), and Ctrl/⌘ Shift ↑
-    /// selects up to the start.
+    /// The keys that open the repository tree: Ctrl/⌘ Shift O, Alt/⌥ O, Ctrl/⌘ Shift ↑ or ↓, and Alt/⌥ ↓. All but the
+    /// first are left to a text field where it has a use for them: ⌥O types a letter on Mac (ø, or ó on Polish),
+    /// Ctrl/⌘ Shift ↑ and ↓ select up to the start or the end, and Alt ↓ moves a line in the editor.
     const treeKey = (e: KeyboardEvent) => {
       const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
       if (mod && e.shiftKey && shortcutKey(e) === "o") return true;
       const typing = isEditableTarget(e.target);
-      if (mod && e.shiftKey && e.key === "ArrowUp") return !typing;
+      if (mod && e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) return !typing;
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowDown") return !typing;
       // By place too: on Mac ⌥O reports the letter it types. Windows' AltGr comes with Ctrl, so it isn't this.
       return e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === "o" || e.code === "KeyO") && !(mac && typing);
     };
