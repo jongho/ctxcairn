@@ -7,7 +7,7 @@ import type { BranchInfo, BranchList, RefDto, Summary, WorktreeInfo } from "../a
 import type { WorktreeCreateRequest } from "./WorktreeCreate";
 import { type MessageKey, t } from "../i18n";
 import { copyText, type MenuItem } from "./ContextMenu";
-import Icon from "./Icon";
+import Icon, { refIcon } from "./Icon";
 import { setSettings, settings } from "../settings";
 
 export interface BranchActions {
@@ -136,6 +136,12 @@ export default function Sidebar(props: Props) {
   const folded = (kind: string) => settings.foldedRefs.includes(kind) && !pattern().trim();
   const fold = (kind: string) =>
     setSettings("foldedRefs", (now) => (now.includes(kind) ? now.filter((k) => k !== kind) : [...now, kind]));
+  /// The kind's icon in its color, as on the graph's badges: a branch, a remote branch, a tag or a worktree.
+  const RefIcon = (p: { kind: string }) => (
+    <span class={`ref-icon ref-icon-${p.kind}`} aria-hidden="true">
+      <Icon name={refIcon(p.kind)} size={11} />
+    </span>
+  );
   /// The group title as a button that folds the group, as a folder in a tree.
   const FoldTitle = (p: { kind: string; title: MessageKey; count: number }) => (
     <button
@@ -148,6 +154,7 @@ export default function Sidebar(props: Props) {
       <span class="fold-mark" aria-hidden="true">
         {folded(p.kind) ? "▸" : "▾"}
       </span>
+      <RefIcon kind={p.kind} />
       {t(p.title)} <span class="dim">{p.count}</span>
     </button>
   );
@@ -384,6 +391,7 @@ export default function Sidebar(props: Props) {
                                 ●
                               </span>
                             </Show>
+                            <RefIcon kind={group.kind} />
                             {ref.name}
                           </button>
                           <Show when={elsewhere(ref)}>
@@ -528,6 +536,7 @@ export default function Sidebar(props: Props) {
                             ●
                           </span>
                         </Show>
+                        <RefIcon kind="worktree" />
                         {wt.name}
                         <span class="dim worktree-branch"> {wt.main ? `${wt.branch ?? t("worktree.detached")} · ${t(wt.bare ? "worktree.bare" : "worktree.main")}` : (wt.branch ?? t("worktree.detached"))}</span>
                       </button>
