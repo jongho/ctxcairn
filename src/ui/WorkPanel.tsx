@@ -450,19 +450,18 @@ export default function WorkPanel(props: Props) {
     const stageable = () => entries().filter(canStage).length;
     const discardable = () => entries().filter(canDiscard).length;
     const skipped = () => entries().length - (p.staged ? entries().length : stageable());
-    // A long list is cut. Everything shown is picked but there is more: say the rest isn't in it.
-    const shownOnly = () => {
-      const shown = entriesOf(listOf(p.staged)).length;
-      const total = p.staged ? props.status.stagedTotal : pendingTotal();
-      return entries().length === shown && total > shown;
-    };
+    // Only when the list is cut — more changes than the core sends (2,000 of each kind) — and every row listed is
+    // picked: the rest beyond the list isn't in the pick. Rows scrolled out of view are listed, so they are.
+    const listed = () => entriesOf(listOf(p.staged)).length;
+    const total = () => (p.staged ? props.status.stagedTotal : pendingTotal());
+    const shownOnly = () => total() > listed() && entries().length === listed();
     return (
       <Show when={entries().length > 1}>
         <div class="work-picked">
           <span class="dim grow-text">
             {t("work.picked", { count: entries().length })}
             <Show when={skipped() > 0}> · {t("work.pickedSkipped", { count: skipped() })}</Show>
-            <Show when={shownOnly()}> · {t("work.pickedShownOnly", { total: formatNumber(p.staged ? props.status.stagedTotal : pendingTotal()) })}</Show>
+            <Show when={shownOnly()}> · {t("work.pickedShownOnly", { shown: formatNumber(listed()), total: formatNumber(total()) })}</Show>
           </span>
           <Show
             when={!p.staged}
