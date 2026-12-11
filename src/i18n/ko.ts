@@ -556,6 +556,7 @@ export const ko = {
   "work.stageAllSkipped": "별도의 Git 저장소 {count}개는 스테이징하지 않았습니다.",
   "work.picked": "{count}개 선택",
   "work.pickedSkipped": "{count}개는 제외(충돌, 저장소 안의 저장소, 서브모듈)",
+  "work.pickedShownOnly": "보이는 줄만 선택됨(전체 {total}개)",
   "work.stagePicked": "선택한 {count}개 스테이징",
   "work.unstagePicked": "선택한 {count}개 스테이징 취소",
   "work.discardPicked": "선택한 {count}개 변경 내용 취소…",
