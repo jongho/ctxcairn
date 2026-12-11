@@ -387,7 +387,7 @@ export const ko = {
   "tree.up": "바깥 저장소로 올라가기",
   "tree.placeholder": "트리에서 저장소 검색",
   "tree.none": "맞는 저장소가 없습니다",
-  "tree.keys": "↑↓ 이동 · ←→ 접기·펼치기 · Enter 열기 · {up} 바깥으로",
+  "tree.keys": "↑↓ 이동 · ←→ 접기·펼치기 · Enter 열기 · Backspace 바깥으로",
   "norepo.title": "이 폴더는 아직 Git으로 관리되지 않습니다",
   "norepo.lead": "파일 편집과 검색은 편집 모드에서 할 수 있습니다. 변경 이력을 남기고 원격 저장소와 동기화하려면 Git 저장소로 만드세요.",
   "norepo.init": "Git 저장소로 만들기",
