@@ -62,7 +62,7 @@ Shown in light or dark to match your GitHub theme.
 - Register repositories and folders, and switch between them quickly.
 - Repositories inside the open one (submodules, and repositories of their own such as clones kept in a subfolder) are
   kept apart: they show as one row each in the changes list and can't be staged by mistake, submodule changes show
-  the commits they point to, and a repository tree (`Ctrl/⌘ Shift O`) shows the folder gone in from and the
+  the commits they point to, and a repository tree (`Ctrl/⌘ Shift O`, `Alt/⌥ O`, or `Ctrl/⌘ Shift ↑`) shows the folder gone in from and the
   repositories inside, to go into one or back out with the mouse or keys (`Alt/⌥ ↑` goes back out). A folder holding several repositories lists
   them with branch, last commit, and changes, and making it a repository offers to add them to `.gitignore`.
 

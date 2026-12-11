@@ -32,7 +32,11 @@ export const SHORTCUTS = {
   modeGit: { keys: [`${MOD}1`], aria: [`${ARIA_MOD}+1`], label: "cmd.modeGit" },
   modeEdit: { keys: [`${MOD}2`], aria: [`${ARIA_MOD}+2`], label: "cmd.modeEdit" },
   sidebar: { keys: [`${MOD}B`], label: "cmd.toggleSidebar" },
-  repoTree: { keys: [`${MOD}${SHIFT}O`], aria: [`${ARIA_MOD}+Shift+O`], label: "tree.title" },
+  repoTree: {
+    keys: [`${MOD}${SHIFT}O`, `${ALT}O`, `${MOD}${SHIFT}↑`],
+    aria: [`${ARIA_MOD}+Shift+O`, "Alt+O", `${ARIA_MOD}+Shift+ArrowUp`],
+    label: "tree.title",
+  },
   repoUp: { keys: [`${ALT}↑`], label: "tree.up" },
   undo: { keys: [`${MOD}Z`], aria: [`${ARIA_MOD}+Z`], label: "cmd.undo" },
   redo: { keys: [`${MOD}${SHIFT}Z`], aria: [`${ARIA_MOD}+Shift+Z`], label: "cmd.redo" },
