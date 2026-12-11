@@ -1,6 +1,6 @@
 // Working changes — unstaged, staged, and the commit message.
 
-import { createEffect, createSignal, For, on, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, Show, untrack } from "solid-js";
 import { api, type PatchOf, type WorkEntry, type WorkStatus } from "../api";
 import { formatNumber, type MessageKey, t } from "../i18n";
 import type { ConfirmRequest } from "./Confirm";
@@ -43,6 +43,18 @@ const lockedSubmodule = (e: WorkEntry) => !!e.submodule;
 const canStage = (e: WorkEntry) => e.code !== "U" && !e.nestedRepo;
 const canDiscard = (e: WorkEntry) => canStage(e) && !lockedSubmodule(e);
 
+/// `list` with each entry equal to one in `seen` (by path) swapped for that object, so a keyed `For` keeps its row.
+/// `seen` is left holding this list's entries for next time.
+function reuse(seen: Map<string, WorkEntry>, list: WorkEntry[]): WorkEntry[] {
+  const out = list.map((e) => {
+    const old = seen.get(e.path);
+    return old && JSON.stringify(old) === JSON.stringify(e) ? old : e;
+  });
+  seen.clear();
+  for (const e of out) seen.set(e.path, e);
+  return out;
+}
+
 /// The two lists rows are picked in. A pick never spans both.
 type ListId = "pending" | "staged";
 const listOf = (staged: boolean): ListId => (staged ? "staged" : "pending");
@@ -69,7 +81,12 @@ export default function WorkPanel(props: Props) {
     if (!props.status.head) setAmend(false);
   });
 
-  const pending = () => [...props.status.conflicted, ...props.status.unstaged, ...props.status.untracked];
+  // Every status brings fresh objects, even for rows that didn't change, and `For` would rebuild all the rows — taking
+  // the keyboard focus with them, as a status that lands just after a key would. Rows equal to before keep their object.
+  const pendingRows = new Map<string, WorkEntry>();
+  const stagedRows = new Map<string, WorkEntry>();
+  const pending = createMemo(() => reuse(pendingRows, [...props.status.conflicted, ...props.status.unstaged, ...props.status.untracked]));
+  const stagedList = createMemo(() => reuse(stagedRows, props.status.staged));
   /// Staging a conflicted file means "resolved". It must be resolved in the conflict screen, so it isn't touched here.
   /// A repository of its own inside this one is never staged (it would go in as an embedded repository).
   const stageable = () => [...props.status.unstaged, ...props.status.untracked.filter((e) => !e.nestedRepo)];
@@ -79,7 +96,7 @@ export default function WorkPanel(props: Props) {
   // Picked rows: several can be staged, unstaged or discarded at once. Always holds the row whose diff is shown
   // (`props.selected`) when that is in the same list. The anchor is where a Shift range starts.
   const [picked, setPicked] = createSignal<{ list: ListId; paths: Set<string>; anchor: string }>();
-  const entriesOf = (list: ListId) => (list === "staged" ? props.status.staged : pending());
+  const entriesOf = (list: ListId) => (list === "staged" ? stagedList() : pending());
   /// Picked entries of a list, in list order. Those gone since (staged, discarded, committed) drop out by themselves.
   const pickedIn = (list: ListId) => {
     const p = picked();
@@ -101,6 +118,23 @@ export default function WorkPanel(props: Props) {
   }
   /// What a row's action applies to: the whole pick if the row is in it, else that row alone.
   const targets = (entry: WorkEntry, staged: boolean) => (isPicked(entry.path, staged) ? pickedIn(listOf(staged)) : [entry]);
+
+  // A new status: rows gone from a list (staged, discarded, committed, changed back) leave the pick, so one coming
+  // back later doesn't come back picked.
+  createEffect(
+    on(
+      () => props.status,
+      () => {
+        const p = untrack(picked);
+        if (!p) return;
+        const here = new Set(entriesOf(p.list).map((e) => e.path));
+        const paths = new Set([...p.paths].filter((path) => here.has(path)));
+        if (paths.size === p.paths.size) return;
+        setPicked(paths.size > 0 ? { ...p, paths } : undefined);
+      },
+      { defer: true },
+    ),
+  );
 
   // The diff moved to a row outside the pick (another list, a click elsewhere, a status change): the pick follows it.
   createEffect(
@@ -143,6 +177,23 @@ export default function WorkPanel(props: Props) {
   const focusRow = (list: HTMLElement, path: string) =>
     [...list.querySelectorAll<HTMLElement>(".work-open")].find((b) => b.dataset.path === path)?.focus();
 
+  /// After a key staged, unstaged or discarded rows, they have left the list and the keyboard with them. Puts it on the
+  /// row now where the first of them was (or the last row), and shows that one, so the keys can go on down the list.
+  /// Not if focus went somewhere on purpose meanwhile.
+  function refocus(list: HTMLElement, staged: boolean, index: number) {
+    requestAnimationFrame(() => {
+      const now = document.activeElement;
+      if (now && now !== document.body && !list.contains(now)) return;
+      if (now instanceof HTMLElement && list.contains(now) && now.isConnected) return;
+      const entries = entriesOf(listOf(staged));
+      const to = entries[Math.min(index, entries.length - 1)];
+      if (!to) return;
+      pickOne(to.path, staged);
+      props.onSelect({ path: to.path, staged });
+      focusRow(list, to.path);
+    });
+  }
+
   /// Keys on a list's rows: ↑↓ move, Shift extends, Ctrl/⌘ A picks all, Space/Enter stage or unstage, Delete discards.
   function listKey(e: KeyboardEvent, staged: boolean) {
     const target = e.target as HTMLElement;
@@ -168,11 +219,16 @@ export default function WorkPanel(props: Props) {
       if (!props.selected || props.selected.staged !== staged) props.onSelect({ path, staged });
     } else if ((e.key === " " || e.key === "Enter") && !mod && !e.altKey && !e.shiftKey) {
       e.preventDefault();
-      if (staged) void unstageEntries(targets(entry, true));
-      else void stageEntries(targets(entry, false));
+      const rows = targets(entry, staged);
+      const el = e.currentTarget as HTMLElement;
+      const index = entries.indexOf(rows[0] ?? entry);
+      void (staged ? unstageEntries(rows) : stageEntries(rows)).then((ok) => ok && refocus(el, staged, index));
     } else if (!staged && discardKey(e)) {
       e.preventDefault();
-      discard(targets(entry, false));
+      const rows = targets(entry, false);
+      const el = e.currentTarget as HTMLElement;
+      const index = entries.indexOf(rows[0] ?? entry);
+      discard(rows, () => refocus(el, false, index));
     } else if (e.key === "Escape" && pickedIn(list).length > 1) {
       e.preventDefault();
       e.stopPropagation();
@@ -206,16 +262,17 @@ export default function WorkPanel(props: Props) {
   }
   const unstage = (paths: string[]) => change(() => api.unstage(props.session, paths));
   /// Stages what can be. Says how many were left out (conflicts, repositories inside).
-  async function stageEntries(entries: WorkEntry[]) {
+  async function stageEntries(entries: WorkEntry[]): Promise<boolean> {
     const ok = entries.filter(canStage);
-    if (ok.length === 0) return;
-    if ((await stage(ok.map((e) => e.path))) && ok.length < entries.length) {
-      setDone(t("work.pickedSkipped", { count: entries.length - ok.length }));
-    }
+    if (ok.length === 0) return false;
+    const staged = await stage(ok.map((e) => e.path));
+    if (staged && ok.length < entries.length) setDone(t("work.pickedSkipped", { count: entries.length - ok.length }));
+    return staged;
   }
   const unstageEntries = (entries: WorkEntry[]) => (entries.length > 0 ? unstage(entries.map((e) => e.path)) : Promise.resolve(false));
 
-  function discard(all: WorkEntry[]) {
+  /// `done` runs once the changes are gone, not when the dialog is cancelled.
+  function discard(all: WorkEntry[], done?: () => void) {
     const entries = all.filter(canDiscard);
     if (entries.length === 0) return;
     const untracked = entries.filter((e) => e.code === "?").length;
@@ -229,7 +286,7 @@ export default function WorkPanel(props: Props) {
       body: t("confirm.discardBody"),
       items: entries.map((e) => e.path),
       note: notes.length > 0 ? notes.join(" ") : undefined,
-      run: () => void change(() => api.discard(props.session, entries.map((e) => e.path))),
+      run: () => void change(() => api.discard(props.session, entries.map((e) => e.path))).then((ok) => ok && done?.()),
     });
   }
 
@@ -393,12 +450,19 @@ export default function WorkPanel(props: Props) {
     const stageable = () => entries().filter(canStage).length;
     const discardable = () => entries().filter(canDiscard).length;
     const skipped = () => entries().length - (p.staged ? entries().length : stageable());
+    // A long list is cut. Everything shown is picked but there is more: say the rest isn't in it.
+    const shownOnly = () => {
+      const shown = entriesOf(listOf(p.staged)).length;
+      const total = p.staged ? props.status.stagedTotal : pendingTotal();
+      return entries().length === shown && total > shown;
+    };
     return (
       <Show when={entries().length > 1}>
         <div class="work-picked">
           <span class="dim grow-text">
             {t("work.picked", { count: entries().length })}
             <Show when={skipped() > 0}> · {t("work.pickedSkipped", { count: skipped() })}</Show>
+            <Show when={shownOnly()}> · {t("work.pickedShownOnly", { total: formatNumber(p.staged ? props.status.stagedTotal : pendingTotal()) })}</Show>
           </span>
           <Show
             when={!p.staged}
@@ -450,7 +514,7 @@ export default function WorkPanel(props: Props) {
         </header>
         <PickedBar staged={true} />
         <div class="file-list" onKeyDown={(e) => listKey(e, true)}>
-          <For each={props.status.staged}>{(entry) => <Entry entry={entry} staged={true} />}</For>
+          <For each={stagedList()}>{(entry) => <Entry entry={entry} staged={true} />}</For>
         </div>
       </section>
       <section class="commit-box">
