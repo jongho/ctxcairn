@@ -12,7 +12,7 @@ import { composing } from "../ime";
 import { modal } from "./dialogFocus";
 import { followCursor } from "./followCursor";
 import Icon from "./Icon";
-import { keyOf } from "../shortcuts";
+import { keyOf, modAlt } from "../shortcuts";
 
 export interface TreeStep {
   path: string;
@@ -219,7 +219,7 @@ export default function RepoTree(props: Props) {
     else if (e.key === "ArrowRight" && sideways && row) {
       if (!row.open && canUnfold(row)) setOpen(row, true);
       else if (row.open && row.children?.length) move(at() + 1);
-    } else if ((e.key === "ArrowLeft" && sideways) || (e.key === "ArrowUp" && e.altKey)) {
+    } else if ((e.key === "ArrowLeft" && sideways) || (e.key === "ArrowUp" && modAlt(e))) {
       if (!row) return;
       if (e.key === "ArrowLeft" && row.open && row.depth > 0 && canUnfold(row)) setOpen(row, false);
       else {
@@ -240,12 +240,8 @@ export default function RepoTree(props: Props) {
         onClick={(e) => e.stopPropagation()}
         // Here, not on the field: the keys keep working after a click elsewhere in the dialog.
         onKeyDown={(e) => {
-          // Escape, or the arrow keys that opened it (Ctrl/⌘ Shift ↑ or ↓, Alt ↓): the field has no use for them.
-          const arrow = e.key === "ArrowUp" || e.key === "ArrowDown";
-          const opener =
-            ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && arrow) ||
-            (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowDown");
-          if (e.key === "Escape" || opener) {
+          // Escape, or Ctrl+Alt ↓ (⌥⌘↓) that opened it: the field has no use for it.
+          if (e.key === "Escape" || (modAlt(e) && e.key === "ArrowDown")) {
             e.preventDefault();
             e.stopPropagation();
             props.onClose();

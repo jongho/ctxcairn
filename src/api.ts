@@ -52,8 +52,17 @@ import type { WorkStatus } from "./bindings/WorkStatus";
 import type { GitInfo } from "./bindings/GitInfo";
 import type { WorktreeInfo } from "./bindings/WorktreeInfo";
 import type { WorktreeRemovePreview } from "./bindings/WorktreeRemovePreview";
+import type { PatchInfo } from "./bindings/PatchInfo";
+import type { PatchText } from "./bindings/PatchText";
 
 export type { BinaryDetail } from "./bindings/BinaryDetail";
+export type { PatchInfo, PatchText };
+/** What a patch is made of: a commit (or one of its files), or changes not committed yet (all, or some files). */
+export type PatchOf = { kind: "commit"; id: string; path?: string } | { kind: "work"; staged: boolean; paths?: string[] };
+/** Where a patch to apply comes from. */
+export type PatchSource = { text: string } | { file: string };
+/** `work`: the working folder. `index`: the working folder and staged. `commit`: as commits (`git am`). */
+export type PatchTarget = "work" | "index" | "commit";
 export type { BinaryInfo } from "./bindings/BinaryInfo";
 export type { FontInfo } from "./bindings/FontInfo";
 export type { InitPreview } from "./bindings/InitPreview";
@@ -276,6 +285,10 @@ export const api = {
   conflictResolve: (session: number, path: string, token: string, choices: { pick: ConflictPick; text: string }[]) =>
     rpc<OpResult>("conflict_resolve", { session, path, token, choices }),
   conflictSide: (session: number, path: string, side: "ours" | "theirs") => rpc<OpResult>("conflict_side", { session, path, side }),
+  patchText: (session: number, of: PatchOf) => rpc<PatchText>("patch_text", { session, of }),
+  patchSave: (session: number, of: PatchOf, to: string) => rpc<null>("patch_save", { session, of, to }),
+  patchInspect: (session: number, source: PatchSource) => rpc<PatchInfo>("patch_inspect", { session, source }),
+  patchApply: (session: number, source: PatchSource, to: PatchTarget) => rpc<WorkStatus>("patch_apply", { session, source, to }),
 };
 
 /** Folder picker dialog. Browsers don't have one, so the path is typed in. */
@@ -292,6 +305,35 @@ export async function pickFile(): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const picked = await open({ directory: false, multiple: false });
   return typeof picked === "string" ? picked : null;
+}
+
+/** A patch file to open. Browsers don't have a picker, so the path is typed in. */
+export async function pickPatch(): Promise<string | null> {
+  if (!isTauri) return window.prompt("Patch file path")?.trim() || null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ directory: false, multiple: false, filters: PATCH_FILTERS });
+  return typeof picked === "string" ? picked : null;
+}
+
+/** Where to save a patch, suggesting `name`. Browsers don't have a picker, so the path is typed in. */
+export async function pickPatchSave(name: string): Promise<string | null> {
+  if (!isTauri) return window.prompt("Save patch as (full path)", name)?.trim() || null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const picked = await save({ defaultPath: name, filters: PATCH_FILTERS });
+  return picked ?? null;
+}
+
+const PATCH_FILTERS = [{ name: "Patch", extensions: ["patch", "diff"] }];
+
+/** Files dropped on the window, by path. Browsers give no paths, so there it is never called. */
+export function onFileDrop(handler: (paths: string[]) => void): () => void {
+  if (!isTauri) return () => {};
+  const stop = import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
+    getCurrentWebview().onDragDropEvent((e) => {
+      if (e.payload.type === "drop") handler(e.payload.paths);
+    }),
+  );
+  return () => void stop.then((unlisten) => unlisten());
 }
 
 /** "Close Tab" in the Mac app menu was clicked, or its shortcut (⌘W) pressed. */
