@@ -37,7 +37,7 @@ import WorktreeRemove from "./ui/WorktreeRemove";
 import PatchApply from "./ui/PatchApply";
 import Shortcuts from "./ui/Shortcuts";
 import ShortcutHints from "./ui/ShortcutHints";
-import { keyOf, mac, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
+import { keyOf, modAlt, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
@@ -1782,17 +1782,12 @@ export default function App() {
         fail(e);
       }
     });
-    /// The keys that open the repository tree: Ctrl/⌘ Shift O, Alt/⌥ O, Ctrl/⌘ Shift ↑ or ↓, and Alt/⌥ ↓. All but the
-    /// first are left to a text field where it has a use for them: ⌥O types a letter on Mac (ø, or ó on Polish),
-    /// Ctrl/⌘ Shift ↑ and ↓ select up to the start or the end, and Alt ↓ moves a line in the editor.
+    /// The keys that open (and close) the repository tree: Ctrl/⌘ Shift O, and Ctrl+Alt ↓ (⌥⌘↓ on Mac). The arrow is
+    /// left to a text field: the editor adds a cursor below with it.
     const treeKey = (e: KeyboardEvent) => {
       const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
       if (mod && e.shiftKey && shortcutKey(e) === "o") return true;
-      const typing = isEditableTarget(e.target);
-      if (mod && e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) return !typing;
-      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowDown") return !typing;
-      // By place too: on Mac ⌥O reports the letter it types. Windows' AltGr comes with Ctrl, so it isn't this.
-      return e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === "o" || e.code === "KeyO") && !(mac && typing);
+      return modAlt(e) && e.key === "ArrowDown" && !isEditableTarget(e.target);
     };
     const onKey = (e: KeyboardEvent) => {
       // With Alt the key is someone else's: ⌥⌘F is the editor's replace on Mac, and Windows reports AltGr, which types
@@ -1937,8 +1932,9 @@ export default function App() {
         // The repository tree: the folder around and the repositories inside, to go into one or back out.
         if (summary() && !busy() && (nestedCount() > 0 || trail().length > 0)) setShowTree(true);
         e.preventDefault();
-      } else if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === "ArrowUp" && !isEditableTarget(e.target)) {
-        // Up to the repository this one was gone into from, as a file browser goes up a folder.
+      } else if (modAlt(e) && e.key === "ArrowUp" && !isEditableTarget(e.target)) {
+        // Up to the repository this one was gone into from (Ctrl+Alt ↑, ⌥⌘↑ on Mac). The editor keeps it for a
+        // cursor above.
         goUp();
         e.preventDefault();
       } else if (mod && !e.shiftKey && (shortcutKey(e) === "o" || (shortcutKey(e) === "p" && settings.mode === "git"))) {
