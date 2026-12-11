@@ -12,7 +12,7 @@ import { composing } from "../ime";
 import { modal } from "./dialogFocus";
 import { followCursor } from "./followCursor";
 import Icon from "./Icon";
-import { upKey } from "../shortcuts";
+import { keyOf, upKey } from "../shortcuts";
 
 export interface TreeStep {
   path: string;
@@ -213,8 +213,8 @@ export default function RepoTree(props: Props) {
     const move = (to: number) => setAt(Math.max(0, Math.min(list.length - 1, to)));
     // Left and right move in the text while there is some; otherwise they fold and unfold, as in a tree.
     const sideways = query() === "";
-    if (((e.key === "Backspace" && query() === "" && !e.altKey && !e.ctrlKey && !e.metaKey) || upKey(e)) && props.onUp) {
-      // Straight out, as a file dialog goes up a folder. With text in the search, Backspace deletes it.
+    if (upKey(e) && props.onUp) {
+      // Straight out, as anywhere else in the app.
       props.onClose();
       props.onUp();
     } else if (e.key === "Enter" && !composing(e)) go(row);
@@ -321,7 +321,7 @@ export default function RepoTree(props: Props) {
           </Show>
         </ul>
         <footer class="repo-tree-foot dim">
-          <span>{t("tree.keys")}</span>
+          <span>{t("tree.keys", { up: keyOf("repoUp") })}</span>
           <span class="spacer" />
           <Show when={props.onRegister}>
             {(register) => (
