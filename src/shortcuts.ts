@@ -11,6 +11,9 @@ const MOD = mac ? "⌘" : "Ctrl+";
 const SHIFT = mac ? "⇧" : "Shift+";
 const ALT = mac ? "⌥" : "Alt+";
 const CTRL = mac ? "⌃" : "Ctrl+";
+// Ctrl+Alt elsewhere, ⌥⌘ on Mac (written in the order Mac menus use).
+const MOD_ALT = mac ? "⌥⌘" : "Ctrl+Alt+";
+const ARIA_MOD_ALT = mac ? "Alt+Meta" : "Control+Alt";
 // The same keys in `aria-keyshortcuts` notation.
 const ARIA_MOD = mac ? "Meta" : "Control";
 
@@ -32,12 +35,8 @@ export const SHORTCUTS = {
   modeGit: { keys: [`${MOD}1`], aria: [`${ARIA_MOD}+1`], label: "cmd.modeGit" },
   modeEdit: { keys: [`${MOD}2`], aria: [`${ARIA_MOD}+2`], label: "cmd.modeEdit" },
   sidebar: { keys: [`${MOD}B`], label: "cmd.toggleSidebar" },
-  repoTree: {
-    keys: [`${MOD}${SHIFT}O`, `${ALT}O`, `${MOD}${SHIFT}↑`, `${MOD}${SHIFT}↓`, `${ALT}↓`],
-    aria: [`${ARIA_MOD}+Shift+O`, "Alt+O", `${ARIA_MOD}+Shift+ArrowUp`, `${ARIA_MOD}+Shift+ArrowDown`, "Alt+ArrowDown"],
-    label: "tree.title",
-  },
-  repoUp: { keys: [`${ALT}↑`], label: "tree.up" },
+  repoTree: { keys: [`${MOD}${SHIFT}O`, `${MOD_ALT}↓`], aria: [`${ARIA_MOD}+Shift+O`, `${ARIA_MOD_ALT}+ArrowDown`], label: "tree.title" },
+  repoUp: { keys: [`${MOD_ALT}↑`], aria: [`${ARIA_MOD_ALT}+ArrowUp`], label: "tree.up" },
   undo: { keys: [`${MOD}Z`], aria: [`${ARIA_MOD}+Z`], label: "cmd.undo" },
   redo: { keys: [`${MOD}${SHIFT}Z`], aria: [`${ARIA_MOD}+Shift+Z`], label: "cmd.redo" },
   zoom: { keys: [`${MOD}+`, `${MOD}−`, `${MOD}0`], aria: [`${ARIA_MOD}+Plus`, `${ARIA_MOD}+-`, `${ARIA_MOD}+0`], label: "settings.zoom" },
@@ -97,6 +96,11 @@ export const GROUPS: { group: ShortcutGroup; title: MessageKey; ids: ShortcutId[
     ],
   },
 ];
+
+/// Ctrl+Alt (⌥⌘ on Mac) with nothing else held: the repository tree's arrows. On Windows AltGr also reports Ctrl+Alt,
+/// but it types nothing on the arrow keys.
+export const modAlt = (e: KeyboardEvent) =>
+  !e.shiftKey && e.altKey && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
 
 /** The key shown for a shortcut — its first one, or the one at `index`. */
 export const keyOf = (id: ShortcutId, index = 0): string => SHORTCUTS[id].keys[index] ?? SHORTCUTS[id].keys[0];
