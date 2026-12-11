@@ -33,7 +33,6 @@ export const SHORTCUTS = {
   modeEdit: { keys: [`${MOD}2`], aria: [`${ARIA_MOD}+2`], label: "cmd.modeEdit" },
   sidebar: { keys: [`${MOD}B`], label: "cmd.toggleSidebar" },
   repoTree: { keys: [`${MOD}${SHIFT}O`], aria: [`${ARIA_MOD}+Shift+O`], label: "tree.title" },
-  // Also Backspace in the tree, while its search is empty.
   repoUp: { keys: [`${MOD}${SHIFT}${mac ? "⌫" : "Backspace"}`], aria: [`${ARIA_MOD}+Shift+Backspace`], label: "tree.up" },
   undo: { keys: [`${MOD}Z`], aria: [`${ARIA_MOD}+Z`], label: "cmd.undo" },
   redo: { keys: [`${MOD}${SHIFT}Z`], aria: [`${ARIA_MOD}+Shift+Z`], label: "cmd.redo" },
