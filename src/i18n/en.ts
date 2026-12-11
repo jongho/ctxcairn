@@ -577,6 +577,7 @@ export const en: Messages = {
   "work.picked": "{count} selected",
   "work.pickedSkipped#one": "{count} left out (a conflict, a repository inside, or a submodule)",
   "work.pickedSkipped": "{count} left out (conflicts, repositories inside, or submodules)",
+  "work.pickedShownOnly": "only the rows shown; there are {total} in all",
   "work.stagePicked": "Stage selected ({count})",
   "work.unstagePicked": "Unstage selected ({count})",
   "work.discardPicked": "Discard selected ({count})…",
