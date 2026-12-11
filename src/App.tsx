@@ -654,18 +654,28 @@ export default function App() {
   function switchChoices(row: Row, short: boolean): MenuItem[] {
     const refs = row.refs.filter((r) => r.kind !== "tag" && !r.head && r.name !== work()?.upstream);
     const locals = branches()?.branches ?? [];
+    const seen = new Set<string>();
     return refs
       .filter((r) => {
         if (!short || r.kind !== "remote") return true;
         const name = r.name.slice(r.name.indexOf("/") + 1);
         return !refs.some((o) => o.kind === "branch" && o.name === name) && !locals.some((b) => b.upstream === r.name || b.name === name);
       })
-      .map((r) => {
-        // Another worktree's HEAD, or a branch checked out there: go to that worktree instead.
-        const elsewhere = r.worktree;
-        return elsewhere && (r.kind === "worktree" || r.kind === "branch")
-          ? { label: t("worktree.openNamed", { name: elsewhere.split(/[\\/]/).filter(Boolean).pop() ?? elsewhere }), run: (): void => void open(elsewhere) }
-          : { label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches() || !work(), run: (): void => branchActions.switchTo(r.name) };
+      .flatMap((r) => {
+        // Another worktree's HEAD, a branch checked out there, or a remote branch whose local branch is: go to that
+        // worktree instead, as git won't check the branch out twice. A worktree is offered once, however many of the
+        // row's labels lead to it.
+        let elsewhere = r.kind === "worktree" || r.kind === "branch" ? r.worktree : null;
+        if (r.kind === "remote") {
+          const name = r.name.slice(r.name.indexOf("/") + 1);
+          elsewhere = locals.find((b) => b.upstream === r.name || b.name === name)?.worktree ?? null;
+        }
+        if (elsewhere) {
+          if (seen.has(elsewhere)) return [];
+          seen.add(elsewhere);
+          return [{ label: t("worktree.openNamed", { name: elsewhere.split(/[\\/]/).filter(Boolean).pop() ?? elsewhere }), run: (): void => void open(elsewhere) }];
+        }
+        return [{ label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches() || !work(), run: (): void => branchActions.switchTo(r.name) }];
       });
   }
 
