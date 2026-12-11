@@ -574,8 +574,7 @@ export default function EditMode(props: Props) {
 
   /// Keyboard control of the explorer. Arrows move the selected row; left/right collapse and expand folders.
   function treeKey(e: KeyboardEvent) {
-    // Ctrl+Alt (⌥⌘) arrows belong to the app: ↑ goes up to the repository around this one, ↓ opens the repository
-    // tree. Other arrows with Alt aren't this list's either.
+    // Arrows with Alt aren't this list's.
     if (e.altKey) return;
     const list = rows();
     const index = list.findIndex((r) => r.entry.path === picked());
