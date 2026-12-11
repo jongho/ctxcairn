@@ -187,6 +187,8 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "search" => search(s, args(input)?),
         "locate" => locate(s, args(input)?),
         "commit_detail" => commit_detail(s, args(input)?),
+        "merge_base" => crate::nav::merge_base(s, args(input)?),
+        "fork" => crate::nav::fork(s, args(input)?),
         "commit_files" => commit_files(s, args(input)?),
         "file_diff" => file_diff(s, args(input)?),
         "diff_tokens" => diff_tokens(s, args(input)?),

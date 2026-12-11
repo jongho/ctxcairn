@@ -1164,4 +1164,13 @@ export const en: Messages = {
   "opkind.patchApplyIndex": "Apply patch (staged)",
   "opkind.patchCommit": "Apply patch as commits",
   "undo.reason.patch": "What a patch changed isn't kept anywhere. Discard the changes to take it back",
+  "nav.mergeBase": "Go to Merge Base with {name}",
+  "nav.olderFork": "Go to Previous Fork",
+  "nav.newerFork": "Go to Next Fork",
+  "nav.noMergeBase": "No common commit with the current branch has been read.",
+  "nav.inCurrent": "This commit is already in the current branch.",
+  "nav.noOlderFork": "No earlier fork on this line.",
+  "nav.noNewerFork": "No later fork on this line.",
+  "nav.notShown": "{id} is hidden by the search or hidden branches.",
+  "keys.graphFork": "Previous / next fork",
 };

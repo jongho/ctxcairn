@@ -46,6 +46,8 @@ interface Props {
   /** Replaces the whole set of hidden refs (full names). */
   onHidden: (hidden: string[]) => void;
   onJump: (commit: string) => void;
+  /** To where a commit's history parts from HEAD's, with HEAD's name for the menu. */
+  mergeBase?: { name: string; go: (commit: string) => void };
   /** Opens the context menu. */
   menu: (event: MouseEvent, items: (MenuItem | null)[]) => void;
   /** Provides a handle so the "new branch" input can be opened from outside (used by the graph's menu). */
@@ -203,6 +205,8 @@ export default function Sidebar(props: Props) {
       items.push({ label: t("menu.combine"), disabled: !can || ref.head, run: () => props.actions.combine(ref.name) });
     }
     items.push({ label: t("menu.jump"), disabled: ref.hidden, run: () => props.onJump(ref.target) });
+    const base = props.mergeBase;
+    if (base && !ref.head) items.push({ label: t("nav.mergeBase", { name: base.name }), run: () => base.go(ref.target) });
     if (ref.kind === "branch") {
       items.push(null);
       items.push({ label: t("branch.rename"), disabled: !can, run: () => begin(ref.name) });
