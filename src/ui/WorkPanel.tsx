@@ -116,6 +116,20 @@ export default function WorkPanel(props: Props) {
     const paths = new Set(entries.slice(Math.min(i, j), Math.max(i, j) + 1).map((e) => e.path));
     setPicked({ list, paths, anchor: found < 0 ? to : from });
   }
+  /// The one row of a list that Tab stops at; ↑↓ move within the list. The row shown in the diff, else the first
+  /// picked, else the first row. Worked out once per list, not per row: lists run to thousands of rows.
+  function tabStopOf(list: ListId) {
+    return createMemo(() => {
+      const entries = entriesOf(list);
+      const sel = props.selected;
+      if (sel && listOf(sel.staged) === list && entries.some((e) => e.path === sel.path)) return sel.path;
+      const p = picked();
+      const first = p?.list === list ? entries.find((e) => p.paths.has(e.path)) : undefined;
+      return (first ?? entries[0])?.path;
+    });
+  }
+  const tabStops = { pending: tabStopOf("pending"), staged: tabStopOf("staged") };
+
   /// What a row's action applies to: the whole pick if the row is in it, else that row alone.
   const targets = (entry: WorkEntry, staged: boolean) => (isPicked(entry.path, staged) ? pickedIn(listOf(staged)) : [entry]);
 
@@ -218,8 +232,10 @@ export default function WorkPanel(props: Props) {
       setPicked({ list, paths: new Set(entries.map((x) => x.path)), anchor: entries[0].path });
       if (!props.selected || props.selected.staged !== staged) props.onSelect({ path, staged });
     } else if ((e.key === " " || e.key === "Enter") && !mod && !e.altKey && !e.shiftKey) {
-      e.preventDefault();
       const rows = targets(entry, staged);
+      // Nothing here can be staged (a conflict, a repository inside): the key opens the row, as a click does.
+      if (!staged && !rows.some(canStage)) return;
+      e.preventDefault();
       const el = e.currentTarget as HTMLElement;
       const index = entries.indexOf(rows[0] ?? entry);
       void (staged ? unstageEntries(rows) : stageEntries(rows)).then((ok) => ok && refocus(el, staged, index));
@@ -389,67 +405,81 @@ export default function WorkPanel(props: Props) {
     props.menu(event, items);
   }
 
-  const Entry = (p: { entry: WorkEntry; staged: boolean }) => (
-    <div
-      class="file-row work-row"
-      classList={{ on: isPicked(p.entry.path, p.staged) || (props.selected?.path === p.entry.path && props.selected?.staged === p.staged) }}
-      onContextMenu={(e) => entryMenu(e, p.entry, p.staged)}
-    >
-      <button
-        class="work-open"
-        data-path={p.entry.path}
-        aria-pressed={isPicked(p.entry.path, p.staged)}
-        title={p.entry.oldPath ? `${p.entry.oldPath} → ${p.entry.path}` : p.entry.path}
-        onClick={(e) => clickRow(e, p.entry, p.staged)}
+  // A list is a listbox of options, one Tab stop each. The row buttons are for the mouse: the keyboard has Space, Enter,
+  // Delete and the context menu key on the option, so they are left out of Tab and of what assistive technology reads.
+  const Entry = (p: { entry: WorkEntry; staged: boolean }) => {
+    const lit = () => isPicked(p.entry.path, p.staged) || (props.selected?.path === p.entry.path && props.selected?.staged === p.staged);
+    return (
+      <div
+        class="file-row work-row"
+        classList={{ on: lit() }}
+        onContextMenu={(e) => entryMenu(e, p.entry, p.staged)}
       >
-        <span class={`status status-${p.entry.code === "?" ? "A" : p.entry.code}`} title={t(`status.${p.entry.code}` as MessageKey)}>
-          {p.entry.code}
-        </span>
-        <span class="file-name">{p.entry.path}</span>
-        <Show when={p.entry.nestedRepo || p.entry.submodule}>
-          <span class="tree-worktree">{p.entry.nestedRepo ? t("work.nestedRepo") : t("work.submodule")}</span>
-        </Show>
-      </button>
-      <Show
-        when={p.staged || p.entry.code === "U"}
-        fallback={
-          <>
-            <button
-              class="icon"
-              title={p.entry.nestedRepo ? t("work.nestedRepoLocked") : lockedSubmodule(p.entry) ? t("work.submoduleLocked") : t("work.discard")}
-              aria-label={t("work.discard")}
-              disabled={busy() || p.entry.nestedRepo || lockedSubmodule(p.entry)}
-              onClick={() => discard(targets(p.entry, false))}
-            >
-              ↺
+        <button
+          class="work-open"
+          role="option"
+          data-path={p.entry.path}
+          aria-selected={lit()}
+          tabIndex={tabStops[listOf(p.staged)]() === p.entry.path ? 0 : -1}
+          title={p.entry.oldPath ? `${p.entry.oldPath} → ${p.entry.path}` : p.entry.path}
+          onClick={(e) => clickRow(e, p.entry, p.staged)}
+        >
+          <span class={`status status-${p.entry.code === "?" ? "A" : p.entry.code}`} title={t(`status.${p.entry.code}` as MessageKey)}>
+            {p.entry.code}
+          </span>
+          <span class="file-name">{p.entry.path}</span>
+          <Show when={p.entry.nestedRepo || p.entry.submodule}>
+            <span class="tree-worktree">{p.entry.nestedRepo ? t("work.nestedRepo") : t("work.submodule")}</span>
+          </Show>
+        </button>
+        <Show
+          when={p.staged || p.entry.code === "U"}
+          fallback={
+            <>
+              <button
+                class="icon"
+                tabIndex={-1}
+                aria-hidden="true"
+                title={p.entry.nestedRepo ? t("work.nestedRepoLocked") : lockedSubmodule(p.entry) ? t("work.submoduleLocked") : t("work.discard")}
+                aria-label={t("work.discard")}
+                disabled={busy() || p.entry.nestedRepo || lockedSubmodule(p.entry)}
+                onClick={() => discard(targets(p.entry, false))}
+              >
+                ↺
+              </button>
+              <button
+                class="icon"
+                tabIndex={-1}
+                aria-hidden="true"
+                title={p.entry.nestedRepo ? t("work.nestedRepoLocked") : t("work.stage")}
+                aria-label={t("work.stage")}
+                disabled={busy() || p.entry.nestedRepo}
+                onClick={() => void stageEntries(targets(p.entry, false))}
+              >
+                +
+              </button>
+            </>
+          }
+        >
+          <Show when={p.staged}>
+            <button class="icon" tabIndex={-1} aria-hidden="true" title={t("work.unstage")} aria-label={t("work.unstage")} disabled={busy()} onClick={() => void unstageEntries(targets(p.entry, true))}>
+              −
             </button>
-            <button
-              class="icon"
-              title={p.entry.nestedRepo ? t("work.nestedRepoLocked") : t("work.stage")}
-              aria-label={t("work.stage")}
-              disabled={busy() || p.entry.nestedRepo}
-              onClick={() => void stageEntries(targets(p.entry, false))}
-            >
-              +
-            </button>
-          </>
-        }
-      >
-        <Show when={p.staged}>
-          <button class="icon" title={t("work.unstage")} aria-label={t("work.unstage")} disabled={busy()} onClick={() => void unstageEntries(targets(p.entry, true))}>
-            −
-          </button>
+          </Show>
         </Show>
-      </Show>
-    </div>
-  );
+      </div>
+    );
+  };
 
   /// Shown over a list while several of its rows are picked: how many, and what can be done to them all.
   const PickedBar = (p: { staged: boolean }) => {
     const entries = () => pickedIn(listOf(p.staged));
     const stageable = () => entries().filter(canStage).length;
     const discardable = () => entries().filter(canDiscard).length;
-    const skipped = () => entries().length - (p.staged ? entries().length : stageable());
+    // On the changes list only: conflicts and repositories inside can't be staged, and submodules can't be discarded
+    // on top of those. Said apart, so each matches its button's count.
+    const noStage = () => (p.staged ? 0 : entries().length - stageable());
+    const noDiscard = () => (p.staged ? 0 : stageable() - discardable());
     // Only when the list is cut — more changes than the core sends (2,000 of each kind) — and every row listed is
     // picked: the rest beyond the list isn't in the pick. Rows scrolled out of view are listed, so they are.
     const listed = () => entriesOf(listOf(p.staged)).length;
@@ -460,7 +490,8 @@ export default function WorkPanel(props: Props) {
         <div class="work-picked">
           <span class="dim grow-text">
             {t("work.picked", { count: entries().length })}
-            <Show when={skipped() > 0}> · {t("work.pickedSkipped", { count: skipped() })}</Show>
+            <Show when={noStage() > 0}> · {t("work.pickedNoStage", { count: noStage() })}</Show>
+            <Show when={noDiscard() > 0}> · {t("work.pickedNoDiscard", { count: noDiscard() })}</Show>
             <Show when={shownOnly()}> · {t("work.pickedShownOnly", { shown: formatNumber(listed()), total: formatNumber(total()) })}</Show>
           </span>
           <Show
@@ -493,7 +524,7 @@ export default function WorkPanel(props: Props) {
           </button>
         </header>
         <PickedBar staged={false} />
-        <div class="file-list" onKeyDown={(e) => listKey(e, false)}>
+        <div class="file-list" role="listbox" aria-multiselectable="true" aria-label={t("work.unstaged", { count: formatNumber(pendingTotal()) })} onKeyDown={(e) => listKey(e, false)}>
           <For each={pending()}>{(entry) => <Entry entry={entry} staged={false} />}</For>
         </div>
         <Show when={pendingTotal() > pending().length}>
@@ -512,7 +543,7 @@ export default function WorkPanel(props: Props) {
           </button>
         </header>
         <PickedBar staged={true} />
-        <div class="file-list" onKeyDown={(e) => listKey(e, true)}>
+        <div class="file-list" role="listbox" aria-multiselectable="true" aria-label={t("work.staged", { count: formatNumber(props.status.stagedTotal) })} onKeyDown={(e) => listKey(e, true)}>
           <For each={stagedList()}>{(entry) => <Entry entry={entry} staged={true} />}</For>
         </div>
       </section>

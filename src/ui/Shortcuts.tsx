@@ -2,7 +2,7 @@
 
 import { For } from "solid-js";
 import { t } from "../i18n";
-import { GROUPS, SHORTCUTS } from "../shortcuts";
+import { GROUPS, keyText, SHORTCUTS } from "../shortcuts";
 import { modal } from "./dialogFocus";
 
 export default function Shortcuts(props: { onClose: () => void }) {
@@ -20,7 +20,7 @@ export default function Shortcuts(props: { onClose: () => void }) {
                     <div class="shortcut-row">
                       <span>{t(SHORTCUTS[id].label)}</span>
                       <span class="shortcut-keys">
-                        <For each={SHORTCUTS[id].keys}>{(key) => <kbd>{key}</kbd>}</For>
+                        <For each={SHORTCUTS[id].keys}>{(key) => <kbd>{keyText(key)}</kbd>}</For>
                       </span>
                     </div>
                   )}
