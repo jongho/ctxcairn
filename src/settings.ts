@@ -32,6 +32,8 @@ export interface Settings {
   /** Graph column width. 0 sizes it automatically to the lane count. */
   graphWidth: number;
   showSidebar: boolean;
+  /** Git mode sidebar groups folded to their title: `branch`, `remote`, `tag`, `worktree`. */
+  foldedRefs: string[];
   showDetail: boolean;
   showBottom: boolean;
   lastRepo: string;
@@ -165,6 +167,7 @@ function load(): Settings {
     bottomHeight: 340,
     graphWidth: 0,
     showSidebar: true,
+    foldedRefs: [],
     showDetail: true,
     showBottom: true,
     lastRepo: "",
@@ -209,6 +212,7 @@ function load(): Settings {
     for (const key of ["fontUiWeight", "fontTextWeight", "fontCodeWeight"] as const) {
       if (!FONT_WEIGHTS.includes(saved[key])) saved[key] = 400;
     }
+    if (!Array.isArray(saved.foldedRefs)) saved.foldedRefs = [];
     if (saved.dateFormat !== "locale") saved.dateFormat = "iso";
     // If a start mode is set, open in that mode regardless of the last mode.
     if (saved.startMode !== "last") saved.mode = saved.startMode;
