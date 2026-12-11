@@ -2,7 +2,7 @@
 // The keys are handled in App.tsx (`onKey`) and in the components. When a key changes there, change it here too.
 // Combinations follow conventions of widely used editors and Git tools (command palette, quick open, find in files, etc.).
 
-import type { MessageKey } from "./i18n";
+import { type MessageKey, t } from "./i18n";
 import { modKey } from "./zoom";
 
 export const mac = modKey === "⌘";
@@ -11,6 +11,8 @@ const MOD = mac ? "⌘" : "Ctrl+";
 const SHIFT = mac ? "⇧" : "Shift+";
 const ALT = mac ? "⌥" : "Alt+";
 const CTRL = mac ? "⌃" : "Ctrl+";
+/// Stands for a mouse click in a key; shown in the app's language (`keyText`).
+const CLICK = "{click}";
 // The same keys in `aria-keyshortcuts` notation.
 const ARIA_MOD = mac ? "Meta" : "Control";
 
@@ -45,7 +47,7 @@ export const SHORTCUTS = {
   graphMove: { keys: ["↑", "↓", "PageUp", "PageDown", "Home", "End"], label: "keys.graphMove" },
   graphSwitch: { keys: ["Enter"], label: "keys.graphSwitch" },
   graphFork: { keys: [`${ALT}↓`, `${ALT}↑`], aria: ["Alt+ArrowDown", "Alt+ArrowUp"], label: "keys.graphFork" },
-  workPick: { keys: [`${MOD}Click`, `${SHIFT}Click`, `${SHIFT}↑↓`, `${MOD}A`], label: "keys.workPick" },
+  workPick: { keys: [`${MOD}${CLICK}`, `${SHIFT}${CLICK}`, `${SHIFT}↑↓`, `${MOD}A`], label: "keys.workPick" },
   workStage: { keys: ["Space", "Enter"], label: "keys.workStage" },
   workDiscard: { keys: [mac ? "⌘⌫" : "Delete"], label: "keys.workDiscard" },
   quickOpen: { keys: [`${MOD}P`], aria: [`${ARIA_MOD}+P`], label: "cmd.quickOpen" },
@@ -102,7 +104,10 @@ export const GROUPS: { group: ShortcutGroup; title: MessageKey; ids: ShortcutId[
 export const upKey = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key === "Backspace";
 
 /** The key shown for a shortcut — its first one, or the one at `index`. */
-export const keyOf = (id: ShortcutId, index = 0): string => SHORTCUTS[id].keys[index] ?? SHORTCUTS[id].keys[0];
+/** A key as shown: a mouse click in it is a word, in the app's language. */
+export const keyText = (key: string): string => key.replace(CLICK, t("keys.click"));
+
+export const keyOf = (id: ShortcutId, index = 0): string => keyText(SHORTCUTS[id].keys[index] ?? SHORTCUTS[id].keys[0]);
 
 /** A tooltip with the shortcut after it: "Settings (Ctrl+,)". */
 export const withKey = (text: string, id: ShortcutId, index = 0) => `${text} (${keyOf(id, index)})`;
