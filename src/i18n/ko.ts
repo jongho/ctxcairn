@@ -554,6 +554,12 @@ export const ko = {
   "work.nestedRepoLocked": "별도의 Git 저장소는 스테이징하거나 변경을 취소할 수 없습니다",
   "work.ignoreNested": ".gitignore에 추가",
   "work.stageAllSkipped": "별도의 Git 저장소 {count}개는 스테이징하지 않았습니다.",
+  "work.picked": "{count}개 선택",
+  "work.pickedSkipped": "{count}개는 제외(충돌, 저장소 안의 저장소, 서브모듈)",
+  "work.stagePicked": "선택한 {count}개 스테이징",
+  "work.unstagePicked": "선택한 {count}개 스테이징 취소",
+  "work.discardPicked": "선택한 {count}개 변경 내용 취소…",
+  "work.copyPaths": "경로 {count}개 복사",
   "work.submoduleLocked": "서브모듈의 변경은 서브모듈을 열어서 취소합니다",
   "error.nestedRepository": "별도의 Git 저장소이거나 그 안의 경로라서 이 저장소에서 다룰 수 없습니다.",
   "error.submodule": "서브모듈 안의 변경은 서브모듈을 열어서 다룹니다.",
@@ -1135,6 +1141,9 @@ export const ko = {
   "nav.noNewerFork": "이 줄기에서 더 다음 갈림길이 없습니다.",
   "nav.notShown": "{id}는 검색이나 숨긴 브랜치 때문에 그래프에 보이지 않습니다.",
   "keys.graphFork": "이전·다음 갈림길로 이동",
+  "keys.workPick": "변경 파일 여러 개 선택",
+  "keys.workStage": "선택한 변경 스테이징·스테이징 취소",
+  "keys.workDiscard": "선택한 변경 내용 취소",
 } as const;
 
 export type MessageKey = keyof typeof ko;
