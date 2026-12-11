@@ -574,9 +574,9 @@ export default function EditMode(props: Props) {
 
   /// Keyboard control of the explorer. Arrows move the selected row; left/right collapse and expand folders.
   function treeKey(e: KeyboardEvent) {
-    // Alt+arrows and Ctrl/⌘ Shift+arrows belong to the app: Alt+↑ goes up to the repository around this one, and
-    // Ctrl/⌘ Shift ↑ or ↓ and Alt ↓ open the repository tree.
-    if (e.altKey || ((e.metaKey || e.ctrlKey) && e.shiftKey)) return;
+    // Ctrl+Alt (⌥⌘) arrows belong to the app: ↑ goes up to the repository around this one, ↓ opens the repository
+    // tree. Other arrows with Alt aren't this list's either.
+    if (e.altKey) return;
     const list = rows();
     const index = list.findIndex((r) => r.entry.path === picked());
     const now = list[index]?.entry;

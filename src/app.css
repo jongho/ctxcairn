@@ -5064,6 +5064,48 @@ kbd {
   color: var(--accent);
 }
 
+/* ── Apply patch ─────────────────────────────── */
+
+.patch-apply {
+  width: min(620px, 92vw);
+}
+
+.patch-source {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.patch-problem {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--font-code);
+  font-size: 12px;
+}
+
+.patch-files {
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.patch-targets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.patch-target {
+  align-items: flex-start;
+}
+
+.patch-target-hint {
+  display: block;
+  font-size: 12px;
+}
+
 /* ── Repository tree ─────────────────────────────── */
 
 .repo-tree li {

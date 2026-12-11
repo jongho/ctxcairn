@@ -51,6 +51,10 @@ Shown in light or dark to match your GitHub theme.
   Commit data of large repositories is cached in the app's cache folder (never inside the repository), so reopening is faster.
 - Commit details, diff viewer (inline and side-by-side, syntax highlighting), and file viewer.
 - Staging by file, hunk, or line; commit and amend.
+- Patches: copy or save what any diff shows as a patch (a commit in `format-patch` form, a file, or working changes),
+  and apply one — picked, pasted, or dropped on the window — to the working folder, to it and staged, or as the
+  commits it was made from (`git am`).
+- Double-click a commit (or press Enter) to switch to its branch; with several branches on it, a menu asks which.
 - Create, switch, rename, and delete branches; fetch, pull, and push. The branch, remote, tag, and worktree lists fold
   to their title.
 - Worktrees: create, open, lock/unlock, prune, repair, and remove them, and see in the graph and branch lists what
@@ -62,8 +66,8 @@ Shown in light or dark to match your GitHub theme.
 - Register repositories and folders, and switch between them quickly.
 - Repositories inside the open one (submodules, and repositories of their own such as clones kept in a subfolder) are
   kept apart: they show as one row each in the changes list and can't be staged by mistake, submodule changes show
-  the commits they point to, and a repository tree (`Ctrl/⌘ Shift O`, `Alt/⌥ O`, `Ctrl/⌘ Shift ↑`/`↓`, or `Alt/⌥ ↓`) shows the folder gone in from and the
-  repositories inside, to go into one or back out with the mouse or keys (`Alt/⌥ ↑` goes back out). A folder holding several repositories lists
+  the commits they point to, and a repository tree (`Ctrl/⌘ Shift O` or `Ctrl+Alt ↓`, `⌥⌘↓` on Mac) shows the folder gone in from and the
+  repositories inside, to go into one or back out with the mouse or keys (`Ctrl+Alt ↑`, `⌥⌘↑` on Mac, goes back out). A folder holding several repositories lists
   them with branch, last commit, and changes, and making it a repository offers to add them to `.gitignore`.
 
 **Edit mode**

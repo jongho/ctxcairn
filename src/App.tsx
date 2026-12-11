@@ -3,7 +3,7 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { dayBefore, textDates, withoutTokens } from "./searchDates";
 import { latestRelease, newer, type Release } from "./updates";
-import { ApiError, api, beforeClose, closeWindow, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type RefDto, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
+import { ApiError, api, beforeClose, onFileDrop, type PatchOf, type PatchSource, type PatchTarget, pickPatchSave, closeWindow, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type RefDto, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, userLanguages, formatBytes, formatClock, formatNumber, type Language, languages, t } from "./i18n";
 import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, FONT_WEIGHTS, type FontWeight, type HanLang, type Mode, setSettings, settings, type Theme } from "./settings";
@@ -34,9 +34,10 @@ import Icon, { type IconName } from "./ui/Icon";
 import Repos, { registerRepo, touchRepo } from "./ui/Repos";
 import WorktreeCreate, { type WorktreeCreateRequest } from "./ui/WorktreeCreate";
 import WorktreeRemove from "./ui/WorktreeRemove";
+import PatchApply from "./ui/PatchApply";
 import Shortcuts from "./ui/Shortcuts";
 import ShortcutHints from "./ui/ShortcutHints";
-import { keyOf, mac, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
+import { keyOf, modAlt, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
@@ -212,6 +213,8 @@ export default function App() {
   const [showKeys, setShowKeys] = createSignal(false);
   /// The repository tree: the folder gone into from and the repositories inside, to move between.
   const [showTree, setShowTree] = createSignal(false);
+  /// The patch being applied: from a dropped file or the clipboard, or none yet (chosen in the dialog).
+  const [patchApply, setPatchApply] = createSignal<{ source?: PatchSource }>();
   const [showBranches, setShowBranches] = createSignal(false);
   // Time taken to open (switch to) the repository. Shown in the bottom bar.
   const [switchMs, setSwitchMs] = createSignal(0);
@@ -565,6 +568,113 @@ export default function App() {
       </div>
     </div>
   );
+
+  /// Copies a patch of what a diff shows. Text that isn't UTF-8 can't be copied exactly; saving it keeps it as is.
+  async function copyPatch(of: PatchOf) {
+    const session = sessionId();
+    if (session == null) return;
+    try {
+      const patch = await api.patchText(session, of);
+      await navigator.clipboard.writeText(patch.text);
+      if (!patch.exact) setError(t("patch.notExact"));
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  /// Saves a patch of what a diff shows to a file chosen in a dialog.
+  async function savePatch(of: PatchOf) {
+    const session = sessionId();
+    if (session == null) return;
+    try {
+      const { name } = await api.patchText(session, of);
+      const to = await pickPatchSave(name);
+      if (to && sessionId() === session) await api.patchSave(session, of, to);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  /// Context menu items making a patch of `of`: wherever a diff shows.
+  const patchItems = (of: PatchOf): MenuItem[] => [
+    { label: t("patch.copy"), run: () => void copyPatch(of) },
+    { label: t("patch.save"), run: () => void savePatch(of) },
+  ];
+
+  /// Opens the dialog applying a patch. Only a repository with a working folder takes one.
+  function applyPatch(source?: PatchSource) {
+    if (!work() || busy() || hasVisibleModal()) return;
+    batch(() => {
+      setSettings("mode", "git");
+      setPatchApply({ source });
+    });
+  }
+
+  async function applyPatchFromClipboard() {
+    const text = await navigator.clipboard.readText().catch(() => "");
+    applyPatch(text.trim() ? { text } : undefined);
+  }
+
+  /// What the bottom pane's diff is a patch of, if it shows one: a working file, a commit's file, or a whole commit.
+  function shownPatch(): PatchOf | undefined {
+    if (workMode()) {
+      const f = workFile();
+      const w = work();
+      if (!f || !w) return undefined;
+      const list = f.staged ? w.staged : [...w.conflicted, ...w.unstaged, ...w.untracked];
+      const entry = list.find((e) => e.path === f.path);
+      // A conflict has its own screen, and a repository inside has no diff.
+      if (!entry || entry.code === "U" || entry.nestedRepo) return undefined;
+      return { kind: "work", staged: f.staged, paths: [f.path] };
+    }
+    const commit = selected()?.id;
+    if (!commit) return undefined;
+    const f = fileCommit() === commit ? file() : undefined;
+    if (f && viewingFile()) return undefined;
+    return f ? { kind: "commit", id: commit, path: f.path } : { kind: "commit", id: commit };
+  }
+
+  /// After applying: the changes list, and the graph when commits were made.
+  async function patchApplied(status: WorkStatus, to: PatchTarget) {
+    adoptWork(status);
+    const s = summary();
+    if (to === "commit" && s) {
+      try {
+        await adopt(await api.summary(s.session));
+      } catch (e) {
+        fail(e);
+      }
+    }
+  }
+
+  /// Menu items switching to the branches on a graph row: one each, or going to the worktree that has it checked out.
+  /// Switching to the current branch, or the remote branch it tracks, changes nothing, so they aren't offered.
+  /// `short` also leaves out a remote branch whose local branch is on the row or exists, as that local one is what
+  /// switching to it would check out.
+  function switchChoices(row: Row, short: boolean): MenuItem[] {
+    const refs = row.refs.filter((r) => r.kind !== "tag" && !r.head && r.name !== work()?.upstream);
+    const locals = branches()?.branches ?? [];
+    return refs
+      .filter((r) => {
+        if (!short || r.kind !== "remote") return true;
+        const name = r.name.slice(r.name.indexOf("/") + 1);
+        return !refs.some((o) => o.kind === "branch" && o.name === name) && !locals.some((b) => b.upstream === r.name || b.name === name);
+      })
+      .map((r) => {
+        // Another worktree's HEAD, or a branch checked out there: go to that worktree instead.
+        const elsewhere = r.worktree;
+        return elsewhere && (r.kind === "worktree" || r.kind === "branch")
+          ? { label: t("worktree.openNamed", { name: elsewhere.split(/[\\/]/).filter(Boolean).pop() ?? elsewhere }), run: (): void => void open(elsewhere) }
+          : { label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches() || !work(), run: (): void => branchActions.switchTo(r.name) };
+      });
+  }
+
+  /// Double-click (or Enter) on a graph row: switch to its branch. With several, a menu asks which.
+  function activateRow(row: Row, at: { x: number; y: number }) {
+    const choices = switchChoices(row, true).filter((c) => !c.disabled);
+    if (choices.length === 1) choices[0].run();
+    else if (choices.length > 1) setMenu({ x: at.x, y: at.y, items: [{ label: t("menu.pickSwitch"), disabled: true, run: () => {} }, null, ...choices] });
+  }
 
   /// Opens a file in edit mode.
   function openInEdit(path: string) {
@@ -1529,6 +1639,8 @@ export default function App() {
     { title: "cmd.diffMode", icon: "columns", run: () => setSettings("diffMode", (m) => (m === "unified" ? "split" : "unified")) },
     { title: "cmd.settings", icon: "gear", run: () => (refreshRemembered(), setShowSettings(true)) },
     { title: "keys.title", icon: "keys", run: () => setShowKeys(true) },
+    { title: "patch.applyCmd", icon: "branch", run: () => applyPatch() },
+    { title: "patch.applyClipboardCmd", icon: "branch", run: () => void applyPatchFromClipboard() },
     { title: "tree.title", icon: "repo", run: () => summary() && !busy() && (nestedCount() > 0 || trail().length > 0) && setShowTree(true) },
     { title: "tree.up", icon: "repo", run: goUp },
     { title: "branch.switchTitle", icon: "branch", run: () => !switchBlocked() && setShowBranches(true) },
@@ -1670,17 +1782,12 @@ export default function App() {
         fail(e);
       }
     });
-    /// The keys that open the repository tree: Ctrl/⌘ Shift O, Alt/⌥ O, Ctrl/⌘ Shift ↑ or ↓, and Alt/⌥ ↓. All but the
-    /// first are left to a text field where it has a use for them: ⌥O types a letter on Mac (ø, or ó on Polish),
-    /// Ctrl/⌘ Shift ↑ and ↓ select up to the start or the end, and Alt ↓ moves a line in the editor.
+    /// The keys that open (and close) the repository tree: Ctrl/⌘ Shift O, and Ctrl+Alt ↓ (⌥⌘↓ on Mac). The arrow is
+    /// left to a text field: the editor adds a cursor below with it.
     const treeKey = (e: KeyboardEvent) => {
       const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
       if (mod && e.shiftKey && shortcutKey(e) === "o") return true;
-      const typing = isEditableTarget(e.target);
-      if (mod && e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) return !typing;
-      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowDown") return !typing;
-      // By place too: on Mac ⌥O reports the letter it types. Windows' AltGr comes with Ctrl, so it isn't this.
-      return e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === "o" || e.code === "KeyO") && !(mac && typing);
+      return modAlt(e) && e.key === "ArrowDown" && !isEditableTarget(e.target);
     };
     const onKey = (e: KeyboardEvent) => {
       // With Alt the key is someone else's: ⌥⌘F is the editor's replace on Mac, and Windows reports AltGr, which types
@@ -1700,6 +1807,7 @@ export default function App() {
           else if (searchHelp()) setSearchHelp(undefined);
           else if (palette()) setPalette(false);
           else if (showTree()) setShowTree(false);
+          else if (patchApply()) setPatchApply(undefined);
           else if (showKeys()) setShowKeys(false);
           else if (showHistory()) setShowHistory(false);
           else if (showSettings()) setShowSettings(false);
@@ -1824,8 +1932,9 @@ export default function App() {
         // The repository tree: the folder around and the repositories inside, to go into one or back out.
         if (summary() && !busy() && (nestedCount() > 0 || trail().length > 0)) setShowTree(true);
         e.preventDefault();
-      } else if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === "ArrowUp" && !isEditableTarget(e.target)) {
-        // Up to the repository this one was gone into from, as a file browser goes up a folder.
+      } else if (modAlt(e) && e.key === "ArrowUp" && !isEditableTarget(e.target)) {
+        // Up to the repository this one was gone into from (Ctrl+Alt ↑, ⌥⌘↑ on Mac). The editor keeps it for a
+        // cursor above.
         goUp();
         e.preventDefault();
       } else if (mod && !e.shiftKey && (shortcutKey(e) === "o" || (shortcutKey(e) === "p" && settings.mode === "git"))) {
@@ -1902,6 +2011,24 @@ export default function App() {
     const stopClose = onCloseTab(() => {
       if (!hasVisibleModal()) closeCurrent();
     });
+    // A patch file dropped on the window in Git mode opens the dialog applying it, as file managers and IDEs do.
+    const isPatch = (name: string) => /\.(patch|diff)$/i.test(name);
+    const stopDrop = onFileDrop((paths) => {
+      const file = paths.find(isPatch);
+      if (file && settings.mode === "git") applyPatch({ file });
+    });
+    // The browser preview has no paths, only the file's contents.
+    const onDragOver = (e: DragEvent) => {
+      if (!isTauri && settings.mode === "git" && e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    const onDrop = (e: DragEvent) => {
+      const file = [...(e.dataTransfer?.files ?? [])].find((f) => isPatch(f.name));
+      if (isTauri || !file || settings.mode !== "git") return;
+      e.preventDefault();
+      void file.text().then((text) => applyPatch({ text }));
+    };
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("drop", onDrop);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     // Unsaved edits are written as drafts before the window closes or is left, not only when their timer fires.
@@ -1912,6 +2039,9 @@ export default function App() {
       stop();
       stopMenu();
       stopClose();
+      stopDrop();
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("drop", onDrop);
       window.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("keydown", blockBrowserKeys, true);
       window.removeEventListener("keydown", onKey);
@@ -2506,25 +2636,19 @@ export default function App() {
                         onSelect={(row, restored) => batch(() => (setSelected(row), row && !restored && (setWorkMode(false), setBottomClosed(false))))}
                         onDrawMs={setDrawMs}
                         handle={(h) => (graph = h)}
+                        onActivate={(row, at) => activateRow(row, at)}
                         onContext={(row, event) =>
                           openMenu(event, [
                             // Switch straight to a branch on this commit.
-                            ...row.refs
-                              // Switching to the current branch, or the remote branch it tracks, changes nothing.
-                              .filter((r) => r.kind !== "tag" && !r.head && r.name !== work()?.upstream)
-                              .map((r) => {
-                                // Another worktree's HEAD, or a branch checked out there: go to that worktree instead.
-                                const elsewhere = r.worktree;
-                                return elsewhere && (r.kind === "worktree" || r.kind === "branch")
-                                  ? { label: t("worktree.openNamed", { name: elsewhere.split(/[\\/]/).filter(Boolean).pop() ?? elsewhere }), run: (): void => void open(elsewhere) }
-                                  : { label: t("menu.switchTo", { name: r.name }), disabled: opBusy() || !branches() || !work(), run: (): void => branchActions.switchTo(r.name) };
-                              }),
+                            ...switchChoices(row, false),
                             { label: t("menu.newBranchHere"), disabled: !branches() || !work() || !settings.showSidebar, run: () => sidebar?.beginCreate() },
                             {
                               label: t("worktree.newHere"),
                               disabled: !branches(),
                               run: () => worktreeActions.create({ mode: "new", start: row.id, startLabel: row.id.slice(0, 8) }),
                             },
+                            null,
+                            ...patchItems({ kind: "commit", id: row.id }),
                             null,
                             { label: t("menu.copyId"), run: () => copyText(row.id) },
                             { label: t("menu.copySubject"), run: () => copyText(row.subject) },
@@ -2546,6 +2670,8 @@ export default function App() {
                                 { label: t("menu.viewFile"), disabled: f.status === "D" || f.submodule, run: () => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(true))) },
                                 // Opens the current file in the working folder, not this commit's content.
                                 { label: t("menu.openInEdit"), disabled: f.status === "D" || f.submodule, run: () => openInEdit(f.path) },
+                                null,
+                                ...(selected() ? patchItems({ kind: "commit", id: selected()!.id, path: f.path }) : []),
                                 null,
                                 { label: t("menu.copyPath"), run: () => copyText(f.path) },
                               ])
@@ -2575,6 +2701,8 @@ export default function App() {
                             confirm={setConfirming}
                             messageRef={(el) => (commitBox = el)}
                             menu={openMenu}
+                            patchItems={patchItems}
+                            onApplyPatch={() => applyPatch()}
                           />
                         )}
                       </Show>
@@ -2583,7 +2711,18 @@ export default function App() {
                 </div>
                 <Show when={bottomOpen()}>
                   <div class="splitter h" onPointerDown={drag("bottomHeight", "y", -1, 120, 900)} />
-                  <div class="bottom" style={{ height: `${settings.bottomHeight}px` }}>
+                  <div
+                    class="bottom"
+                    style={{ height: `${settings.bottomHeight}px` }}
+                    // A patch of the diff shown. With text selected, the menu copies it as anywhere else.
+                    onContextMenu={(e) => {
+                      if (e.defaultPrevented || window.getSelection()?.toString()) return;
+                      const of = shownPatch();
+                      if (!of) return;
+                      e.preventDefault();
+                      openMenu(e, patchItems(of));
+                    }}
+                  >
                     <button type="button" class="quiet bottom-close" title={t("bottom.close")} aria-label={t("bottom.close")} onClick={() => setBottomClosed(true)}>
                       ×
                     </button>
@@ -2767,6 +2906,15 @@ export default function App() {
             onClose={() => setShowTree(false)}
           />
         )}
+      </Show>
+      <Show when={patchApply() && sessionId() != null && work()}>
+        <PatchApply
+          session={sessionId()!}
+          source={patchApply()!.source}
+          onApplied={(status, to) => void patchApplied(status, to)}
+          onError={fail}
+          onClose={() => setPatchApply(undefined)}
+        />
       </Show>
       <Show when={menu()}>{(request) => <ContextMenu request={request()} onClose={() => setMenu(undefined)} />}</Show>
       <Show when={showBranches() && branches() && summary()}>
