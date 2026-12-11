@@ -13,6 +13,7 @@ mod folder;
 mod init;
 mod merge;
 mod nested;
+mod nav;
 mod patch;
 mod query;
 mod remote;
