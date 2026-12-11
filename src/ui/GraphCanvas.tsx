@@ -521,6 +521,8 @@ export default function GraphCanvas(props: Props) {
   });
 
   function onKey(e: KeyboardEvent) {
+    // Alt+arrows belong to the app: Alt+↑ goes up to the repository around this one.
+    if (e.altKey) return;
     const page = Math.max(1, Math.floor(height / ROW_H) - 1);
     const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
     if (e.key in moves) select((selected < 0 ? Math.floor(scroller.scrollTop / ROW_H) - 1 : selected) + moves[e.key]);

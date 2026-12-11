@@ -32,6 +32,8 @@ export const SHORTCUTS = {
   modeGit: { keys: [`${MOD}1`], aria: [`${ARIA_MOD}+1`], label: "cmd.modeGit" },
   modeEdit: { keys: [`${MOD}2`], aria: [`${ARIA_MOD}+2`], label: "cmd.modeEdit" },
   sidebar: { keys: [`${MOD}B`], label: "cmd.toggleSidebar" },
+  repoTree: { keys: [`${MOD}${SHIFT}O`], aria: [`${ARIA_MOD}+Shift+O`], label: "tree.title" },
+  repoUp: { keys: [`${ALT}↑`], label: "tree.up" },
   undo: { keys: [`${MOD}Z`], aria: [`${ARIA_MOD}+Z`], label: "cmd.undo" },
   redo: { keys: [`${MOD}${SHIFT}Z`], aria: [`${ARIA_MOD}+Shift+Z`], label: "cmd.redo" },
   zoom: { keys: [`${MOD}+`, `${MOD}−`, `${MOD}0`], aria: [`${ARIA_MOD}+Plus`, `${ARIA_MOD}+-`, `${ARIA_MOD}+0`], label: "settings.zoom" },
@@ -65,7 +67,7 @@ export const GROUPS: { group: ShortcutGroup; title: MessageKey; ids: ShortcutId[
   {
     group: "general",
     title: "keys.general",
-    ids: ["palette", "openRepo", "settings", "closeWindow", "modeGit", "modeEdit", "sidebar", "undo", "redo", "zoom", "escape"],
+    ids: ["palette", "openRepo", "settings", "closeWindow", "modeGit", "modeEdit", "sidebar", "repoTree", "repoUp", "undo", "redo", "zoom", "escape"],
   },
   { group: "git", title: "keys.git", ids: ["search", "gitOpen", "work", "commit", "graphMove"] },
   {
