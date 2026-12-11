@@ -2691,8 +2691,9 @@ export default function App() {
                             },
                             null,
                             { label: t("nav.mergeBase", { name: headName() }), disabled: row.head, run: () => void goMergeBase(row.id) },
-                            { label: withKey(t("nav.olderFork"), "graphFork", 0), run: () => void goFork(row.id, true) },
+                            // Newer above older, as in the graph (and as ↑ is above ↓).
                             { label: withKey(t("nav.newerFork"), "graphFork", 1), run: () => void goFork(row.id, false) },
+                            { label: withKey(t("nav.olderFork"), "graphFork", 0), run: () => void goFork(row.id, true) },
                             null,
                             ...patchItems({ kind: "commit", id: row.id }),
                             null,
