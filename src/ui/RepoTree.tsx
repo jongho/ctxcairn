@@ -240,8 +240,12 @@ export default function RepoTree(props: Props) {
         onClick={(e) => e.stopPropagation()}
         // Here, not on the field: the keys keep working after a click elsewhere in the dialog.
         onKeyDown={(e) => {
-          // Escape, or Ctrl/⌘ Shift ↑ that opened it: the field has no use for it.
-          if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key === "ArrowUp")) {
+          // Escape, or the arrow keys that opened it (Ctrl/⌘ Shift ↑ or ↓, Alt ↓): the field has no use for them.
+          const arrow = e.key === "ArrowUp" || e.key === "ArrowDown";
+          const opener =
+            ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && arrow) ||
+            (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowDown");
+          if (e.key === "Escape" || opener) {
             e.preventDefault();
             e.stopPropagation();
             props.onClose();
