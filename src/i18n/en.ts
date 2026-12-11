@@ -401,7 +401,7 @@ export const en: Messages = {
   "tree.up": "Up to the repository outside",
   "tree.placeholder": "Search repositories in the tree",
   "tree.none": "No matching repositories",
-  "tree.keys": "↑↓ move · ←→ fold · Enter go · Backspace to the one around",
+  "tree.keys": "↑↓ move · ←→ fold · Enter go · {up} to the one around",
   "norepo.title": "This folder isn't managed by Git yet",
   "norepo.lead": "You can edit and search files in Edit mode. To keep a history of changes and sync with a remote, make it a Git repository.",
   "norepo.init": "Make a Git repository",
