@@ -5,6 +5,7 @@ import { api, type FileChangeDto } from "../api";
 import { contentLang, formatNumber, formatTime, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { stableKey } from "./stableKey";
+import Icon, { refIcon } from "./Icon";
 
 interface Props {
   session: number;
@@ -89,7 +90,10 @@ export default function DetailPanel(props: Props) {
               <h2 lang={contentLang()}>{subject()}</h2>
               <Show when={d().refs.length > 0}>
                 <p class="badges">
-                  <For each={d().refs}>{(r) => <span class={`badge badge-${r.kind}`} title={r.worktree ?? undefined}>{r.name}</span>}</For>
+                  <For each={d().refs}>{(r) => <span class={`badge badge-${r.kind}`} title={r.worktree ?? undefined}>
+                        <Icon name={refIcon(r.kind)} size={11} />
+                        {r.name}
+                      </span>}</For>
                 </p>
               </Show>
               <Show when={body()}>
