@@ -293,6 +293,15 @@ pub(crate) fn handle(manager: &Manager, command: &str, input: &Value) -> Option<
             let dir = PathBuf::from(&i.dir);
             if dir.is_dir() { json(scan(&dir)) } else { Err(ApiError::new("not-found", format!("no such folder: {}", i.dir))) }
         }),
+        // Repositories inside a folder that isn't open, relative to it, as the open one's own are looked for: the
+        // repository tree reads one when a folder in it is unfolded.
+        "nested_scan" => parse::<Dir>(input).and_then(|i| {
+            let dir = PathBuf::from(&i.dir);
+            if !dir.is_dir() {
+                return Err(ApiError::new("not-found", format!("no such folder: {}", i.dir)));
+            }
+            json(crate::nested::own_repos(&crate::edit::real(&dir), &std::collections::HashSet::new()))
+        }),
         "repo_clone" => parse::<CloneIn>(input).and_then(|i| clone(manager, &i.url, &i.dir)),
         "repo_clone_cancel" => {
             let job = manager.clone_job.lock().unwrap_or_else(|e| e.into_inner()).clone();

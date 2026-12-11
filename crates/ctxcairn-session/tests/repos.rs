@@ -97,6 +97,21 @@ fn badges_are_read_without_opening_a_session() {
 }
 
 #[test]
+fn a_folder_not_open_lists_its_repositories_relative_to_it_without_a_session() {
+    let root = std::env::temp_dir().join(format!("ctxcairn-nested-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in ["one/.git", "group/two/.git", "group/two/inner/.git", "plain/sub", "node_modules/three/.git"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let manager = Manager::new(|_| {});
+    let found = dispatch(&manager, "nested_scan", json!({ "dir": root })).unwrap();
+    assert_eq!(found, json!(["group/two", "one"]));
+    assert!(dispatch(&manager, "open_sessions", json!({})).unwrap().as_array().unwrap().is_empty(), "no sessions are opened");
+    assert_eq!(dispatch(&manager, "nested_scan", json!({ "dir": root.join("nope") })).unwrap_err().code, "not-found");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn scanning_a_folder_finds_repositories_but_does_not_look_inside_them() {
     let root = std::env::temp_dir().join(format!("ctxcairn-scan-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

@@ -14,6 +14,7 @@ import DetailPanel from "./ui/DetailPanel";
 import CommitDiff from "./ui/CommitDiff";
 import DiffView from "./ui/DiffView";
 import NestedRepos from "./ui/NestedRepos";
+import RepoTree, { rememberNested, type TreeStep } from "./ui/RepoTree";
 import NoRepo from "./ui/NoRepo";
 import InitRepo from "./ui/InitRepo";
 import NewFolder from "./ui/NewFolder";
@@ -209,6 +210,8 @@ export default function App() {
   const [initFor, setInitFor] = createSignal<string>();
   const [newFolder, setNewFolder] = createSignal(false);
   const [showKeys, setShowKeys] = createSignal(false);
+  /// The repository tree: the folder gone into from and the repositories inside, to move between.
+  const [showTree, setShowTree] = createSignal(false);
   const [showBranches, setShowBranches] = createSignal(false);
   // Time taken to open (switch to) the repository. Shown in the bottom bar.
   const [switchMs, setSwitchMs] = createSignal(0);
@@ -522,28 +525,15 @@ export default function App() {
     await open(target.path, { register: false, trail: before.slice(0, at) });
   }
 
-  /// The menu of the "Repositories inside" button: back out along the trail, or into one inside.
-  async function nestedMenu(event: MouseEvent) {
-    const s = summary();
-    if (!s) return;
-    const found = (await api.nestedList(s.session).catch(() => [])).filter((n) => n.kind !== "worktree");
-    const usable = found.filter((n) => n.kind !== "submodule-missing");
-    const join = (rel: string) => `${s.path.replace(/[\\/]+$/, "")}/${rel}`;
-    const heads = await api.repoHeads(usable.map((n) => join(n.path))).catch(() => []);
-    if (summary()?.session !== s.session) return;
-    const items: (MenuItem | null)[] = [];
-    trail().forEach((step, i) => items.unshift({ label: t("nested.back", { name: step.name }), run: () => void backTo(i) }));
-    if (items.length > 0) items.push(null);
-    for (const n of found) {
-      const b = heads[usable.indexOf(n)];
-      const detail = n.kind === "submodule-missing" ? t("folder.submoduleMissing") : [n.kind === "submodule" ? t("work.submodule") : "", b?.branch || b?.head || ""].filter(Boolean).join(" · ");
-      items.push({ label: detail ? `${n.path}  —  ${detail}` : n.path, disabled: n.kind === "submodule-missing", run: () => void openNested(n.path) });
-    }
-    if (found.length === 0) items.push({ label: t("nested.none"), disabled: true, run: () => {} });
-    if (!settings.repos.some((r) => r.path === s.path || r.path === s.main)) {
-      items.push(null, { label: t("nested.registerThis"), run: () => registerRepo(s.linked && s.main ? s.main : s.path) });
-    }
-    openMenu(event, items);
+  /// Opens a repository in the repository tree, with the way back out it came by.
+  async function goTree(path: string, steps: TreeStep[]) {
+    await open(path, { register: false, trail: steps });
+  }
+
+  /// Up to the repository (or folder) this one was gone into from.
+  function goUp() {
+    const steps = trail();
+    if (steps.length > 0 && !busy()) void backTo(steps.length - 1);
   }
 
   /// What the changes list shows for a repository of its own inside this one: it has no diff, only ways out.
@@ -629,7 +619,9 @@ export default function App() {
     const s = summary();
     if (!s) return setNestedCount(0);
     const found = await api.nestedList(s.session).catch(() => []);
-    if (summary()?.session === s.session) setNestedCount(found.filter((n) => n.kind !== "worktree").length);
+    if (summary()?.session !== s.session) return;
+    rememberNested(s.path, found);
+    setNestedCount(found.filter((n) => n.kind !== "worktree").length);
   }
 
   /// Opens a repository, worktree, or a folder git doesn't manage. Returns whether it opened.
@@ -1537,6 +1529,8 @@ export default function App() {
     { title: "cmd.diffMode", icon: "columns", run: () => setSettings("diffMode", (m) => (m === "unified" ? "split" : "unified")) },
     { title: "cmd.settings", icon: "gear", run: () => (refreshRemembered(), setShowSettings(true)) },
     { title: "keys.title", icon: "keys", run: () => setShowKeys(true) },
+    { title: "tree.title", icon: "repo", run: () => summary() && !busy() && (nestedCount() > 0 || trail().length > 0) && setShowTree(true) },
+    { title: "tree.up", icon: "repo", run: goUp },
     { title: "branch.switchTitle", icon: "branch", run: () => !switchBlocked() && setShowBranches(true) },
     ...MODES.map((m) => ({ title: m.command, icon: (m.id === "git" ? "branch" : "editor") as IconName, run: () => setSettings("mode", m.id) })),
     { title: "cmd.themeSystem", icon: "monitor", run: () => setSettings("theme", "system") },
@@ -1693,6 +1687,7 @@ export default function App() {
           if (confirming()) setConfirming(undefined);
           else if (searchHelp()) setSearchHelp(undefined);
           else if (palette()) setPalette(false);
+          else if (showTree()) setShowTree(false);
           else if (showKeys()) setShowKeys(false);
           else if (showHistory()) setShowHistory(false);
           else if (showSettings()) setShowSettings(false);
@@ -1710,6 +1705,9 @@ export default function App() {
           e.preventDefault();
         } else if (showSettings() && !confirming() && mod && (e.key === "," || e.code === "Comma")) {
           setShowSettings(false);
+          e.preventDefault();
+        } else if (showTree() && !confirming() && mod && e.shiftKey && key === "o") {
+          setShowTree(false);
           e.preventDefault();
         } else if (showRepos() && !confirming() && mod && !e.shiftKey && !e.altKey && (key === "o" || (key === "p" && settings.mode === "git"))) {
           if (!reposBusy()) setShowRepos(false);
@@ -1810,6 +1808,14 @@ export default function App() {
         // Save even when focus is outside the editor. Also keeps the browser's "Save Page" from appearing anywhere in the app.
         if (settings.mode === "edit") edit?.save();
         if (settings.mode === "edit" || isTauri) e.preventDefault();
+      } else if (mod && e.shiftKey && key === "o") {
+        // The repository tree: the folder around and the repositories inside, to go into one or back out.
+        if (summary() && !busy() && (nestedCount() > 0 || trail().length > 0)) setShowTree(true);
+        e.preventDefault();
+      } else if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === "ArrowUp" && !isEditableTarget(e.target)) {
+        // Up to the repository this one was gone into from, as a file browser goes up a folder.
+        goUp();
+        e.preventDefault();
       } else if (mod && !e.shiftKey && (shortcutKey(e) === "o" || (shortcutKey(e) === "p" && settings.mode === "git"))) {
         // Quick repository switch. In edit mode Ctrl/⌘ P is quick file open, so P is taken only in Git mode (O works anywhere).
         setShowRepos((v) => !v);
@@ -1968,9 +1974,10 @@ export default function App() {
           type="button"
           class="secondary nested-button"
           disabled={busy() || !summary() || (nestedCount() === 0 && trail().length === 0)}
-          title={t("nested.buttonTip")}
+          title={withKey(t("nested.buttonTip"), "repoTree")}
           aria-label={t("nested.button")}
-          onClick={(e) => void nestedMenu(e)}
+          {...shortcutAttrs("repoTree")}
+          onClick={() => setShowTree(true)}
         >
           <Icon name="repo" />
           <Show when={trail().length > 0} fallback={<span class="dim">{nestedCount() > 0 ? formatNumber(nestedCount()) : ""}</span>}>
@@ -2733,6 +2740,21 @@ export default function App() {
 
       <Show when={palette()}>
         <Palette commands={commands} onClose={() => setPalette(false)} />
+      </Show>
+      <Show when={showTree() && summary()}>
+        {(s) => (
+          <RepoTree
+            chain={[...trail(), { path: s().path, name: s().name }]}
+            session={s().session}
+            onGo={(path, steps) => void goTree(path, steps)}
+            onRegister={
+              settings.repos.some((r) => r.path === s().path || r.path === s().main)
+                ? undefined
+                : () => registerRepo(s().linked && s().main ? s().main! : s().path)
+            }
+            onClose={() => setShowTree(false)}
+          />
+        )}
       </Show>
       <Show when={menu()}>{(request) => <ContextMenu request={request()} onClose={() => setMenu(undefined)} />}</Show>
       <Show when={showBranches() && branches() && summary()}>

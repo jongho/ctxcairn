@@ -8,6 +8,7 @@ import type { WorktreeCreateRequest } from "./WorktreeCreate";
 import { type MessageKey, t } from "../i18n";
 import { copyText, type MenuItem } from "./ContextMenu";
 import Icon from "./Icon";
+import { setSettings, settings } from "../settings";
 
 export interface BranchActions {
   create: (name: string, doSwitch: boolean) => void;
@@ -130,6 +131,26 @@ export default function Sidebar(props: Props) {
     if (local && !local.current && !local.worktree) return props.worktreeActions.create({ mode: "existing", branch: local.name });
     props.worktreeActions.create({ mode: "new", start: ref.fullName, startLabel: ref.name, newName: local ? "" : short, track: true });
   }
+
+  /// A group folded to its title. A search opens every group, so what it finds is seen.
+  const folded = (kind: string) => settings.foldedRefs.includes(kind) && !pattern().trim();
+  const fold = (kind: string) =>
+    setSettings("foldedRefs", (now) => (now.includes(kind) ? now.filter((k) => k !== kind) : [...now, kind]));
+  /// The group title as a button that folds the group, as a folder in a tree.
+  const FoldTitle = (p: { kind: string; title: MessageKey; count: number }) => (
+    <button
+      type="button"
+      class="section-title section-fold"
+      aria-expanded={!folded(p.kind)}
+      title={t(folded(p.kind) ? "refs.unfold" : "refs.fold")}
+      onClick={() => fold(p.kind)}
+    >
+      <span class="fold-mark" aria-hidden="true">
+        {folded(p.kind) ? "▸" : "▾"}
+      </span>
+      {t(p.title)} <span class="dim">{p.count}</span>
+    </button>
+  );
 
   function toggle(ref: RefDto) {
     const now = new Set(hidden());
@@ -279,9 +300,7 @@ export default function Sidebar(props: Props) {
               <Show when={refs().length > 0}>
                 <section>
                   <h3>
-                    <span class="section-title">
-                      {t(group.title)} <span class="dim">{refs().length}</span>
-                    </span>
+                    <FoldTitle kind={group.kind} title={group.title} count={refs().length} />
                     <span class="spacer" />
                     <button
                       type="button"
@@ -301,6 +320,7 @@ export default function Sidebar(props: Props) {
                       {hiddenHere().length ? t("refs.showAllCount", { count: hiddenHere().length }) : t("refs.showAll")}
                     </button>
                   </h3>
+                  <Show when={!folded(group.kind)}>
                   <ul>
                     <For each={refs()}>
                       {(ref) => (
@@ -424,6 +444,7 @@ export default function Sidebar(props: Props) {
                       )}
                     </For>
                   </ul>
+                  </Show>
                 </section>
               </Show>
             );
@@ -432,15 +453,14 @@ export default function Sidebar(props: Props) {
         <Show when={(props.worktrees.length > 1 || props.worktrees.some((wt) => wt.bare)) && worktreesShown().length > 0}>
           <section class="worktrees">
             <h3 class="group-head">
-              <span>
-                {t("refs.worktrees")} <span class="dim">{worktreesShown().length}</span>
-              </span>
+              <FoldTitle kind="worktree" title="refs.worktrees" count={worktreesShown().length} />
               <Show when={props.branches}>
                 <button class="icon" title={t("worktree.new")} aria-label={t("worktree.new")} onClick={() => props.worktreeActions.create({ mode: "new" })}>
                   +
                 </button>
               </Show>
             </h3>
+            <Show when={!folded("worktree")}>
             <ul>
               <For each={worktreesShown()}>
                 {(wt) => {
@@ -528,6 +548,7 @@ export default function Sidebar(props: Props) {
                 }}
               </For>
             </ul>
+            </Show>
           </section>
         </Show>
       </div>
