@@ -5,7 +5,7 @@ import { api, type FileChangeDto } from "../api";
 import { contentLang, formatNumber, formatTime, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { stableKey } from "./stableKey";
-import Icon, { refIcon } from "./Icon";
+import Icon, { badges, refIcon } from "./Icon";
 
 interface Props {
   session: number;
@@ -90,8 +90,9 @@ export default function DetailPanel(props: Props) {
               <h2 lang={contentLang()}>{subject()}</h2>
               <Show when={d().refs.length > 0}>
                 <p class="badges">
-                  <For each={d().refs}>{(r) => <span class={`badge badge-${r.kind}`} title={r.worktree ?? undefined}>
+                  <For each={badges(d().refs)}>{({ ref: r, inWorktree }) => <span class={`badge badge-${r.kind}`} title={r.worktree && inWorktree ? t("branch.inWorktree", { path: r.worktree }) : (r.worktree ?? undefined)}>
                         <Icon name={refIcon(r.kind)} size={11} />
+                        {inWorktree && <Icon name="repo" size={11} />}
                         {r.name}
                       </span>}</For>
                 </p>
