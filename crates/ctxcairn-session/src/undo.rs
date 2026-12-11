@@ -55,7 +55,7 @@ fn plan(op: &Operation) -> Result<Plan, &'static str> {
             old(op.index_before.is_some() && op.index_after.is_some())?;
             if op.index_before == op.index_after { Err("nothing") } else { Ok(Plan::Index) }
         }
-        "commit" | "amend" => {
+        "commit" | "amend" | "patch-commit" => {
             old(op.index_after.is_some() && op.head_after.is_some())?;
             if op.head_before == op.head_after { Err("nothing") } else { Ok(Plan::Commit) }
         }
@@ -75,6 +75,8 @@ fn plan(op: &Operation) -> Result<Plan, &'static str> {
         }
         // Content discarded from the working folder isn't kept anywhere.
         "discard" | "discard-lines" => Err("discard"),
+        // What a patch changed in the working folder isn't kept anywhere either. Discarding the changes takes it back.
+        "patch-apply" | "patch-apply-index" => Err("patch"),
         // What was pushed stays on the remote even if undone here.
         "push" => Err("pushed-out"),
         "fetch" | "merge-abort" | "rebase-abort" | "cherry-pick-abort" | "revert-abort" => Err("nothing"),

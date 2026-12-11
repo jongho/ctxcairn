@@ -60,6 +60,8 @@ interface Props {
   onSelect: (row: Row | undefined, restored: boolean) => void;
   /** Right-clicked on a row. Called after that row is selected. */
   onContext?: (row: Row, event: MouseEvent) => void;
+  /** Double-clicked a row, or pressed Enter on the selected one. `at` is where a menu for it would open. */
+  onActivate?: (row: Row, at: { x: number; y: number }) => void;
   onDrawMs: (ms: number) => void;
   handle: (h: GraphHandle) => void;
 }
@@ -527,7 +529,10 @@ export default function GraphCanvas(props: Props) {
     const page = Math.max(1, Math.floor(height / ROW_H) - 1);
     const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
     if (e.key in moves) select((selected < 0 ? Math.floor(scroller.scrollTop / ROW_H) - 1 : selected) + moves[e.key]);
-    else if (e.key === "Home") select(0);
+    else if (e.key === "Enter" && selected >= 0 && rowAt(selected)) {
+      const box = scroller.getBoundingClientRect();
+      props.onActivate?.(rowAt(selected)!, { x: box.left + graphW() + 24, y: box.top + (selected + 1) * ROW_H - scroller.scrollTop });
+    } else if (e.key === "Home") select(0);
     else if (e.key === "End") select((props.summary.rows ?? 0) - 1);
     else return;
     e.preventDefault();
@@ -573,6 +578,13 @@ export default function GraphCanvas(props: Props) {
       onClick={(e) => {
         const y = e.clientY - scroller.getBoundingClientRect().top + scroller.scrollTop;
         select(Math.floor(y / ROW_H), "keep");
+      }}
+      onDblClick={(e) => {
+        const y = e.clientY - scroller.getBoundingClientRect().top + scroller.scrollTop;
+        const index = Math.floor(y / ROW_H);
+        const row = rowAt(index);
+        if (!row || index >= (props.summary.rows ?? 0)) return;
+        props.onActivate?.(row, { x: e.clientX, y: e.clientY });
       }}
       onContextMenu={(e) => {
         const y = e.clientY - scroller.getBoundingClientRect().top + scroller.scrollTop;

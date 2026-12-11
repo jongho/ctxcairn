@@ -14,6 +14,9 @@ const KINDS: Record<string, MessageKey> = {
   "unstage-lines": "opkind.unstageLines",
   "discard-lines": "opkind.discardLines",
   commit: "opkind.commit",
+  "patch-apply": "opkind.patchApply",
+  "patch-apply-index": "opkind.patchApplyIndex",
+  "patch-commit": "opkind.patchCommit",
   amend: "opkind.amend",
   "branch-create": "opkind.branchCreate",
   "branch-switch": "opkind.branchSwitch",
@@ -61,6 +64,7 @@ const REASONS: Record<string, MessageKey> = {
   file: "undo.reason.file",
   worktree: "undo.reason.worktree",
   init: "undo.reason.init",
+  patch: "undo.reason.patch",
 };
 
 /// Operation kind in human-readable words. Unknown kinds are shown as written.

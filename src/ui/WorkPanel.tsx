@@ -1,7 +1,7 @@
 // Working changes — unstaged, staged, and the commit message.
 
 import { createEffect, createSignal, For, on, Show } from "solid-js";
-import { api, type WorkEntry, type WorkStatus } from "../api";
+import { api, type PatchOf, type WorkEntry, type WorkStatus } from "../api";
 import { formatNumber, type MessageKey, t } from "../i18n";
 import type { ConfirmRequest } from "./Confirm";
 import { copyText, type MenuItem } from "./ContextMenu";
@@ -30,6 +30,10 @@ interface Props {
   onOpenNested?: (path: string) => void;
   /// A repository inside was added to `.gitignore`: lists of them show it as ignored now.
   onNestedIgnored?: () => void;
+  /// Context menu items making a patch, for an entry or a whole list.
+  patchItems?: (of: PatchOf) => MenuItem[];
+  /// Opens the dialog applying a patch to the working folder.
+  onApplyPatch?: () => void;
 }
 
 /// A submodule with changes in the working folder: discarding them would change the submodule's own repository.
@@ -157,7 +161,21 @@ export default function WorkPanel(props: Props) {
         });
       }
     }
+    // A conflict has its own screen, and a repository inside has no patch.
+    if (props.patchItems && entry.code !== "U" && !entry.nestedRepo) items.push(null, ...props.patchItems({ kind: "work", staged, paths: [entry.path] }));
     items.push(null, { label: t("menu.copyPath"), run: () => copyText(entry.path) });
+    props.menu(event, items);
+  }
+
+  /// Context menu for a list's header or empty space: a patch of all of it, and applying one.
+  function listMenu(event: MouseEvent, staged: boolean) {
+    if ((event.target as HTMLElement).closest(".work-row")) return;
+    const items: (MenuItem | null)[] = [];
+    const any = staged ? props.status.staged.length > 0 : props.status.unstaged.length + props.status.untracked.length > 0;
+    if (props.patchItems) items.push(...props.patchItems({ kind: "work", staged }).map((i) => ({ ...i, disabled: !any })));
+    if (props.onApplyPatch) items.push(null, { label: t("patch.applyCmd"), disabled: busy(), run: () => props.onApplyPatch?.() });
+    if (items.length === 0) return;
+    event.preventDefault();
     props.menu(event, items);
   }
 
@@ -216,7 +234,7 @@ export default function WorkPanel(props: Props) {
 
   return (
     <aside class="detail work">
-      <section class="files">
+      <section class="files" onContextMenu={(e) => listMenu(e, false)}>
         <header>
           <h3>{t("work.unstaged", { count: formatNumber(pendingTotal()) })}</h3>
           <button class="quiet" disabled={busy() || stageable().length === 0} onClick={() => void stageAll()}>
@@ -230,7 +248,7 @@ export default function WorkPanel(props: Props) {
           <div class="notice">{t("work.more", { total: formatNumber(pendingTotal()), shown: formatNumber(pending().length) })}</div>
         </Show>
       </section>
-      <section class="files">
+      <section class="files" onContextMenu={(e) => listMenu(e, true)}>
         <header>
           <h3>{t("work.staged", { count: formatNumber(props.status.stagedTotal) })}</h3>
           <button

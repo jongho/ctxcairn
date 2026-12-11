@@ -51,6 +51,10 @@ Shown in light or dark to match your GitHub theme.
   Commit data of large repositories is cached in the app's cache folder (never inside the repository), so reopening is faster.
 - Commit details, diff viewer (inline and side-by-side, syntax highlighting), and file viewer.
 - Staging by file, hunk, or line; commit and amend.
+- Patches: copy or save what any diff shows as a patch (a commit in `format-patch` form, a file, or working changes),
+  and apply one — picked, pasted, or dropped on the window — to the working folder, to it and staged, or as the
+  commits it was made from (`git am`).
+- Double-click a commit (or press Enter) to switch to its branch; with several branches on it, a menu asks which.
 - Create, switch, rename, and delete branches; fetch, pull, and push. The branch, remote, tag, and worktree lists fold
   to their title.
 - Worktrees: create, open, lock/unlock, prune, repair, and remove them, and see in the graph and branch lists what
