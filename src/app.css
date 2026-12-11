@@ -368,6 +368,14 @@ button.link:active:not(:disabled),
   outline-offset: 1px;
 }
 
+/* The button a dialog focuses as it opens shows it even when the dialog was opened with the mouse: it is what Enter presses. */
+[role="dialog"] [data-autofocus]:focus,
+[role="alertdialog"] [data-autofocus]:focus,
+.dialog [data-autofocus]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .segmented {
   display: inline-flex;
   border: 1px solid var(--border);
@@ -2060,6 +2068,18 @@ button.small-button {
 
 .work-row {
   padding: 0 4px 0 0;
+  /* Shift+click picks a range of rows; it shouldn't select their text too. */
+  user-select: none;
+}
+
+/* Over a list while several of its rows are picked. */
+.work-picked {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
 }
 
 .work-open {
