@@ -6,7 +6,7 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { t } from "../i18n";
 import { settings } from "../settings";
-import { GROUPS, mac, SHORTCUTS, type ShortcutId } from "../shortcuts";
+import { GROUPS, keyText, mac, SHORTCUTS, type ShortcutId } from "../shortcuts";
 
 const HOLD_MS = 500;
 
@@ -154,7 +154,7 @@ export default function ShortcutHints() {
                 <div class="shortcut-row">
                   <span>{t(SHORTCUTS[id].label)}</span>
                   <span class="shortcut-keys">
-                    <For each={SHORTCUTS[id].keys}>{(key) => <kbd>{key}</kbd>}</For>
+                    <For each={SHORTCUTS[id].keys}>{(key) => <kbd>{keyText(key)}</kbd>}</For>
                   </span>
                 </div>
               )}
