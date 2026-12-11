@@ -1126,6 +1126,15 @@ export const ko = {
   "opkind.patchApplyIndex": "패치 적용 (스테이징)",
   "opkind.patchCommit": "패치를 커밋으로 적용",
   "undo.reason.patch": "패치로 바뀐 내용은 따로 보관하지 않습니다. 되돌리려면 변경을 버리세요",
+  "nav.mergeBase": "{name}와(과) 갈라진 지점으로 이동",
+  "nav.olderFork": "이전 갈림길로 이동",
+  "nav.newerFork": "다음 갈림길로 이동",
+  "nav.noMergeBase": "현재 브랜치와 공통인 커밋을 아직 찾지 못했습니다.",
+  "nav.inCurrent": "이 커밋은 이미 현재 브랜치에 들어 있습니다.",
+  "nav.noOlderFork": "이 줄기에서 더 이전 갈림길이 없습니다.",
+  "nav.noNewerFork": "이 줄기에서 더 다음 갈림길이 없습니다.",
+  "nav.notShown": "{id}는 검색이나 숨긴 브랜치 때문에 그래프에 보이지 않습니다.",
+  "keys.graphFork": "이전·다음 갈림길로 이동",
 } as const;
 
 export type MessageKey = keyof typeof ko;

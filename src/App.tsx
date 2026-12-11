@@ -1511,6 +1511,46 @@ export default function App() {
   };
   const canStep = () => (searchMode() === "narrow" ? narrowing() && (summary()?.rows ?? 0) > 0 : hits().length > 0);
 
+  /// To the commit HEAD and `id` share last: where the two lines of history part.
+  async function goMergeBase(id: string) {
+    const s = summary();
+    if (!s) return;
+    try {
+      const base = await api.mergeBase(s.session, id);
+      if (!base) return say(t("nav.noMergeBase"));
+      if (base === id) say(t("nav.inCurrent"));
+      await jumpOrSay(base);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  /// To the nearest commit along `id`'s line where history parts: older (down the graph) or newer.
+  async function goFork(id: string, older: boolean) {
+    const s = summary();
+    if (!s) return;
+    try {
+      const at = await api.fork(s.session, id, older);
+      if (!at) return say(t(older ? "nav.noOlderFork" : "nav.noNewerFork"));
+      await jumpOrSay(at);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  /// The name for HEAD in menus: its branch, or HEAD when detached.
+  const headName = () => branches()?.branches.find((b) => b.current)?.name ?? "HEAD";
+
+  async function jumpOrSay(commit: string) {
+    const s = summary();
+    if (!s) return;
+    const located = await api.locate(s.session, [commit]).catch(() => undefined);
+    const row = located?.rows[0];
+    // Found, but left out of the graph by the search or the hidden refs.
+    if (row == null) return say(t("nav.notShown", { id: commit.slice(0, 8) }));
+    graph?.select(row, "center");
+  }
+
   async function jump(commit: string) {
     const s = summary();
     if (!s) return;
@@ -2498,6 +2538,7 @@ export default function App() {
                     actions={branchActions}
                     onHidden={(hidden) => void applyView(hidden, s().filter)}
                     onJump={jump}
+                    mergeBase={{ name: headName(), go: (id) => void goMergeBase(id) }}
                     menu={openMenu}
                     handle={(h) => (sidebar = h)}
                   />
@@ -2637,6 +2678,7 @@ export default function App() {
                         onDrawMs={setDrawMs}
                         handle={(h) => (graph = h)}
                         onActivate={(row, at) => activateRow(row, at)}
+                        onFork={(row, older) => void goFork(row.id, older)}
                         onContext={(row, event) =>
                           openMenu(event, [
                             // Switch straight to a branch on this commit.
@@ -2647,6 +2689,10 @@ export default function App() {
                               disabled: !branches(),
                               run: () => worktreeActions.create({ mode: "new", start: row.id, startLabel: row.id.slice(0, 8) }),
                             },
+                            null,
+                            { label: t("nav.mergeBase", { name: headName() }), disabled: row.head, run: () => void goMergeBase(row.id) },
+                            { label: withKey(t("nav.olderFork"), "graphFork", 0), run: () => void goFork(row.id, true) },
+                            { label: withKey(t("nav.newerFork"), "graphFork", 1), run: () => void goFork(row.id, false) },
                             null,
                             ...patchItems({ kind: "commit", id: row.id }),
                             null,

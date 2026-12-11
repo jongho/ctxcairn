@@ -44,6 +44,7 @@ export const SHORTCUTS = {
   commit: { keys: [`${MOD}Enter`], label: "work.commit" },
   graphMove: { keys: ["↑", "↓", "PageUp", "PageDown", "Home", "End"], label: "keys.graphMove" },
   graphSwitch: { keys: ["Enter"], label: "keys.graphSwitch" },
+  graphFork: { keys: [`${ALT}↓`, `${ALT}↑`], aria: ["Alt+ArrowDown", "Alt+ArrowUp"], label: "keys.graphFork" },
   quickOpen: { keys: [`${MOD}P`], aria: [`${ARIA_MOD}+P`], label: "cmd.quickOpen" },
   findInFiles: { keys: [`${MOD}${SHIFT}F`], aria: [`${ARIA_MOD}+Shift+F`], label: "cmd.findInFiles" },
   explorer: { keys: [`${MOD}${SHIFT}E`], aria: [`${ARIA_MOD}+Shift+E`], label: "keys.explorer" },
@@ -70,7 +71,7 @@ export const GROUPS: { group: ShortcutGroup; title: MessageKey; ids: ShortcutId[
     title: "keys.general",
     ids: ["palette", "openRepo", "settings", "closeWindow", "modeGit", "modeEdit", "sidebar", "repoTree", "repoUp", "undo", "redo", "zoom", "escape"],
   },
-  { group: "git", title: "keys.git", ids: ["search", "gitOpen", "work", "commit", "graphMove", "graphSwitch"] },
+  { group: "git", title: "keys.git", ids: ["search", "gitOpen", "work", "commit", "graphMove", "graphSwitch", "graphFork"] },
   {
     group: "edit",
     title: "keys.edit",
