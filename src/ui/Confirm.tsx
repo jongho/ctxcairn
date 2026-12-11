@@ -18,11 +18,17 @@ export interface ConfirmRequest {
   safe?: boolean;
   /** Informational dialog with a single dismiss button (no Cancel beside it). */
   single?: boolean;
+  /**
+   * Which button has the keyboard as the dialog opens, so Enter presses it. Defaults to Cancel for an irreversible
+   * action, so a habitual Enter does no harm, and to the action button for a safe one or a notice.
+   */
+  focus?: "cancel" | "ok";
   run: () => void;
 }
 
 export default function Confirm(props: { request: ConfirmRequest; onClose: () => void }): JSX.Element {
   const shown = () => (props.request.items ?? []).slice(0, 12);
+  const focusOk = () => props.request.single || (props.request.focus ?? (props.request.safe ? "ok" : "cancel")) === "ok";
   return (
     <div class="overlay" onClick={props.onClose}>
       <div
@@ -54,7 +60,7 @@ export default function Confirm(props: { request: ConfirmRequest; onClose: () =>
         </Show>
         <div class="row end">
           <Show when={!props.request.single}>
-            <button type="button" class="secondary" onClick={props.onClose}>
+            <button type="button" class="secondary" data-autofocus={focusOk() ? undefined : ""} onClick={props.onClose}>
               {t("confirm.cancel")}
             </button>
           </Show>
@@ -74,6 +80,7 @@ export default function Confirm(props: { request: ConfirmRequest; onClose: () =>
           </Show>
           <button
             classList={{ danger: !props.request.safe }}
+            data-autofocus={focusOk() ? "" : undefined}
             onClick={() => {
               // Closing the dialog drops the request. Capture what to do first, then close.
               const run = props.request.run;
