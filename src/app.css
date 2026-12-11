@@ -1047,7 +1047,10 @@ code {
 }
 
 .badge {
-  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px 0 5px;
   font: var(--mono-w) 11px/18px var(--mono);
   color: var(--badge-fg);
   border-radius: 4px;

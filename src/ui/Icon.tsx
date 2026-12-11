@@ -8,6 +8,10 @@ type Shape = { d: string; fill?: boolean } | { circle: [number, number, number];
 const PATHS = {
   /** Branch — a forking limb. */
   branch: [{ circle: [4.5, 3.5, 1.7] }, { circle: [4.5, 12.5, 1.7] }, { circle: [11.5, 5.5, 1.7] }, { d: "M4.5 5.2v5.6M11.5 7.2c0 2.9-7 1.5-7 3.6" }],
+  /** Tag — a label with a hole. */
+  tag: [{ d: "M2 2.6v4.6l6.6 6.6a.9.9 0 0 0 1.3 0l3.9-3.9a.9.9 0 0 0 0-1.3L7.2 2H2.6a.6.6 0 0 0-.6.6z" }, { circle: [5, 5, 1.1] }],
+  /** Remote — a cloud. */
+  cloud: [{ d: "M4.6 12.6a3 3 0 0 1-.4-6 4.2 4.2 0 0 1 8.1 1.1 2.5 2.5 0 0 1-.2 4.9z" }],
   /** Repository — a folder. */
   repo: [{ d: "M1.8 4.2a1 1 0 0 1 1-1h3.1l1.4 1.5h5.9a1 1 0 0 1 1 1v6.6a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" }],
   /** General — three slider bars. */
@@ -95,6 +99,39 @@ export default function Icon(props: { name: IconName; size?: number }) {
       </For>
     </svg>
   );
+}
+
+/// The icon for a kind of ref: a local branch, a remote branch, a tag, or a worktree.
+export const refIcon = (kind: string): IconName =>
+  kind === "remote" ? "cloud" : kind === "tag" ? "tag" : kind === "worktree" ? "repo" : "branch";
+
+const paths = new Map<IconName, { path: Path2D; fill: boolean }[]>();
+
+/// Draws the icon on a canvas, `size` pixels square with its top left at (x, y).
+export function drawIcon(ctx: CanvasRenderingContext2D, name: IconName, x: number, y: number, size: number, color: string) {
+  let list = paths.get(name);
+  if (!list) {
+    list = (PATHS[name] as Shape[]).map((shape) => {
+      const path = new Path2D();
+      if ("circle" in shape) path.arc(shape.circle[0], shape.circle[1], shape.circle[2], 0, Math.PI * 2);
+      else path.addPath(new Path2D(shape.d));
+      return { path, fill: !!shape.fill };
+    });
+    paths.set(name, list);
+  }
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(size / 16, size / 16);
+  ctx.lineWidth = 1.4;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  for (const { path, fill } of list) {
+    if (fill) ctx.fill(path);
+    ctx.stroke(path);
+  }
+  ctx.restore();
 }
 
 /// Builds the same icon as a plain DOM element, for HTML that is filled in outside Solid (rendered Markdown).

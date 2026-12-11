@@ -13,6 +13,10 @@ import { contentLang, currentLanguage, formatTime } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { isDark } from "../theme";
 import { pixelRatio } from "../zoom";
+import { drawIcon, refIcon } from "./Icon";
+
+/** Ref badge icon size. */
+const ICON = 11;
 
 const ROW_H = 26;
 const LANE_W = 16;
@@ -285,14 +289,16 @@ export default function GraphCanvas(props: Props) {
       let x = textX;
       ctx.font = theme.mono;
       for (const ref of row.refs) {
-        const w = ctx.measureText(ref.name).width + 12;
+        // An icon as well as the color says which kind it is: branch, remote, tag or worktree.
+        const w = ctx.measureText(ref.name).width + 12 + ICON + 3;
         ctx.fillStyle =
           ref.kind === "branch" ? theme.branch : ref.kind === "remote" ? theme.remote : ref.kind === "worktree" ? theme.worktree : theme.tag;
         ctx.beginPath();
         ctx.roundRect(x, mid - 9, w, 18, 4);
         ctx.fill();
+        drawIcon(ctx, refIcon(ref.kind), x + 5, mid - ICON / 2, ICON, theme.badgeFg);
         ctx.fillStyle = theme.badgeFg;
-        ctx.fillText(ref.name, x + 6, mid + 0.5);
+        ctx.fillText(ref.name, x + 6 + ICON + 3, mid + 0.5);
         x += w + 6;
       }
       ctx.font = row.head ? theme.fontBold : theme.font;
