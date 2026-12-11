@@ -36,7 +36,7 @@ import WorktreeCreate, { type WorktreeCreateRequest } from "./ui/WorktreeCreate"
 import WorktreeRemove from "./ui/WorktreeRemove";
 import Shortcuts from "./ui/Shortcuts";
 import ShortcutHints from "./ui/ShortcutHints";
-import { keyOf, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
+import { keyOf, mac, shortcutAttrs, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
@@ -1670,6 +1670,17 @@ export default function App() {
         fail(e);
       }
     });
+    /// The keys that open the repository tree: Ctrl/⌘ Shift O, Alt/⌥ O, and Ctrl/⌘ Shift ↑. The last two are left to a
+    /// text field where it has a use for them: ⌥O types a letter on Mac (ø, or ó on Polish), and Ctrl/⌘ Shift ↑
+    /// selects up to the start.
+    const treeKey = (e: KeyboardEvent) => {
+      const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
+      if (mod && e.shiftKey && shortcutKey(e) === "o") return true;
+      const typing = isEditableTarget(e.target);
+      if (mod && e.shiftKey && e.key === "ArrowUp") return !typing;
+      // By place too: on Mac ⌥O reports the letter it types. Windows' AltGr comes with Ctrl, so it isn't this.
+      return e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === "o" || e.code === "KeyO") && !(mac && typing);
+    };
     const onKey = (e: KeyboardEvent) => {
       // With Alt the key is someone else's: ⌥⌘F is the editor's replace on Mac, and Windows reports AltGr, which types
       // characters (`@`, `}`, `ś`), as Ctrl+Alt.
@@ -1706,7 +1717,7 @@ export default function App() {
         } else if (showSettings() && !confirming() && mod && (e.key === "," || e.code === "Comma")) {
           setShowSettings(false);
           e.preventDefault();
-        } else if (showTree() && !confirming() && mod && e.shiftKey && key === "o") {
+        } else if (showTree() && !confirming() && treeKey(e)) {
           setShowTree(false);
           e.preventDefault();
         } else if (showRepos() && !confirming() && mod && !e.shiftKey && !e.altKey && (key === "o" || (key === "p" && settings.mode === "git"))) {
@@ -1808,7 +1819,7 @@ export default function App() {
         // Save even when focus is outside the editor. Also keeps the browser's "Save Page" from appearing anywhere in the app.
         if (settings.mode === "edit") edit?.save();
         if (settings.mode === "edit" || isTauri) e.preventDefault();
-      } else if (mod && e.shiftKey && key === "o") {
+      } else if (treeKey(e)) {
         // The repository tree: the folder around and the repositories inside, to go into one or back out.
         if (summary() && !busy() && (nestedCount() > 0 || trail().length > 0)) setShowTree(true);
         e.preventDefault();
