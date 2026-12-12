@@ -5320,6 +5320,13 @@ kbd {
   line-height: 1;
 }
 
+/* Icon only, square at the regular 28px. */
+.open-button {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
 .branch-button {
   max-width: 300px;
   white-space: nowrap;
