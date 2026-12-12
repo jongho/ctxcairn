@@ -88,7 +88,7 @@ export interface Settings {
   editTint: EditTint;
   /** Edit mode — text width of rendered Markdown. Narrow (readable line length), wide, or window width. */
   mdWidth: "narrow" | "wide" | "full";
-  /** Edit mode — colors of rendered Markdown (headings, tables, quotes). `plain` keeps them single-color. Every set
+  /** Edit mode — colors of rendered Markdown (headings, tables, quotes). `plain` keeps them single-color; `docs` is the default. Every set
    *  works in both light and dark: its colors are mixed with the theme's own text and background. */
   mdColors: MdColors;
   /** Edit mode — initial mode when opening a regular file. */
@@ -198,7 +198,7 @@ function load(): Settings {
     editBackground: "grid",
     editTint: "default",
     mdWidth: "narrow",
-    mdColors: "plain",
+    mdColors: "docs",
     defaultFileView: "edit",
     defaultMdView: "edit",
     editState: {},
