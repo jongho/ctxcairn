@@ -2252,6 +2252,18 @@ export default function App() {
             )}
           </For>
         </div>
+        {/* The Open window (Ctrl+O), next to what is open. */}
+        <button
+          type="button"
+          class="secondary tool-button open-button"
+          disabled={busy()}
+          title={withKey(t("cmd.open"), "openRepo")}
+          aria-label={t("cmd.open")}
+          {...shortcutAttrs("openRepo")}
+          onClick={() => setShowRepos(true)}
+        >
+          <Icon name="folderOpen" />
+        </button>
         {/* What is open: opens the Manage window on it. Inside another repository it shows the path from there and a
             subfolder icon, so being inside is plain without naming the outer one on the bar. */}
         <button
@@ -2259,7 +2271,7 @@ export default function App() {
           class="secondary repo-button"
           disabled={busy()}
           title={repoButtonTip()}
-          {...shortcutAttrs(summary() ? "manage" : "openRepo")}
+          {...(summary() ? shortcutAttrs("manage") : {})}
           onClick={() => (summary() ? setManage({ section: "current" }) : setShowRepos(true))}
         >
           <Icon name={trail().length > 0 ? "subfolder" : summary()?.linked ? "branch" : "repo"} />
