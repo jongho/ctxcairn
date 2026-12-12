@@ -2265,285 +2265,7 @@ button.danger-text {
   font-weight: var(--font-w-bold);
 }
 
-.dialog.repos {
-  width: min(860px, 94vw);
-  /* Slightly more padding and row height than the command palette, since rows carry badges. */
-  --dlg-pad: 14px;
-  gap: 10px;
-}
-
-.repos-search,
-.repos-path {
-  flex: 1;
-  min-width: 0;
-}
-
-/* The search box sits in a vertically stacked window, so with `flex: 1` its height shrinks. Pin the height. */
-.repos-search {
-  flex: none;
-  height: 32px;
-}
-
-.repos-current-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--chrome);
-  font-size: 12px;
-}
-
-.repos-current-info {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-}
-
-.repos-current-repo,
-.repos-current-wt {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-weight: var(--font-w-bold);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.repos-current-repo .icon {
-  color: var(--dim);
-}
-
-.repos-current-wt .icon {
-  color: color-mix(in srgb, var(--ref-worktree) 75%, var(--fg));
-}
-
-.repos-current-sep {
-  flex-shrink: 0;
-}
-
-.repos-current-info .repo-branch {
-  font: var(--mono-w) 11px var(--mono);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.repos-current-info .repo-path {
-  min-width: 0;
-  flex: 1;
-}
-
-.repos-new-wt {
-  flex-shrink: 0;
-}
-
-.repos-list {
-  max-height: 56vh;
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-
-.repos-list h3 {
-  margin: 0;
-  padding: 8px 10px 3px;
-  font: var(--mono-w-bold) 11px var(--mono);
-  color: var(--dim);
-}
-
-.repos-empty {
-  margin: 0;
-  padding: 18px 12px;
-  text-align: center;
-}
-
-.repo-entry.has-children:not(:last-child) {
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  padding-bottom: 3px;
-  margin-bottom: 2px;
-}
-
-.repo-row {
-  display: grid;
-  gap: 8px;
-  align-items: center;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.repo-row.is-repo {
-  grid-template-columns: 16px minmax(110px, 260px) minmax(0, 1fr) auto auto 22px;
-  padding: 6px 8px 6px 10px;
-}
-
-.repo-children {
-  position: relative;
-}
-
-.repo-row.is-worktree {
-  position: relative;
-  grid-template-columns: 16px minmax(110px, 234px) minmax(0, 1fr) auto;
-  padding: 4px 8px 4px 36px;
-}
-
-/* Tree branch connectors under the parent repository icon. */
-.repo-row.is-worktree::before {
-  content: "";
-  position: absolute;
-  left: 17px;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--border);
-}
-
-.repo-row.is-worktree:last-child::before {
-  bottom: 50%;
-}
-
-.repo-row.is-worktree::after {
-  content: "";
-  position: absolute;
-  left: 17px;
-  top: 50%;
-  width: 14px;
-  height: 1px;
-  background: var(--border);
-}
-
-.repo-row:hover {
-  background: var(--row-alt);
-}
-
-.repo-row.current {
-  background: color-mix(in srgb, var(--accent) 11%, transparent);
-}
-
-.repo-row.current:hover {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-}
-
-.repo-row.at {
-  background: var(--row-alt);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.repo-row.current.at {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-}
-
-.repo-row.current .repo-name {
-  color: var(--accent);
-}
-
-.repo-row.missing .repo-name {
-  color: var(--dim);
-  text-decoration: line-through;
-}
-
-.repo-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--dim);
-}
-
-.repo-row.current .repo-icon,
-.repo-row.has-active-child .repo-icon {
-  color: var(--accent);
-}
-
-.repo-icon.wt-icon {
-  color: color-mix(in srgb, var(--ref-worktree) 75%, var(--fg));
-}
-
-.repo-name-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.repo-name {
-  font-weight: var(--font-w-bold);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.repo-row.is-worktree .repo-name {
-  font-weight: var(--font-w-medium);
-}
-
-.repo-current-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: var(--font-w-bold);
-  line-height: 14px;
-  white-space: nowrap;
-  flex-shrink: 0;
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.repo-main-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 5px;
-  border-radius: 3px;
-  font-size: 10px;
-  font-weight: var(--font-w-medium);
-  line-height: 15px;
-  white-space: nowrap;
-  flex-shrink: 0;
-  color: var(--dim);
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
-}
-
-.repo-wt-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 5px;
-  border-radius: 3px;
-  font-size: 10px;
-  font-weight: var(--font-w-medium);
-  line-height: 15px;
-  white-space: nowrap;
-  flex-shrink: 0;
-  color: var(--badge-fg);
-  background: var(--ref-worktree);
-}
-
-.repo-lock {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.repo-path {
-  font-family: var(--mono);
-  font-weight: var(--mono-w);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.repo-badge {
-  display: flex;
-  gap: 6px;
-  font: var(--mono-w) 11px var(--mono);
-  white-space: nowrap;
-}
-
+/* Used by the sidebar's worktree rows too. */
 .repo-branch {
   color: var(--ref-branch);
 }
@@ -2552,47 +2274,647 @@ button.danger-text {
   color: var(--ref-tag);
 }
 
-.repo-gone {
-  color: var(--danger-fg);
+/* ── Open window ─────────────────────────────── */
+
+/* A window's close button in its title band: a regular 28px target, not a row's 20px one. */
+button.icon.head-close {
+  width: 28px;
+  height: 28px;
+  font-size: 16px;
 }
 
-.repo-remove,
-.repo-group {
-  height: auto;
-  padding: 0 4px;
+.dialog.palette.open-window {
+  width: min(620px, 92vw);
+}
+
+/* The title band. Typing turns it into the filter row in place, so the list below doesn't move. */
+.open-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 42px;
+  padding: 0 7px 0 14px;
+  background: var(--raised-head);
+  border-bottom: 1px solid var(--raised-border);
+}
+
+.open-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+}
+
+.open-head.filtering h2 {
+  visibility: hidden;
+}
+
+/* Always there and focused, so an input method can start in it; seen only once something is typed. */
+.dialog .open-filter {
+  position: absolute;
+  inset: 0 44px 0 14px;
+  justify-content: flex-start;
+  gap: 8px;
+  opacity: 0;
+}
+
+.open-head.filtering .open-filter {
+  opacity: 1;
+}
+
+.open-window .open-filter input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
   border: 0;
-  background: none;
+  background: transparent;
+  font-weight: var(--font-w-bold);
+  outline: none;
+}
+
+.open-filter-key {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.open-list {
+  max-height: 56vh;
+  overflow-y: auto;
+  padding: 4px 6px 6px;
+}
+
+.open-section {
+  padding: 8px 8px 3px;
+  font-size: 11px;
+  font-weight: var(--font-w-bold);
   color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.open-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
   cursor: pointer;
+}
+
+.open-row.on {
+  background: var(--selected);
+}
+
+.repo-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--dim);
+}
+
+.open-row.current .repo-icon {
+  color: var(--accent);
+}
+
+.repo-icon.wt-icon {
+  color: color-mix(in srgb, var(--ref-worktree) 75%, var(--fg));
+}
+
+.repo-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--font-w-bold);
+}
+
+.open-row.current .repo-name {
+  color: var(--accent);
+}
+
+.open-row.missing .repo-name,
+.mrow.missing .mrow-name {
+  color: var(--dim);
+  text-decoration: line-through;
+}
+
+.open-row .repo-branch {
+  font: var(--mono-w) 11px var(--mono);
+  white-space: nowrap;
+}
+
+.open-empty {
+  margin: 0;
+  padding: 12px 10px;
   font-size: 12px;
 }
 
-.repo-group {
-  font-size: 11px;
-  border: 1px dashed var(--border);
-  border-radius: 4px;
+.open-gone {
+  margin: 0;
+  padding: 6px 14px;
+  font-size: 12px;
+  background: var(--warn-bg);
+  border-top: 1px solid var(--raised-border);
 }
 
-.repo-group-input {
-  width: 110px;
-}
-
-.repos-add {
+.open-foot {
   display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--raised-border);
+  font-size: 11px;
+}
+
+/* Row badges in the Open and Manage windows: a word each, toned by what it warns of. */
+.row-badges {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+
+.rb {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--dim);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+
+.rb.accent {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  font-weight: var(--font-w-bold);
+}
+
+.rb.warn {
+  color: var(--git-modified);
+  background: color-mix(in srgb, var(--git-modified) 12%, transparent);
+}
+
+.rb.danger {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+}
+
+/* ── Manage window ─────────────────────────────── */
+
+.manage-overlay {
+  padding-top: 6vh;
+}
+
+.manage-window .mono,
+.open-window .mono {
+  font-family: var(--mono);
+  font-weight: var(--mono-w);
+}
+
+.dialog.manage-window {
+  width: min(1060px, 94vw);
+  height: min(680px, 86vh);
+  max-height: none;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.manage-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 42px;
+  padding: 0 7px 0 16px;
+  background: var(--raised-head);
+  border-bottom: 1px solid var(--raised-border);
+}
+
+.manage-head h2 {
+  flex: 1;
+  margin: 0;
+}
+
+.manage-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr) 300px;
+}
+
+.manage-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+}
+
+.manage-nav button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--dim);
+  text-align: left;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.manage-nav button:hover {
+  background: var(--row-alt);
+}
+
+.manage-nav button.on {
+  background: var(--selected);
+  color: var(--fg);
+  font-weight: var(--font-w-bold);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.manage-nav button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manage-nav-key {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: var(--font-w);
+  color: var(--dim);
+}
+
+.manage-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.manage-trail {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 7px 12px 3px;
+  font-size: 12px;
+}
+
+.manage-group {
+  font-size: 11px;
+  font-weight: var(--font-w-bold);
+}
+
+.manage-group-row {
+  padding: 4px 12px 2px;
+}
+
+.manage-crumb-here {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: var(--accent);
+  font-weight: var(--font-w-bold);
+}
+
+.dialog .manage-sort {
   gap: 6px;
 }
 
-.repos-foot-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.manage-tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 6px 8px;
+  outline: none;
 }
 
-.repos-note,
-.repos-foot {
+.mrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding-right: 4px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: default;
+}
+
+.mrow:hover {
+  background: var(--row-alt);
+}
+
+.mrow.on {
+  background: var(--row-alt);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.manage-tree:focus .mrow.on {
+  background: var(--selected);
+}
+
+.mrow[draggable="true"] {
+  cursor: grab;
+}
+
+.mrow.dim {
+  opacity: 0.6;
+}
+
+.mrow-fold {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.mrow-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--dim);
+}
+
+.mrow-icon.k-repo {
+  color: var(--accent);
+}
+
+.mrow-icon.k-worktree {
+  color: color-mix(in srgb, var(--ref-worktree) 75%, var(--fg));
+}
+
+.mrow-icon.k-submodule,
+.mrow-icon.k-submodule-missing {
+  color: var(--ref-worktree);
+}
+
+.mrow-icon.k-folder,
+.mrow-icon.k-root {
+  color: var(--icon-folder);
+}
+
+.mrow-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--font-w-medium);
+}
+
+.mrow.current .mrow-name {
+  color: var(--accent);
+  font-weight: var(--font-w-bold);
+}
+
+.mrow-branch {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ref-branch);
+}
+
+/* Faint until the row is pointed at or has the cursor, so a long list doesn't read as a column of buttons. */
+.mrow-more {
+  opacity: 0.35;
+}
+
+.mrow:hover .mrow-more,
+.mrow.on .mrow-more {
+  opacity: 1;
+}
+
+.manage-none-inside {
+  margin: 0;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+.manage-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 24px 12px;
+}
+
+.manage-empty p {
+  margin: 0;
+}
+
+.manage-empty .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.manage-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px;
+  overflow-y: auto;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+}
+
+.manage-detail > p {
   margin: 0;
   font-size: 12px;
+}
+
+.mdetail-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 14px;
+  word-break: break-all;
+}
+
+.mdetail-kv {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 6px 8px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.mdetail-kv dt {
+  color: var(--dim);
+}
+
+.mdetail-kv dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mdetail-kv dd.mono {
+  font: var(--mono-w) 11.5px var(--mono);
+}
+
+.mdetail-kv dd.wrap {
+  white-space: normal;
+  word-break: break-all;
+}
+
+.mdetail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.manage-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 45px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--raised-border);
+  font-size: 12px;
+}
+
+.manage-foot > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1;
+}
+
+.manage-removed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.manage-keys {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+/* Scanning a parent folder and cloning cover the list, inside the same window. */
+.manage-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  overflow-y: auto;
+  background: var(--raised);
+}
+
+.manage-sheet h3 {
+  margin: 0;
+  font-size: 14px;
+  word-break: break-all;
+}
+
+.manage-sheet p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.manage-scan-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 10px;
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.manage-scan-list li {
+  padding: 2px 0;
+}
+
+.dialog .manage-field {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.manage-field input {
+  grid-column: 2 / -1;
+}
+
+.manage-field-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manage-clone-preview {
+  min-height: 18px;
+}
+
+.manage-sheet-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+
+/* Narrower: the detail goes under the list; narrower still, the sections become a row of tabs on top. */
+@media (max-width: 860px) {
+  .manage-body {
+    grid-template-columns: 150px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .manage-nav-key {
+    display: none;
+  }
+
+  .manage-detail {
+    grid-column: 1 / -1;
+    max-height: 40vh;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}
+
+@media (max-width: 600px) {
+  .manage-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .manage-nav {
+    flex-direction: row;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
 }
 
 /* ── Operation history ─────────────────────────────── */
@@ -4949,7 +5271,6 @@ kbd {
 
 .repo-button,
 .branch-button,
-.nested-button,
 .tool-button {
   display: inline-flex;
   align-items: center;
@@ -4960,14 +5281,6 @@ kbd {
 .branch-button {
   max-width: 300px;
   white-space: nowrap;
-}
-
-/* Into a repository inside the open one, or back out. Narrow: an icon and a count, or the name it goes back to. */
-.nested-button {
-  max-width: 220px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Repositories inside a plain folder: a foldable list above the explorer, or the Git-mode overview. */
@@ -5247,65 +5560,6 @@ kbd {
 .patch-target-hint {
   display: block;
   font-size: 12px;
-}
-
-/* ── Repository tree ─────────────────────────────── */
-
-.repo-tree li {
-  gap: 6px;
-  padding-top: 4px;
-  padding-bottom: 4px;
-  white-space: nowrap;
-  cursor: default;
-}
-
-.repo-tree .tree-fold {
-  flex: none;
-  width: 14px;
-  text-align: center;
-  font-size: 10px;
-  color: var(--dim);
-}
-
-.repo-tree .tree-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.repo-tree li.trail .tree-name,
-.repo-tree li.head .tree-name {
-  font-weight: var(--font-w-medium);
-}
-
-.repo-tree .tree-branch {
-  margin-left: auto;
-  padding-left: 12px;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.repo-tree-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px;
-  border-top: 1px solid var(--raised-border);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-/* The key hint gives way before the button does. */
-.repo-tree-foot > span:first-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.repo-tree-foot button.link {
-  flex: none;
-  font-size: 11px;
 }
 
 /* ── Preview tabs and replace in files ─────────────────────────────── */
