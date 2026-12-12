@@ -14,7 +14,10 @@ const FOCUSABLE = [
 
 /** What Tab can reach inside `el`, in order: enabled and shown. */
 function focusables(el: HTMLElement): HTMLElement[] {
-  return [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.getClientRects().length > 0 && !x.closest("[inert]"));
+  // `tabindex="-1"` takes focus from code or a click but is out of the Tab order, as the browser's own Tab treats it.
+  return [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+    (x) => x.getClientRects().length > 0 && !x.closest("[inert]") && x.getAttribute("tabindex") !== "-1",
+  );
 }
 
 /**
@@ -54,9 +57,12 @@ function onKey(e: KeyboardEvent) {
   let to: HTMLElement | undefined;
   if (!first) to = el;
   else if (!at || !el.contains(at)) to = e.shiftKey ? last : first;
-  else if (e.shiftKey && (at === first || at === el)) to = last;
-  else if (!e.shiftKey && at === last) to = first;
-  if (!to) return;
+  else {
+    // By position, so focus on something out of the Tab order (the dialog box after a click, a list row) moves on
+    // from where it is. Past either end it goes round.
+    const after = (x: HTMLElement) => !!(at.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING) && !at.contains(x);
+    to = e.shiftKey ? ([...list].reverse().find((x) => x !== at && !after(x) && !x.contains(at)) ?? last) : (list.find((x) => x !== at && after(x)) ?? first);
+  }
   e.preventDefault();
   if (to === el && !el.hasAttribute("tabindex")) el.tabIndex = -1;
   to.focus();

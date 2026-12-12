@@ -2364,8 +2364,22 @@ button.icon.head-close {
   cursor: pointer;
 }
 
-.open-row.on {
+.open-row:hover {
+  background: var(--row-alt);
+}
+
+/* The highlighted row is what Enter opens only while the filter or the list has focus; otherwise Enter presses the
+   focused button, so the row is not marked. */
+.open-window.in-list .open-row.on {
   background: var(--selected);
+}
+
+.open-list:focus {
+  outline: none;
+}
+
+.open-list:focus-visible {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .repo-icon {

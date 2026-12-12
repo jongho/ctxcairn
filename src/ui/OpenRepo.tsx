@@ -37,14 +37,26 @@ export default function OpenRepo(props: {
   const [at, setAt] = createSignal(0);
   // An entry whose folder is gone, picked: it says so instead of opening.
   const [gone, setGone] = createSignal("");
+  // Focus is in the filter or the list: Enter and the highlighted row belong to them, not to a button.
+  const [inList, setInList] = createSignal(false);
   let input!: HTMLInputElement;
-  let list: HTMLDivElement | undefined;
+  let list!: HTMLDivElement;
+  let folderButton!: HTMLButtonElement;
   followCursor(at, () => list, ".on");
 
+  // Open Folder… has focus until typing starts: with nothing typed the window offers the folder picker, and the
+  // list is a Tab or an arrow key away.
   onMount(() => {
-    input.focus();
+    folderButton.focus();
     void loadBadges();
   });
+
+  /// Back to the button once the filter is cleared.
+  function clearFilter() {
+    setQuery("");
+    setAt(0);
+    folderButton.focus();
+  }
 
   /// Unfiltered: recent, the registered list, then each parent folder. Each path once, where it first appears.
   const all = createMemo<Item[]>(() => {
@@ -92,7 +104,10 @@ export default function OpenRepo(props: {
 
   async function openFolder() {
     const path = await askFolder(t("open.folderPrompt"));
-    if (path) props.onOpenFolder(path);
+    if (!path) return;
+    // Straight there: the window doesn't wait for the folder to open, nor come back to it.
+    props.onClose();
+    props.onOpenFolder(path);
   }
 
   const isToggleKey = (e: KeyboardEvent) => {
@@ -100,15 +115,26 @@ export default function OpenRepo(props: {
     return (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (key === "o" || (key === "p" && settings.mode === "git"));
   };
 
+  /// A key that types a character, or starts an input method: it goes to the filter wherever focus is.
+  const types = (e: KeyboardEvent) =>
+    !e.ctrlKey && !e.metaKey && !e.altKey && (e.isComposing || e.key === "Process" || (e.key.length === 1 && !(e.key === " " && document.activeElement !== input)));
+
   function onKey(e: KeyboardEvent) {
     const count = items().length;
+    const listKeys = ["ArrowDown", "ArrowUp", "PageDown", "PageUp"];
     if (e.key === "Escape" || isToggleKey(e)) {
       // The filter goes first, then the window.
-      if (e.key === "Escape" && query()) {
-        setQuery("");
-        setAt(0);
-      } else props.onClose();
-    } else if (e.key === "ArrowDown") setAt((i) => Math.min(count - 1, i + 1));
+      if (e.key === "Escape" && query()) clearFilter();
+      else props.onClose();
+    } else if (types(e)) {
+      // Not prevented: the character lands in the filter once it has focus.
+      if (document.activeElement !== input) input.focus();
+      return;
+    } else if (listKeys.includes(e.key) && !inList()) {
+      // From a button the first arrow moves into the list, onto the row already highlighted.
+      list.focus();
+    } else if (e.key === "Enter" && !inList()) return;
+    else if (e.key === "ArrowDown") setAt((i) => Math.min(count - 1, i + 1));
     else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
     else if (e.key === "PageDown") setAt((i) => Math.min(count - 1, i + 10));
     else if (e.key === "PageUp") setAt((i) => Math.max(0, i - 10));
@@ -122,7 +148,16 @@ export default function OpenRepo(props: {
 
   return (
     <div class="overlay" onClick={props.onClose}>
-      <div ref={modal} class="dialog palette open-window" role="dialog" aria-label={t("open.title")} onClick={(e) => e.stopPropagation()} onKeyDown={onKey}>
+      <div
+        ref={modal}
+        class="dialog palette open-window"
+        classList={{ "in-list": inList() }}
+        role="dialog"
+        aria-label={t("open.title")}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={onKey}
+        onFocusIn={(e) => setInList(e.target === input || e.target === list)}
+      >
         <header class="open-head" classList={{ filtering: filtering() }}>
           <h2 aria-hidden={filtering()}>{t("open.title")}</h2>
           <label class="open-filter">
@@ -131,6 +166,8 @@ export default function OpenRepo(props: {
               ref={input}
               type="text"
               value={query()}
+              // Out of the Tab order while it isn't shown.
+              tabIndex={filtering() ? 0 : -1}
               aria-label={t("open.filterLabel")}
               role="combobox"
               aria-expanded="true"
@@ -140,9 +177,11 @@ export default function OpenRepo(props: {
               onCompositionStart={() => setTyping(true)}
               onCompositionEnd={() => setTyping(false)}
               onInput={(e) => {
-                setQuery(e.currentTarget.value);
-                setAt(0);
+                const value = e.currentTarget.value;
                 setGone("");
+                if (value === "" && !typing()) return clearFilter();
+                setQuery(value);
+                setAt(0);
               }}
             />
             <span class="dim open-filter-key">{t("open.filterClear")}</span>
@@ -151,7 +190,15 @@ export default function OpenRepo(props: {
             ×
           </button>
         </header>
-        <div ref={list} id="open-list" class="open-list" role="listbox" aria-label={t("open.title")}>
+        <div
+          ref={list}
+          id="open-list"
+          class="open-list"
+          role="listbox"
+          tabIndex={0}
+          aria-label={t("open.title")}
+          aria-activedescendant={items().length ? `open-row-${at()}` : undefined}
+        >
           <For each={items()}>
             {(item, i) => {
               const badge = () => badges()[item.entry.path];
@@ -227,7 +274,7 @@ export default function OpenRepo(props: {
           )}
         </Show>
         <footer class="open-foot">
-          <button type="button" class="secondary" onClick={() => void openFolder()}>
+          <button ref={folderButton} type="button" class="secondary" onClick={() => void openFolder()}>
             {t("open.openFolder")}
           </button>
           <button type="button" class="secondary" onClick={() => props.onManage()}>
