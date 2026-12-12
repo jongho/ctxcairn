@@ -7,7 +7,7 @@
 import { createEffect, createResource, createSignal, For, on, Show } from "solid-js";
 import { api, type NestedRepo, type RepoBadge } from "../api";
 import { formatNumber, formatTime, t } from "../i18n";
-import { registerRepo } from "./Repos";
+import { registerRepo } from "./repoStore";
 
 /// Up to this many get their changes counted right away.
 const COUNTED = 50;
@@ -26,6 +26,8 @@ interface Props {
   rev?: number;
   /// On screen. Changes are counted (a `git status` each) only then: the overview stays mounted while Edit mode shows.
   shown?: boolean;
+  /// Shows them in the Manage window, under what is open.
+  onManage?: () => void;
 }
 
 /// Whether a panel was left open or closed, per folder, for as long as the app runs.
@@ -140,6 +142,13 @@ export default function NestedRepos(props: Props) {
             <button type="button" class="quiet small-button" disabled={counting() === props.root} onClick={() => void count(uncounted())}>
               {t("nested.count")}
             </button>
+          </Show>
+          <Show when={props.onManage}>
+            {(manage) => (
+              <button type="button" class="quiet small-button" onClick={() => manage()()}>
+                {t("nested.showInManage")}
+              </button>
+            )}
           </Show>
           <button
             type="button"

@@ -7,7 +7,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { BranchList, Summary } from "../api";
 import { t } from "../i18n";
 import Icon from "./Icon";
-import { fuzzy } from "./Repos";
+import { fuzzy } from "./repoStore";
 import { followCursor } from "./followCursor";
 import { modal } from "./dialogFocus";
 
