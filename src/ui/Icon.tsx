@@ -14,6 +14,20 @@ const PATHS = {
   cloud: [{ d: "M4.6 12.6a3 3 0 0 1-.4-6 4.2 4.2 0 0 1 8.1 1.1 2.5 2.5 0 0 1-.2 4.9z" }],
   /** Repository — a folder. */
   repo: [{ d: "M1.8 4.2a1 1 0 0 1 1-1h3.1l1.4 1.5h5.9a1 1 0 0 1 1 1v6.6a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" }],
+  /** A folder inside another: a line coming down from above and turning into a small folder. */
+  subfolder: [
+    { d: "M2 1.8v7.4h2.6" },
+    { d: "M5.5 6.6a.8.8 0 0 1 .8-.8h2.4l1.1 1.2h3.6a.8.8 0 0 1 .8.8v5a.8.8 0 0 1-.8.8H6.3a.8.8 0 0 1-.8-.8z" },
+    { circle: [2, 1.8, 1.1], fill: true },
+  ],
+  /** Submodule — a box inside a box. */
+  submodule: [{ d: "M4 2.5h8a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V4A1.5 1.5 0 0 1 4 2.5zM6.3 5.5h3.4a.8.8 0 0 1 .8.8v3.4a.8.8 0 0 1-.8.8H6.3a.8.8 0 0 1-.8-.8V6.3a.8.8 0 0 1 .8-.8z" }],
+  /** Submodule not checked out — the outer box only, broken. */
+  submoduleMissing: [{ d: "M2.5 5V4A1.5 1.5 0 0 1 4 2.5h1M7 2.5h2M11 2.5h1A1.5 1.5 0 0 1 13.5 4v1M13.5 7v2M13.5 11v1a1.5 1.5 0 0 1-1.5 1.5h-1M9 13.5H7M5 13.5H4A1.5 1.5 0 0 1 2.5 12v-1M2.5 9V7" }],
+  /** More — three dots, for a row's menu. */
+  more: [{ circle: [3.5, 8, 1.2], fill: true }, { circle: [8, 8, 1.2], fill: true }, { circle: [12.5, 8, 1.2], fill: true }],
+  /** Add — a plus. */
+  plus: [{ d: "M8 3v10M3 8h10" }],
   /** General — three slider bars. */
   general: [{ d: "M2 4h5M10.5 4H14M2 8h1.5M7 8h7M2 12h7M12.5 12H14" }, { circle: [8.7, 4, 1.6] }, { circle: [5.2, 8, 1.6] }, { circle: [10.8, 12, 1.6] }],
   /** Appearance — a half-filled circle (light and dark). */

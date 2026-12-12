@@ -1,0 +1,1007 @@
+// The Manage window: registering, tidying, and moving between repositories, in two sections.
+//
+// - Current: what is open now. The way into it (the trail), and the repository with its worktrees, submodules, and
+//   repositories of its own inside; or, for a plain folder, the repositories found in it.
+// - Folders: what is on this computer. The registered entries, and parent folders registered as a whole with the
+//   repositories found in each.
+//
+// Each section is one tree (`role="tree"`) with a detail pane beside it for the row the cursor is on. The row's `⋯`
+// menu and the detail pane offer the same actions. There is no search box: typing a letter moves to the next row
+// that starts with it, as trees do.
+
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { api, type RepoBadge, type Summary, type WorktreeInfo } from "../api";
+import { fold as foldText } from "../fold";
+import { formatNumber, formatTime, t } from "../i18n";
+import { composing } from "../ime";
+import { type RepoSort, setSettings, settings } from "../settings";
+import { keyOf, mac, shortcutKey, upKey } from "../shortcuts";
+import ContextMenu, { copyText, type MenuItem, type MenuRequest } from "./ContextMenu";
+import { modal } from "./dialogFocus";
+import { followCursor } from "./followCursor";
+import Icon, { type IconName } from "./Icon";
+import {
+  askFolder,
+  badges,
+  entryFor,
+  joinPath,
+  knownNested,
+  loadBadges,
+  moveEntry,
+  nameOf,
+  type NestedChild,
+  registerRepo,
+  rememberNested,
+  saveRoot,
+  tail,
+  topEntries,
+  type TreeStep,
+  trimPath,
+  unregisterRepo,
+  unregisterRoot,
+} from "./repoStore";
+
+export type ManageSection = "current" | "folders";
+
+type Kind = "repo" | "folder" | "worktree" | "submodule" | "submodule-missing" | "root";
+
+interface Badge {
+  text: string;
+  tone?: "accent" | "warn" | "danger";
+  title?: string;
+}
+
+interface Row {
+  key: string;
+  path: string;
+  label: string;
+  depth: number;
+  kind: Kind;
+  /** Children it has: `undefined` when not looked into yet. */
+  children?: number;
+  open: boolean;
+  current: boolean;
+  missing: boolean;
+  /** Current: the repositories around it, outermost first — the trail when it is opened. */
+  ancestors?: TreeStep[];
+  /** Current: relative to the open folder, for a submodule to check out. */
+  rel?: string;
+  ignored?: boolean;
+  worktree?: WorktreeInfo;
+  /** Folders: a registered entry shown at the top level (it can be dragged and removed). */
+  registered?: boolean;
+}
+
+interface Props {
+  section: ManageSection;
+  /** Folders: the row to start on. */
+  focus?: string;
+  summary?: Summary;
+  trail: TreeStep[];
+  worktrees: WorktreeInfo[];
+  /** Bumped when the repositories inside the open one came or went. */
+  nestedRev: number;
+  /** The app is opening something: opening another waits. */
+  busy: boolean;
+  /** Opens a registered entry (the caller goes to the worktree it remembers). */
+  onOpen: (path: string) => void;
+  /** Opens a repository inside the open one, with the way back out. */
+  onGo: (path: string, trail: TreeStep[]) => void;
+  /** Back to the repository at `at` in the trail. */
+  onBack: (at: number) => void;
+  onOpenWorktree: (path: string) => void;
+  onNewWorktree?: () => void;
+  onRemoveWorktree: (path: string) => void;
+  onUpdateSubmodule: (rel: string) => void;
+  /** Offers to make a folder (not a repository) one. */
+  onInit: (path: string) => void;
+  onNewFolder: () => void;
+  onError: (e: unknown) => void;
+  /** Cloning: closing waits until it ends or is cancelled. */
+  onBusy: (busy: boolean) => void;
+  onClose: () => void;
+}
+
+const KIND_ICON: Record<Kind, IconName> = {
+  repo: "repo",
+  folder: "repo",
+  worktree: "branch",
+  submodule: "submodule",
+  "submodule-missing": "submoduleMissing",
+  root: "repo",
+};
+
+/// Badges of a registered entry or a repository found in a parent folder, most important first.
+function entryBadges(b: RepoBadge | undefined, current: boolean): Badge[] {
+  const out: Badge[] = [];
+  if (current) out.push({ text: t("repos.current"), tone: "accent" });
+  if (!b) return out;
+  if (!b.ok) {
+    if (b.problem === "missing") out.push({ text: t("repos.missing"), tone: "danger" });
+    else if (b.problem === "unsafe-repository") out.push({ text: t("repos.unsafe"), tone: "warn", title: t("repos.unsafeHint", { command: b.fix ?? "" }) });
+    else out.push({ text: t("repos.unreadable"), tone: "danger", title: b.detail ?? "" });
+    return out;
+  }
+  if (b.folder) out.push({ text: t("folder.badge") });
+  if (b.bare) out.push({ text: t("worktree.bare") });
+  if (b.changes > 0) out.push({ text: t("nested.changes", { count: b.changes }), tone: "warn" });
+  if (b.ahead > 0 || b.behind > 0) out.push({ text: [b.ahead > 0 ? `↑${b.ahead}` : "", b.behind > 0 ? `↓${b.behind}` : ""].filter(Boolean).join(" ") });
+  return out;
+}
+
+export default function RepoManager(props: Props) {
+  const [section, setSection] = createSignal<ManageSection>(props.section);
+  const [at, setAt] = createSignal(-1);
+  const [opened, setOpened] = createSignal(new Set<string>());
+  const [lists, setLists] = createSignal(new Map(knownNested));
+  const [loading, setLoading] = createSignal(new Set<string>());
+  const [heads, setHeads] = createSignal<Record<string, string>>({});
+  const [menu, setMenu] = createSignal<MenuRequest>();
+  const [dragging, setDragging] = createSignal("");
+  /// What was just removed, with the way to put it back.
+  const [removed, setRemoved] = createSignal<{ name: string; undo: () => void }>();
+  /// A sheet over the list: what scanning a parent folder found, or the clone form.
+  const [sheet, setSheet] = createSignal<"scan" | "clone">();
+  const [scan, setScan] = createSignal<{ path: string; found: string[] }>();
+  const [cloneUrl, setCloneUrl] = createSignal("");
+  const [cloneParent, setCloneParent] = createSignal(settings.lastParent ?? "");
+  const [cloning, setCloning] = createSignal(false);
+  const [scanning, setScanning] = createSignal("");
+  let tree: HTMLDivElement | undefined;
+  let dialog!: HTMLDivElement;
+  followCursor(at, () => tree, ".on");
+
+  createEffect(() => props.onBusy(cloning()));
+  onCleanup(() => props.onBusy(false));
+
+  onMount(() => {
+    void loadBadges();
+    queueMicrotask(() => tree?.focus());
+  });
+
+  // ── Current ───────────────────────────────────────────
+
+  const here = () => (props.summary ? trimPath(props.summary.path) : "");
+  const isFolder = () => props.summary?.kind === "folder";
+  const registeredHere = () => {
+    const s = props.summary;
+    return !!s && settings.repos.some((r) => r.path === s.path || r.path === s.main);
+  };
+
+  /// Reads what is inside the open one again whenever it changes or its insides come or go.
+  createEffect(
+    on(
+      () => [props.summary?.session, props.nestedRev] as const,
+      async ([session]) => {
+        const s = props.summary;
+        if (session == null || !s) return;
+        const found = await api.nestedList(session).catch(() => undefined);
+        if (!found || props.summary?.session !== session) return;
+        rememberNested(s.path, found);
+        setLists((m) => new Map(m).set(trimPath(s.path), knownNested.get(trimPath(s.path))!));
+      },
+    ),
+  );
+
+  /// Looks into a folder not visited, once.
+  async function look(path: string) {
+    if (lists().has(path) || loading().has(path)) return;
+    setLoading((s) => new Set(s).add(path));
+    const found = await api.nestedScan(path).catch(() => [] as string[]);
+    const children: NestedChild[] = found.map((rel) => ({ rel, kind: "repo", ignored: false }));
+    knownNested.set(path, children);
+    batch(() => {
+      setLists((m) => new Map(m).set(path, children));
+      setLoading((s) => {
+        const next = new Set(s);
+        next.delete(path);
+        return next;
+      });
+    });
+  }
+
+  const currentRows = createMemo<Row[]>(() => {
+    const s = props.summary;
+    if (!s) return [];
+    const out: Row[] = [];
+    const top = here();
+    const name = s.linked ? `${s.repoName} › ${s.name}` : s.name;
+    const others = props.worktrees.filter((w) => !w.current && !(w.bare && w.main));
+    const inside = lists().get(top) ?? [];
+    out.push({
+      key: `c:${top}`,
+      path: top,
+      label: name,
+      depth: 0,
+      kind: isFolder() ? "folder" : "repo",
+      children: others.length + inside.length,
+      open: true,
+      current: true,
+      missing: false,
+    });
+    for (const w of others) {
+      out.push({ key: `w:${w.path}`, path: w.path, label: w.name, depth: 1, kind: "worktree", open: false, current: false, missing: w.prunable, worktree: w });
+    }
+    const around = [...props.trail, { path: s.path, name: s.name }];
+    // Depth first: a repository inside shows what is inside it when unfolded.
+    const walk = (parent: string, list: NestedChild[], depth: number, ancestors: TreeStep[]) => {
+      for (const c of list) {
+        const path = joinPath(parent, c.rel);
+        const children = lists().get(path);
+        const open = opened().has(path);
+        out.push({
+          key: `n:${path}`,
+          path,
+          label: c.rel,
+          depth,
+          kind: c.kind,
+          children: c.kind === "submodule-missing" ? 0 : children?.length,
+          open,
+          current: false,
+          missing: false,
+          ancestors,
+          rel: depth === 1 ? c.rel : undefined,
+          ignored: c.ignored,
+        });
+        if (open && children) walk(path, children, depth + 1, [...ancestors, { path, name: c.rel }]);
+      }
+    };
+    walk(top, inside, 1, around);
+    return out;
+  });
+
+  // ── Folders ───────────────────────────────────────────
+
+  const folderRows = createMemo<Row[]>(() => {
+    const out: Row[] = [];
+    const home = props.summary && (props.summary.linked && props.summary.main ? props.summary.main : props.summary.path);
+    const entryRow = (path: string, depth: number, registered: boolean): Row => {
+      const entry = entryFor(path);
+      const b = badges()[path];
+      return {
+        key: `f:${path}`,
+        path,
+        label: entry.name,
+        depth,
+        kind: entry.kind === "folder" || b?.folder ? "folder" : "repo",
+        open: false,
+        current: path === home,
+        missing: b?.problem === "missing",
+        registered,
+      };
+    };
+    for (const r of topEntries()) out.push(entryRow(r.path, 0, true));
+    for (const root of settings.repoRoots) {
+      const open = !opened().has(`closed:${root.path}`);
+      out.push({ key: `r:${root.path}`, path: root.path, label: tail(root.path), depth: 0, kind: "root", children: root.found.length, open, current: false, missing: false });
+      if (open) for (const p of root.found) out.push(entryRow(p, 1, false));
+    }
+    return out;
+  });
+
+  const rows = () => (section() === "current" ? currentRows() : folderRows());
+  const row = () => rows()[at()];
+
+  // The cursor starts on the open one, or on the row asked for.
+  createEffect(
+    on(section, (now) => {
+      untrack(() => {
+        const list = rows();
+        const want = now === "folders" && props.focus ? list.findIndex((r) => r.path === props.focus) : list.findIndex((r) => r.current);
+        setAt(want >= 0 ? want : list.length ? 0 : -1);
+      });
+    }),
+  );
+  // A list that got shorter keeps the cursor on a row.
+  createEffect(() => {
+    const n = rows().length;
+    if (at() >= n) setAt(n - 1);
+  });
+
+  // Branches of the nested rows shown, read from files once each.
+  createEffect(() => {
+    const missing = currentRows()
+      .filter((r) => (r.kind === "repo" || r.kind === "submodule") && !r.current && !(r.path in heads()))
+      .map((r) => r.path);
+    if (missing.length === 0) return;
+    setHeads((h) => ({ ...h, ...Object.fromEntries(missing.map((p) => [p, ""])) }));
+    void api
+      .repoHeads(missing)
+      .then((found) => setHeads((h) => ({ ...h, ...Object.fromEntries(found.map((b, i) => [missing[i], b.folder ? "" : b.branch || b.head?.slice(0, 8) || ""])) })))
+      .catch(() => {});
+  });
+
+  const branchOf = (r: Row): string => {
+    if (r.kind === "worktree") return r.worktree?.branch ?? r.worktree?.head?.slice(0, 8) ?? "";
+    if (section() === "current" && !r.current) return heads()[r.path] ?? "";
+    if (r.current && section() === "current") {
+      const w = props.worktrees.find((x) => x.current);
+      if (w) return w.branch ?? w.head?.slice(0, 8) ?? "";
+    }
+    const b = badges()[r.path];
+    return b?.ok && !b.folder ? b.branch || b.head : "";
+  };
+
+  const rowBadges = (r: Row): Badge[] => {
+    if (r.kind === "root") {
+      const when = settings.repoRoots.find((x) => x.path === r.path)?.scannedAt;
+      return [{ text: t("manage.rootBadge", { count: formatNumber(r.children ?? 0) }), title: when ? t("manage.scannedAt", { time: formatTime(Math.floor(when / 1000)) }) : undefined }];
+    }
+    if (r.kind === "worktree") {
+      const w = r.worktree!;
+      const out: Badge[] = [{ text: t("repos.worktreeTag") }];
+      if (w.main) out.push({ text: t("worktree.main") });
+      if (w.prunable) out.push({ text: t("repos.missing"), tone: "danger" });
+      if (w.locked != null) out.push({ text: t("worktree.locked"), title: w.locked ? t("worktree.lockedWhy", { reason: w.locked }) : undefined });
+      if ((w.changes ?? 0) > 0) out.push({ text: t("nested.changes", { count: w.changes! }), tone: "warn" });
+      return out;
+    }
+    if (section() === "current") {
+      const out: Badge[] = [];
+      if (r.current) out.push({ text: t("repos.current"), tone: "accent" });
+      if (r.current && props.summary?.linked) out.push({ text: t("repos.worktreeTag") });
+      if (r.kind === "folder") out.push({ text: t("folder.badge") });
+      if (r.kind === "submodule") out.push({ text: t("work.submodule") });
+      if (r.kind === "submodule-missing") out.push({ text: t("folder.submoduleMissing") });
+      if (r.kind === "repo" && !r.current) out.push({ text: t("manage.nestedRepo") });
+      if (r.ignored) out.push({ text: t("manage.ignored") });
+      return out;
+    }
+    return entryBadges(badges()[r.path], r.current);
+  };
+
+  // ── Actions ───────────────────────────────────────────
+
+  function setOpen(r: Row, open: boolean) {
+    if (r.kind === "root") {
+      setOpened((s) => {
+        const next = new Set(s);
+        if (open) next.delete(`closed:${r.path}`);
+        else next.add(`closed:${r.path}`);
+        return next;
+      });
+      return;
+    }
+    setOpened((s) => {
+      const next = new Set(s);
+      if (open) next.add(r.path);
+      else next.delete(r.path);
+      return next;
+    });
+    if (open && r.children === undefined) void look(r.path);
+  }
+
+  /// Parent folders fold, and so do the repositories inside the open one (what they hold is looked into on unfolding).
+  const canFold = (r: Row) => (r.kind === "root" || r.key.startsWith("n:")) && (r.children === undefined || r.children > 0);
+
+  function showRemoved(name: string, undo: () => void) {
+    setRemoved({ name, undo });
+  }
+  // The notice goes after a while, as notices elsewhere do.
+  createEffect(
+    on(removed, (now) => {
+      if (!now) return;
+      const timer = window.setTimeout(() => setRemoved(undefined), 8000);
+      onCleanup(() => window.clearTimeout(timer));
+    }),
+  );
+
+  async function rescan(path: string) {
+    setScanning(path);
+    try {
+      saveRoot(path, await api.repoScan(path));
+      void loadBadges();
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setScanning("");
+    }
+  }
+
+  async function addFolder() {
+    const path = await askFolder(t("manage.folderPrompt"));
+    if (!path) return;
+    registerRepo(trimPath(path));
+    void loadBadges();
+    setSection("folders");
+    queueMicrotask(() => setAt(folderRows().findIndex((r) => r.path === trimPath(path))));
+  }
+
+  async function addRoot() {
+    const path = await askFolder(t("manage.folderPrompt"));
+    if (!path) return;
+    setScanning(path);
+    try {
+      setScan({ path: trimPath(path), found: await api.repoScan(path) });
+      setSheet("scan");
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setScanning("");
+    }
+  }
+
+  function confirmRoot() {
+    const s = scan();
+    if (!s) return;
+    saveRoot(s.path, s.found);
+    setSheet(undefined);
+    void loadBadges();
+    queueMicrotask(() => {
+      setAt(folderRows().findIndex((r) => r.key === `r:${s.path}`));
+      tree?.focus();
+    });
+  }
+
+  async function relocate(path: string) {
+    const to = await askFolder(t("manage.folderPrompt"));
+    if (!to) return;
+    const dest = trimPath(to);
+    if (settings.repos.some((r) => r.path === dest)) {
+      unregisterRepo(path);
+    } else {
+      setSettings("repos", (r) => r.path === path, { path: dest, name: nameOf(dest), lastWorktree: undefined });
+      setSettings("recentRepos", (list) => list.map((p) => (p === path ? dest : p)));
+    }
+    void loadBadges();
+  }
+
+  async function clone() {
+    const url = cloneUrl().trim();
+    const parent = cloneParent().trim();
+    if (!url || !parent) return;
+    setCloning(true);
+    try {
+      const path = await api.repoClone(url, parent);
+      setSettings("lastParent", parent);
+      setCloneUrl("");
+      setSheet(undefined);
+      props.onOpen(path);
+      props.onClose();
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setCloning(false);
+    }
+  }
+
+  /// The folder a clone would make: the address's last part without `.git`, as git names it.
+  const cloneName = () =>
+    cloneUrl()
+      .trim()
+      .replace(/[\\/]+$/, "")
+      .replace(/\.git$/, "")
+      .split(/[\\/:]/)
+      .pop() ?? "";
+
+  function openRow(r: Row | undefined) {
+    if (!r || props.busy) return;
+    if (r.kind === "root") return setOpen(r, !r.open);
+    if (r.kind === "submodule-missing" || r.missing) return;
+    if (section() === "current") {
+      if (r.current) return props.onClose();
+      props.onClose();
+      if (r.kind === "worktree") props.onOpenWorktree(r.path);
+      else props.onGo(r.path, r.ancestors ?? []);
+      return;
+    }
+    if (r.current) return props.onClose();
+    props.onClose();
+    props.onOpen(entryFor(r.path).lastWorktree ?? r.path);
+  }
+
+  function remove(r: Row) {
+    if (r.kind === "root") return showRemoved(tail(r.path), unregisterRoot(r.path));
+    if (r.registered) showRemoved(r.label, unregisterRepo(r.path));
+  }
+
+  /// What can be done to a row: the `⋯` menu and the detail pane's buttons. The first one is what Enter does.
+  function actions(r: Row): (MenuItem | null)[] {
+    const out: (MenuItem | null)[] = [];
+    const s = props.summary;
+    const b = badges()[r.path];
+    if (r.kind === "root") {
+      out.push({ label: r.open ? t("manage.fold") : t("manage.unfold"), run: () => setOpen(r, !r.open) });
+      out.push({ label: t("manage.rescan"), run: () => void rescan(r.path), disabled: !!scanning() });
+      out.push({ label: t("manage.copyPath"), run: () => copyText(r.path) });
+      out.push(null, { label: t("manage.removeFromList"), run: () => remove(r) });
+      return out;
+    }
+    if (!r.current && r.kind !== "submodule-missing" && !r.missing) out.push({ label: t("manage.open"), run: () => openRow(r), disabled: props.busy });
+    if (r.kind === "submodule-missing" && r.rel) out.push({ label: t("nested.submoduleUpdate"), run: () => (props.onClose(), props.onUpdateSubmodule(r.rel!)) });
+    if (section() === "current" && r.current) {
+      if (props.trail.length > 0) out.push({ label: t("tree.up"), run: () => props.onBack(props.trail.length - 1), disabled: props.busy });
+      if (!isFolder() && props.onNewWorktree) out.push({ label: t("worktree.new"), run: () => (props.onClose(), props.onNewWorktree!()) });
+      if (isFolder()) out.push({ label: t("norepo.init"), run: () => (props.onClose(), props.onInit(r.path)) });
+      if (!registeredHere() && s) out.push({ label: t("manage.addToList"), run: () => registerRepo(s.linked && s.main ? s.main : s.path) });
+    }
+    if (section() === "current" && (r.kind === "repo" || r.kind === "submodule") && !r.current && !settings.repos.some((x) => x.path === r.path)) {
+      out.push({ label: t("manage.addToList"), run: () => (registerRepo(r.path), void loadBadges()) });
+    }
+    if (section() === "folders" && b?.ok && b.folder) out.push({ label: t("norepo.init"), run: () => (props.onClose(), props.onInit(r.path)) });
+    if (section() === "folders" && b?.problem === "unsafe-repository" && b.fix) out.push({ label: t("manage.copyFix"), run: () => copyText(b.fix!) });
+    if (section() === "folders" && r.missing && r.registered) out.push({ label: t("manage.relocate"), run: () => void relocate(r.path) });
+    out.push({ label: t("manage.copyPath"), run: () => copyText(r.path) });
+    if (r.kind === "worktree" && !r.worktree?.main) out.push(null, { label: t("manage.removeWorktree"), run: () => (props.onClose(), props.onRemoveWorktree(r.path)), danger: true });
+    if (section() === "folders" && r.registered) out.push(null, { label: t("manage.removeFromList"), run: () => remove(r) });
+    return out;
+  }
+
+  function menuFor(r: Row, x: number, y: number) {
+    setMenu({ x, y, items: actions(r) });
+  }
+
+  function addMenu(e: MouseEvent) {
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const items: (MenuItem | null)[] = [
+      { label: t("manage.addFolder"), run: () => void addFolder() },
+      { label: t("manage.addRoot"), run: () => void addRoot() },
+      { label: t("manage.newFolder"), run: () => (props.onClose(), props.onNewFolder()) },
+      { label: t("manage.clone"), run: () => setSheet("clone") },
+    ];
+    if (props.summary && !isFolder() && props.onNewWorktree) items.push(null, { label: t("worktree.new"), run: () => (props.onClose(), props.onNewWorktree!()) });
+    // Below the button; the menu pulls itself back inside the window when there is no room.
+    setMenu({ x: box.left, y: box.bottom + 4, items });
+  }
+
+  // ── Keys ──────────────────────────────────────────────
+
+  let typed = "";
+  let typedAt = 0;
+  /// Type-ahead: to the next row whose name starts with what was typed in the last moment.
+  function typeAhead(ch: string) {
+    const now = performance.now();
+    typed = now - typedAt > 700 ? ch : typed + ch;
+    typedAt = now;
+    const list = rows();
+    const want = foldText(typed);
+    // The same letter again steps through the rows starting with it.
+    const same = [...typed].every((c) => c === typed[0]);
+    const needle = same ? foldText(typed[0]) : want;
+    const from = same || typed.length === 1 ? at() + 1 : at();
+    for (let k = 0; k < list.length; k++) {
+      const i = (from + k) % list.length;
+      if (foldText(nameOf(list[i].label)).startsWith(needle) || foldText(list[i].label).startsWith(needle)) return setAt(i);
+    }
+  }
+
+  function onTreeKey(e: KeyboardEvent) {
+    const list = rows();
+    const r = row();
+    const move = (to: number) => setAt(Math.max(0, Math.min(list.length - 1, to)));
+    if (e.key === "ArrowDown") move(at() + 1);
+    else if (e.key === "ArrowUp") move(at() - 1);
+    else if (e.key === "PageDown") move(at() + 10);
+    else if (e.key === "PageUp") move(at() - 10);
+    else if (e.key === "Home") move(0);
+    else if (e.key === "End") move(list.length - 1);
+    else if (e.key === "ArrowRight" && r) {
+      if (canFold(r) && !r.open) setOpen(r, true);
+      else if (r.open && (r.children ?? 0) > 0) move(at() + 1);
+    } else if (e.key === "ArrowLeft" && r) {
+      if (canFold(r) && r.open) setOpen(r, false);
+      else for (let i = at() - 1; i >= 0; i--) if (list[i].depth < r.depth) return void (setAt(i), e.preventDefault());
+    } else if (e.key === "Enter" && !composing(e)) {
+      const first = r && actions(r).find((a): a is MenuItem => !!a && !a.disabled);
+      if (r && (r.kind === "root" || !r.current)) openRow(r);
+      else first?.run();
+    } else if (e.key === "Delete" && r && section() === "folders" && (r.registered || r.kind === "root")) remove(r);
+    else if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
+      const el = tree?.querySelector<HTMLElement>(".mrow.on");
+      const box = el?.getBoundingClientRect();
+      if (r && box) menuFor(r, box.left + 40, box.bottom);
+    } else if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey) typeAhead(e.key);
+    else return;
+    e.preventDefault();
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.defaultPrevented) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const key = shortcutKey(e);
+    if (e.key === "Escape" || (mod && e.shiftKey && !e.altKey && key === "o")) {
+      if (sheet() && !cloning()) setSheet(undefined);
+      else if (!cloning()) props.onClose();
+    } else if (mod && !e.shiftKey && !e.altKey && (e.key === "1" || e.key === "2")) {
+      setSection(e.key === "1" ? "current" : "folders");
+      tree?.focus();
+    } else if (upKey(e) && section() === "current" && props.trail.length > 0 && !props.busy) props.onBack(props.trail.length - 1);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  // ── View ──────────────────────────────────────────────
+
+  const SECTIONS: { id: ManageSection; label: () => string; key: string }[] = [
+    { id: "current", label: () => t("manage.current"), key: "1" },
+    { id: "folders", label: () => t("manage.folders"), key: "2" },
+  ];
+
+  const kindName = (r: Row): string => {
+    const b = badges()[r.path];
+    if (r.kind === "root") return t("manage.kindRoot");
+    if (r.kind === "worktree") return t("repos.worktreeTag");
+    if (r.kind === "submodule" || r.kind === "submodule-missing") return t("work.submodule");
+    if (r.kind === "folder") return t("folder.badge");
+    if (b?.bare) return t("manage.kindBare");
+    return t("manage.kindRepo");
+  };
+
+  const Detail = () => (
+    <Show when={row()} fallback={<p class="dim">{t("manage.noneSelected")}</p>}>
+      {(r) => {
+        const b = () => badges()[r().path];
+        const shown = () => actions(r()).filter((a): a is MenuItem => !!a);
+        return (
+          <>
+            <h3 class="mdetail-title">
+              <Icon name={KIND_ICON[r().kind]} size={15} />
+              <span>{r().kind === "root" ? nameOf(r().path) : r().label}</span>
+            </h3>
+            <dl class="mdetail-kv">
+              <dt>{t("manage.kind")}</dt>
+              <dd>{kindName(r())}</dd>
+              <dt>{t("manage.path")}</dt>
+              <dd class="mono wrap">{r().path}</dd>
+              <Show when={branchOf(r())}>
+                <dt>{t("manage.branch")}</dt>
+                <dd class="mono">{branchOf(r())}</dd>
+              </Show>
+              <Show when={section() === "folders" && b()?.ok && !b()!.folder && !b()!.light}>
+                <dt>{t("manage.changes")}</dt>
+                <dd>{b()!.changes > 0 ? t("repos.changes", { count: b()!.changes }) : t("nested.clean")}</dd>
+              </Show>
+              <Show when={section() === "folders" && b()?.lastCommit}>
+                <dt>{t("manage.lastCommit")}</dt>
+                <dd>{formatTime(b()!.lastCommit!)}</dd>
+              </Show>
+              <Show when={r().kind === "root"}>
+                <dt>{t("manage.found")}</dt>
+                <dd>{t("manage.foundCount", { count: formatNumber(r().children ?? 0) })}</dd>
+                <Show when={settings.repoRoots.find((x) => x.path === r().path)?.scannedAt}>
+                  {(when) => (
+                    <>
+                      <dt>{t("manage.scanned")}</dt>
+                      <dd>{formatTime(Math.floor(when() / 1000))}</dd>
+                    </>
+                  )}
+                </Show>
+              </Show>
+              <Show when={b()?.problem === "unsafe-repository"}>
+                <dt>{t("repos.unsafe")}</dt>
+                <dd class="mono wrap">{b()!.fix ?? b()!.detail}</dd>
+              </Show>
+              <Show when={r().kind === "submodule-missing"}>
+                <dt />
+                <dd class="wrap dim">{t("folder.submoduleMissingTip")}</dd>
+              </Show>
+            </dl>
+            <div class="mdetail-actions">
+              <For each={shown()}>
+                {(a, i) => (
+                  <button type="button" class={i() === 0 ? "" : "secondary"} classList={{ "danger-text": !!a.danger }} disabled={a.disabled} onClick={() => a.run()}>
+                    {a.label}
+                  </button>
+                )}
+              </For>
+            </div>
+          </>
+        );
+      }}
+    </Show>
+  );
+
+  const RowView = (p: { r: Row; i: number }) => {
+    const r = () => p.r;
+    return (
+      <div
+        id={`mrow-${p.i}`}
+        role="treeitem"
+        aria-level={r().depth + 1}
+        aria-expanded={canFold(r()) ? r().open : undefined}
+        aria-selected={p.i === at()}
+        aria-current={r().current ? "true" : undefined}
+        class="mrow"
+        classList={{
+          on: p.i === at(),
+          current: r().current,
+          missing: r().missing,
+          dim: r().kind === "submodule-missing",
+          over: dragging() !== "" && dragging() !== r().path && !!r().registered,
+        }}
+        style={{ "padding-left": `${6 + r().depth * 18}px` }}
+        title={r().path}
+        draggable={section() === "folders" && !!r().registered && settings.repoSort === "manual"}
+        onDragStart={(e) => {
+          setDragging(r().path);
+          e.dataTransfer?.setData("text/plain", r().path);
+        }}
+        onDragEnd={() => setDragging("")}
+        onDragOver={(e) => dragging() && r().registered && e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (r().registered) moveEntry(dragging(), r().path);
+          setDragging("");
+        }}
+        onClick={() => (setAt(p.i), tree?.focus())}
+        onDblClick={() => openRow(r())}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setAt(p.i);
+          menuFor(r(), e.clientX, e.clientY);
+        }}
+      >
+        <span
+          class="mrow-fold"
+          aria-hidden="true"
+          onClick={(e) => {
+            if (!canFold(r())) return;
+            e.stopPropagation();
+            setAt(p.i);
+            setOpen(r(), !r().open);
+          }}
+        >
+          {loading().has(r().path) || scanning() === r().path ? "…" : canFold(r()) ? (r().open ? "▾" : "▸") : ""}
+        </span>
+        <span class={`mrow-icon k-${r().kind}`} aria-hidden="true">
+          <Icon name={KIND_ICON[r().kind]} size={14} />
+        </span>
+        <span class="mrow-name">{r().label}</span>
+        <span class="mrow-branch mono">{branchOf(r())}</span>
+        <span class="spacer" />
+        <span class="row-badges">
+          <For each={rowBadges(r()).slice(0, 3)}>
+            {(b) => (
+              <span class={`rb${b.tone ? ` ${b.tone}` : ""}`} title={b.title}>
+                {b.text}
+              </span>
+            )}
+          </For>
+        </span>
+        <button
+          type="button"
+          class="icon mrow-more"
+          tabIndex={-1}
+          title={t("manage.more")}
+          aria-label={t("manage.more")}
+          onClick={(e) => {
+            e.stopPropagation();
+            setAt(p.i);
+            const box = e.currentTarget.getBoundingClientRect();
+            menuFor(r(), box.left, box.bottom + 2);
+          }}
+        >
+          <Icon name="more" size={14} />
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <div class="overlay manage-overlay" onClick={() => !cloning() && props.onClose()}>
+      <div ref={(el) => ((dialog = el), modal(el))} class="dialog manage-window" role="dialog" aria-label={t("manage.title")} onClick={(e) => e.stopPropagation()} onKeyDown={onKey}>
+        <header class="manage-head">
+          <h2>{t("manage.title")}</h2>
+          <button type="button" class="icon head-close" title={t("settings.close")} aria-label={t("settings.close")} disabled={cloning()} onClick={props.onClose}>
+            ×
+          </button>
+        </header>
+        <div class="manage-body">
+          <nav class="manage-nav" role="tablist" aria-orientation="vertical" aria-label={t("manage.title")}>
+            <For each={SECTIONS}>
+              {(s) => (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`manage-tab-${s.id}`}
+                  aria-selected={section() === s.id}
+                  aria-controls="manage-tree"
+                  tabIndex={section() === s.id ? 0 : -1}
+                  classList={{ on: section() === s.id }}
+                  onClick={() => (setSection(s.id), tree?.focus())}
+                  onKeyDown={(e) => {
+                    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                    e.preventDefault();
+                    const next = s.id === "current" ? "folders" : "current";
+                    setSection(next);
+                    dialog.querySelector<HTMLElement>(`#manage-tab-${next}`)?.focus();
+                  }}
+                >
+                  <Icon name={s.id === "current" ? "eye" : "repo"} size={14} />
+                  <span>{s.label()}</span>
+                  <kbd class="manage-nav-key">{`${mac ? "⌘" : "Ctrl+"}${s.key}`}</kbd>
+                </button>
+              )}
+            </For>
+          </nav>
+          <section class="manage-main" role="tabpanel" aria-labelledby={`manage-tab-${section()}`}>
+            <Show when={section() === "current"}>
+              <Show when={props.summary} fallback={<p class="dim manage-empty">{t("manage.nothingOpen")}</p>}>
+                {(s) => (
+                  <div class="manage-trail">
+                    <span class="dim manage-group">{t("manage.location")}</span>
+                    <For each={props.trail}>
+                      {(step, i) => (
+                        <>
+                          <button type="button" class="secondary small-button" disabled={props.busy} title={step.path} onClick={() => props.onBack(i())}>
+                            {step.name}
+                          </button>
+                          <span class="dim" aria-hidden="true">
+                            ›
+                          </span>
+                        </>
+                      )}
+                    </For>
+                    <span class="manage-crumb-here" title={s().path}>
+                      {s().name}
+                    </span>
+                  </div>
+                )}
+              </Show>
+            </Show>
+            <Show when={section() === "folders"}>
+              <div class="manage-trail">
+                <span class="dim manage-group">{t("manage.folders")}</span>
+                <span class="spacer" />
+                <label class="manage-sort">
+                  <span class="dim">{t("manage.sort")}</span>
+                  <select value={settings.repoSort} onChange={(e) => setSettings("repoSort", e.currentTarget.value as RepoSort)}>
+                    <option value="manual">{t("manage.sortManual")}</option>
+                    <option value="recent">{t("manage.sortRecent")}</option>
+                    <option value="name">{t("manage.sortName")}</option>
+                  </select>
+                </label>
+              </div>
+            </Show>
+            <Show when={section() === "current" && props.summary}>
+              <div class="dim manage-group manage-group-row">{isFolder() ? t("manage.thisFolder") : t("manage.thisRepo")}</div>
+            </Show>
+            <div
+              ref={tree}
+              id="manage-tree"
+              class="manage-tree"
+              role="tree"
+              tabIndex={0}
+              aria-label={section() === "current" ? t("manage.current") : t("manage.folders")}
+              aria-activedescendant={at() >= 0 ? `mrow-${at()}` : undefined}
+              onKeyDown={onTreeKey}
+            >
+              <For each={rows()}>{(r, i) => <RowView r={r} i={i()} />}</For>
+              <Show when={section() === "folders" && rows().length === 0}>
+                <div class="manage-empty">
+                  <p class="dim">{t("manage.foldersEmpty")}</p>
+                  <div class="row">
+                    <button type="button" onClick={() => void addFolder()}>
+                      {t("manage.addFolder")}
+                    </button>
+                    <button type="button" class="secondary" onClick={() => void addRoot()}>
+                      {t("manage.addRoot")}
+                    </button>
+                    <button type="button" class="secondary" onClick={() => setSheet("clone")}>
+                      {t("manage.clone")}
+                    </button>
+                  </div>
+                </div>
+              </Show>
+              <Show when={section() === "current" && props.summary && rows().length === 1 && lists().has(here())}>
+                <p class="dim manage-none-inside">{t("manage.noneInside")}</p>
+              </Show>
+            </div>
+            <Show when={sheet()}>
+              <div class="manage-sheet" role="group" aria-label={sheet() === "scan" ? t("manage.addRoot") : t("manage.clone")}>
+                <Show when={sheet() === "scan" && scan()}>
+                  {(s) => (
+                    <>
+                      <h3>{t("manage.scanTitle", { path: s().path })}</h3>
+                      <Show when={s().found.length > 0} fallback={<p class="dim">{t("manage.scanNone")}</p>}>
+                        <p class="dim">{t("manage.foundCount", { count: formatNumber(s().found.length) })}</p>
+                        <ul class="manage-scan-list">
+                          <For each={s().found}>{(p) => <li class="mono">{p.startsWith(`${s().path}/`) ? p.slice(s().path.length + 1) : p}</li>}</For>
+                        </ul>
+                      </Show>
+                      <div class="row manage-sheet-buttons">
+                        <span class="spacer" />
+                        <button type="button" class="secondary" onClick={() => setSheet(undefined)}>
+                          {t("remote.cancel")}
+                        </button>
+                        <button type="button" ref={(el) => queueMicrotask(() => el.focus())} onClick={confirmRoot}>
+                          {t("manage.registerRoot")}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </Show>
+                <Show when={sheet() === "clone"}>
+                  <h3>{t("manage.clone")}</h3>
+                  <label class="manage-field">
+                    <span>{t("manage.cloneUrl")}</span>
+                    <input
+                      type="text"
+                      value={cloneUrl()}
+                      placeholder="https://example.com/team/project.git"
+                      spellcheck={false}
+                      disabled={cloning()}
+                      ref={(el) => queueMicrotask(() => el.focus())}
+                      onInput={(e) => setCloneUrl(e.currentTarget.value)}
+                      onKeyDown={(e) => e.key === "Enter" && !composing(e) && void clone()}
+                    />
+                  </label>
+                  <div class="manage-field">
+                    <span>{t("manage.cloneWhere")}</span>
+                    <span class="mono manage-field-value" title={cloneParent()}>
+                      {cloneParent() || <span class="dim">{t("manage.cloneWhereNone")}</span>}
+                    </span>
+                    <button
+                      type="button"
+                      class="secondary"
+                      disabled={cloning()}
+                      onClick={async () => {
+                        const picked = await askFolder(t("manage.folderPrompt"));
+                        if (picked) setCloneParent(trimPath(picked));
+                      }}
+                    >
+                      {t("app.browse")}
+                    </button>
+                  </div>
+                  <p class="dim manage-clone-preview">{cloneParent() && cloneName() ? t("manage.clonePreview", { path: joinPath(cloneParent(), cloneName()) }) : " "}</p>
+                  <div class="row manage-sheet-buttons">
+                    <Show when={cloning()}>
+                      <span class="dim">{t("repos.cloning")}</span>
+                    </Show>
+                    <span class="spacer" />
+                    <Show
+                      when={cloning()}
+                      fallback={
+                        <button type="button" class="secondary" onClick={() => setSheet(undefined)}>
+                          {t("remote.cancel")}
+                        </button>
+                      }
+                    >
+                      <button type="button" class="secondary" onClick={() => void api.repoCloneCancel()}>
+                        {t("manage.cloneStop")}
+                      </button>
+                    </Show>
+                    <button type="button" disabled={cloning() || !cloneUrl().trim() || !cloneParent().trim()} onClick={() => void clone()}>
+                      {t("manage.cloneAndOpen")}
+                    </button>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+          </section>
+          <aside class="manage-detail" aria-label={t("manage.detail")}>
+            <Detail />
+          </aside>
+        </div>
+        <footer class="manage-foot">
+          <button type="button" class="secondary" aria-haspopup="menu" disabled={cloning()} onClick={addMenu}>
+            <Icon name="plus" size={13} />
+            {t("manage.add")}
+          </button>
+          <Show when={removed()}>
+            {(r) => (
+              <span class="manage-removed" role="status">
+                {t("manage.removed", { name: r().name })}{" "}
+                <button
+                  type="button"
+                  class="link"
+                  onClick={() => {
+                    r().undo();
+                    setRemoved(undefined);
+                    void loadBadges();
+                  }}
+                >
+                  {t("manage.undo")}
+                </button>
+              </span>
+            )}
+          </Show>
+          <span class="spacer" />
+          <span class="dim manage-keys">{t("manage.keys", { up: keyOf("repoUp") })}</span>
+        </footer>
+        <Show when={menu()}>{(request) => <ContextMenu request={request()} onClose={() => (setMenu(undefined), tree?.focus())} />}</Show>
+      </div>
+    </div>
+  );
+}

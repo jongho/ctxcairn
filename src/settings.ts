@@ -101,6 +101,22 @@ export interface Settings {
   repos: RepoEntry[];
   /** Paths of recently opened repositories (most recent first). Used for quick switch order. */
   recentRepos: string[];
+  /** Parent folders registered as a whole: the repositories found inside show under each. */
+  repoRoots: RootEntry[];
+  /** Order of the registered list in the Manage window. `manual` is the list's own order. */
+  repoSort: RepoSort;
+}
+
+export type RepoSort = "manual" | "recent" | "name";
+const REPO_SORTS: RepoSort[] = ["manual", "recent", "name"];
+
+/** A folder that holds repositories, registered as a whole. */
+export interface RootEntry {
+  path: string;
+  /** When it was last looked through, in milliseconds since 1970. */
+  scannedAt?: number;
+  /** Repositories found inside at that time, absolute. A copy: the folders may have changed since. */
+  found: string[];
 }
 
 export interface EditState {
@@ -112,7 +128,7 @@ export interface EditState {
 export interface RepoEntry {
   path: string;
   name: string;
-  /** Group name. Empty string if none. */
+  /** Group name. Empty string if none. Not shown: the list has no groups. Kept so the stored value stays as it was. */
   group: string;
   favorite: boolean;
   /** The worktree of this repository opened last. Opening the entry goes there. Absent for the main one. */
@@ -204,6 +220,8 @@ function load(): Settings {
     editState: {},
     repos: [],
     recentRepos: [],
+    repoRoots: [],
+    repoSort: "manual",
   };
   try {
     // Even if the stored value is corrupt or storage is unavailable, it starts with defaults.
@@ -220,6 +238,8 @@ function load(): Settings {
     // settings and what applies them stay, to bring the choice back.
     for (const key of ["fontUiWeight", "fontTextWeight", "fontCodeWeight"] as const) saved[key] = 400;
     if (!Array.isArray(saved.foldedRefs)) saved.foldedRefs = [];
+    if (!Array.isArray(saved.repoRoots)) saved.repoRoots = [];
+    if (!REPO_SORTS.includes(saved.repoSort)) saved.repoSort = defaults.repoSort;
     if (saved.dateFormat !== "locale") saved.dateFormat = "iso";
     // If a start mode is set, open in that mode regardless of the last mode.
     if (saved.startMode !== "last") saved.mode = saved.startMode;
