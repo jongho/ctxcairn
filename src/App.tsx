@@ -14,7 +14,8 @@ import DetailPanel from "./ui/DetailPanel";
 import CommitDiff from "./ui/CommitDiff";
 import DiffView from "./ui/DiffView";
 import NestedRepos from "./ui/NestedRepos";
-import RepoTree, { rememberNested, type TreeStep } from "./ui/RepoTree";
+import RepoManager, { type ManageSection } from "./ui/RepoManager";
+import OpenRepo from "./ui/OpenRepo";
 import NoRepo from "./ui/NoRepo";
 import InitRepo from "./ui/InitRepo";
 import NewFolder from "./ui/NewFolder";
@@ -31,7 +32,7 @@ import Sidebar from "./ui/Sidebar";
 import History, { opLabel } from "./ui/History";
 import BranchSwitch from "./ui/BranchSwitch";
 import Icon, { type IconName } from "./ui/Icon";
-import Repos, { registerRepo, touchRepo } from "./ui/Repos";
+import { registerRepo, rememberNested, touchRepo, type TreeStep } from "./ui/repoStore";
 import WorktreeCreate, { type WorktreeCreateRequest } from "./ui/WorktreeCreate";
 import WorktreeRemove from "./ui/WorktreeRemove";
 import PatchApply from "./ui/PatchApply";
@@ -200,15 +201,16 @@ export default function App() {
   // Operation history and the next operations to undo/redo.
   const [ops, setOps] = createSignal<OpHistory>();
   const [showHistory, setShowHistory] = createSignal(false);
+  /// The Open window (`Ctrl/⌘ O`).
   const [showRepos, setShowRepos] = createSignal(false);
-  // The Repositories dialog is cloning or scanning: it isn't closed from here either.
+  /// The Manage window (`Ctrl/⌘ Shift O`), the section it opens on, and in Folders the row to start on.
+  const [manage, setManage] = createSignal<{ section: ManageSection; focus?: string }>();
+  // The Manage window is cloning: it isn't closed from here either.
   const [reposBusy, setReposBusy] = createSignal(false);
   /// The folder the "Make a Git repository" dialog is open for.
   const [initFor, setInitFor] = createSignal<string>();
   const [newFolder, setNewFolder] = createSignal(false);
   const [showKeys, setShowKeys] = createSignal(false);
-  /// The repository tree: the folder gone into from and the repositories inside, to move between.
-  const [showTree, setShowTree] = createSignal(false);
   /// The patch being applied: from a dropped file or the clipboard, or none yet (chosen in the dialog).
   const [patchApply, setPatchApply] = createSignal<{ source?: PatchSource }>();
   const [showBranches, setShowBranches] = createSignal(false);
@@ -741,17 +743,15 @@ export default function App() {
 
   /// The repositories (or folders) left to go into one inside them, outermost first. Going back to one drops the rest.
   const [trail, setTrail] = createSignal<{ path: string; name: string }[]>([]);
-  /// How many repositories are inside the open one (submodules and repositories of their own), and a number bumped
-  /// whenever they come or go.
-  const [nestedCount, setNestedCount] = createSignal(0);
+  /// A number bumped whenever the repositories inside the open one come or go.
   const [nestedRev, setNestedRev] = createSignal(0);
+  /// Reads what is inside the open one, so the Manage window shows it at once, after going elsewhere too.
   async function countNested() {
     const s = summary();
-    if (!s) return setNestedCount(0);
+    if (!s) return;
     const found = await api.nestedList(s.session).catch(() => []);
     if (summary()?.session !== s.session) return;
     rememberNested(s.path, found);
-    setNestedCount(found.filter((n) => n.kind !== "worktree").length);
   }
 
   /// Opens a repository, worktree, or a folder git doesn't manage. Returns whether it opened.
@@ -1688,6 +1688,22 @@ export default function App() {
     }
   };
 
+  /// The open one's path from the repository it was gone into from, for the bar's name button.
+  const insideName = () => {
+    const s = summary();
+    const outer = trail()[trail().length - 1];
+    if (!s || !outer) return s?.name ?? "";
+    const base = outer.path.replace(/[\\/]+$/, "");
+    return s.path.startsWith(`${base}/`) ? s.path.slice(base.length + 1) : s.name;
+  };
+
+  const repoButtonTip = () => {
+    const s = summary();
+    if (!s) return withKey(t("cmd.open"), "openRepo");
+    const outer = trail()[trail().length - 1];
+    return [s.path, outer ? t("manage.outer", { name: outer.name }) : "", withKey(t("manage.buttonTip"), "manage")].filter(Boolean).join("\n");
+  };
+
   const commands: Command[] = [
     { title: "cmd.open", icon: "repo", run: () => setShowRepos(true) },
     { title: "cmd.search", icon: "search", run: () => searchBox?.focus() },
@@ -1701,7 +1717,8 @@ export default function App() {
     { title: "keys.title", icon: "keys", run: () => setShowKeys(true) },
     { title: "patch.applyCmd", icon: "branch", run: () => applyPatch() },
     { title: "patch.applyClipboardCmd", icon: "branch", run: () => void applyPatchFromClipboard() },
-    { title: "tree.title", icon: "repo", run: () => summary() && !busy() && (nestedCount() > 0 || trail().length > 0) && setShowTree(true) },
+    { title: "manage.openCurrent", icon: "repo", run: () => setManage({ section: "current" }) },
+    { title: "manage.openFolders", icon: "repo", run: () => setManage({ section: "folders" }) },
     { title: "tree.up", icon: "repo", run: goUp },
     { title: "branch.switchTitle", icon: "branch", run: () => !switchBlocked() && setShowBranches(true) },
     ...MODES.map((m) => ({ title: m.command, icon: (m.id === "git" ? "branch" : "editor") as IconName, run: () => setSettings("mode", m.id) })),
@@ -1861,16 +1878,16 @@ export default function App() {
           if (confirming()) setConfirming(undefined);
           else if (searchHelp()) setSearchHelp(undefined);
           else if (palette()) setPalette(false);
-          else if (showTree()) setShowTree(false);
+          else if (manage()) {
+            if (!reposBusy()) setManage(undefined);
+          }
           else if (patchApply()) setPatchApply(undefined);
           else if (showKeys()) setShowKeys(false);
           else if (showHistory()) setShowHistory(false);
           else if (showSettings()) setShowSettings(false);
           else if (showBranches()) setShowBranches(false);
           // Its own keys close it when focus is inside; this is for focus left outside it.
-          else if (showRepos()) {
-            if (!reposBusy()) setShowRepos(false);
-          }
+          else if (showRepos()) setShowRepos(false);
           else if (gitInfo()?.found === false && !gitMissingClosed()) setGitMissingClosed(true);
           e.preventDefault();
           return;
@@ -1881,11 +1898,11 @@ export default function App() {
         } else if (showSettings() && !confirming() && mod && (e.key === "," || e.code === "Comma")) {
           setShowSettings(false);
           e.preventDefault();
-        } else if (showTree() && !confirming() && treeKey(e)) {
-          setShowTree(false);
+        } else if (manage() && !confirming() && treeKey(e)) {
+          if (!reposBusy()) setManage(undefined);
           e.preventDefault();
         } else if (showRepos() && !confirming() && mod && !e.shiftKey && !e.altKey && (key === "o" || (key === "p" && settings.mode === "git"))) {
-          if (!reposBusy()) setShowRepos(false);
+          setShowRepos(false);
           e.preventDefault();
         }
         return;
@@ -1984,8 +2001,8 @@ export default function App() {
         if (settings.mode === "edit") edit?.save();
         if (settings.mode === "edit" || isTauri) e.preventDefault();
       } else if (treeKey(e)) {
-        // The repository tree: the folder around and the repositories inside, to go into one or back out.
-        if (summary() && !busy() && (nestedCount() > 0 || trail().length > 0)) setShowTree(true);
+        // The Manage window, on what is open now: the way in, and the repositories inside to go into.
+        setManage({ section: "current" });
         e.preventDefault();
       } else if (upKey(e) && !isEditableTarget(e.target)) {
         // Up to the repository this one was gone into from. In a text field or the editor the key deletes, as there.
@@ -2229,33 +2246,25 @@ export default function App() {
             )}
           </For>
         </div>
-        <button type="button" class="secondary repo-button" disabled={busy()} title={`${summary()?.path ?? ""}\n${withKey(t("repos.title"), "openRepo")}`} {...shortcutAttrs("openRepo")} onClick={() => setShowRepos(true)}>
-          <Icon name="repo" />
+        {/* What is open: opens the Manage window on it. Inside another repository it shows the path from there and a
+            subfolder icon, so being inside is plain without naming the outer one on the bar. */}
+        <button
+          type="button"
+          class="secondary repo-button"
+          disabled={busy()}
+          title={repoButtonTip()}
+          {...shortcutAttrs(summary() ? "manage" : "openRepo")}
+          onClick={() => (summary() ? setManage({ section: "current" }) : setShowRepos(true))}
+        >
+          <Icon name={trail().length > 0 ? "subfolder" : summary()?.linked ? "branch" : "repo"} />
           <span class="repo-button-name">
             {/* A linked worktree shows which repository it belongs to, so editing the wrong copy is hard to miss. */}
-            <Show when={summary()?.linked} fallback={summary()?.name ?? t("repos.title")}>
+            <Show when={summary()?.linked} fallback={trail().length > 0 ? insideName() : (summary()?.name ?? t("repos.title"))}>
               {summary()!.repoName}
               <span class="dim"> › </span>
               <span class="repo-button-worktree">{summary()!.name}</span>
             </Show>
           </span>
-          <span class="dim"> ▾</span>
-        </button>
-        {/* Into a repository inside this one, or back out. Always there, so the bar doesn't shift; off when neither applies. */}
-        <button
-          type="button"
-          class="secondary nested-button"
-          disabled={busy() || !summary() || (nestedCount() === 0 && trail().length === 0)}
-          title={withKey(t("nested.buttonTip"), "repoTree")}
-          aria-label={t("nested.button")}
-          {...shortcutAttrs("repoTree")}
-          onClick={() => setShowTree(true)}
-        >
-          <Icon name="repo" />
-          <Show when={trail().length > 0} fallback={<span class="dim">{nestedCount() > 0 ? formatNumber(nestedCount()) : ""}</span>}>
-            <span class="dim">↰ {trail()[trail().length - 1].name}</span>
-          </Show>
-          <span class="dim">▾</span>
         </button>
         {/* The current branch. Click to switch to another. Can't switch during a merge or rebase. */}
         <Show when={work()}>
@@ -2484,6 +2493,7 @@ export default function App() {
                 onFile={setEditFile}
                 onOpenWorktree={(path) => void open(path)}
                 onOpenNested={(rel) => void openNested(rel)}
+                onManageNested={() => setManage({ section: "current" })}
                 onSubmoduleUpdate={isFolder() || opBusy() ? undefined : (rel) => void updateSubmodule(rel)}
                 nestedRev={nestedRev()}
                 folder={repoKind() === "folder"}
@@ -2500,7 +2510,7 @@ export default function App() {
               when={!isFolder()}
               fallback={
                 <NoRepo onOpenOther={() => setShowRepos(true)} onInit={() => setInitFor(s().path)}>
-                  <NestedRepos session={s().session} root={s().path} variant="overview" rev={nestedRev()} shown={settings.mode === "git"} onOpen={(rel) => void openNested(rel)} />
+                  <NestedRepos session={s().session} root={s().path} variant="overview" rev={nestedRev()} shown={settings.mode === "git"} onOpen={(rel) => void openNested(rel)} onManage={() => setManage({ section: "current" })} />
                 </NoRepo>
               }
             >
@@ -3029,22 +3039,6 @@ export default function App() {
       <Show when={palette()}>
         <Palette commands={commands} onClose={() => setPalette(false)} />
       </Show>
-      <Show when={showTree() && summary()}>
-        {(s) => (
-          <RepoTree
-            chain={[...trail(), { path: s().path, name: s().name }]}
-            session={s().session}
-            onGo={(path, steps) => void goTree(path, steps)}
-            onUp={trail().length > 0 ? goUp : undefined}
-            onRegister={
-              settings.repos.some((r) => r.path === s().path || r.path === s().main)
-                ? undefined
-                : () => registerRepo(s().linked && s().main ? s().main! : s().path)
-            }
-            onClose={() => setShowTree(false)}
-          />
-        )}
-      </Show>
       <Show when={patchApply() && sessionId() != null && work()}>
         <PatchApply
           session={sessionId()!}
@@ -3101,19 +3095,38 @@ export default function App() {
       </Show>
       <ShortcutHints />
       <Show when={showRepos()}>
-        <Repos
-          current={summary()?.path}
+        <OpenRepo
           home={summary() && (summary()!.linked && summary()!.main ? summary()!.main! : summary()!.path)}
-          worktrees={worktrees()}
           onOpen={(p) => void openEntry(p)}
-          onOpenWorktree={(p) => void open(p)}
-          onNewWorktree={branches() ? () => (setShowRepos(false), worktreeActions.create({ mode: "new" })) : undefined}
-          onInit={(path) => (setShowRepos(false), setInitFor(path))}
-          onNewFolder={() => (setShowRepos(false), setNewFolder(true))}
+          onOpenFolder={(p) => void open(p, { register: false })}
+          onManage={(path) => (setShowRepos(false), setManage({ section: "folders", focus: path }))}
           onClose={() => setShowRepos(false)}
-          onBusy={setReposBusy}
-          onError={fail}
         />
+      </Show>
+      <Show when={manage()} keyed>
+        {(m) => (
+          <RepoManager
+            section={m.section}
+            focus={m.focus}
+            summary={summary()}
+            trail={trail()}
+            worktrees={worktrees()}
+            nestedRev={nestedRev()}
+            busy={busy()}
+            onOpen={(p) => void openEntry(p)}
+            onGo={(path, steps) => void goTree(path, steps)}
+            onBack={(at) => void backTo(at)}
+            onOpenWorktree={(p) => void open(p)}
+            onNewWorktree={branches() ? () => worktreeActions.create({ mode: "new" }) : undefined}
+            onRemoveWorktree={(p) => worktreeActions.remove(p)}
+            onUpdateSubmodule={(rel) => void updateSubmodule(rel)}
+            onInit={(path) => setInitFor(path)}
+            onNewFolder={() => setNewFolder(true)}
+            onError={fail}
+            onBusy={setReposBusy}
+            onClose={() => setManage(undefined)}
+          />
+        )}
       </Show>
       {/* Keyed: another folder gets a fresh dialog, not this one's preview. */}
       <Show when={initFor()} keyed>

@@ -30,7 +30,7 @@ import NestedRepos from "./NestedRepos";
 import { findFolded } from "../fold";
 import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
-import { fuzzy } from "./Repos";
+import { fuzzy } from "./repoStore";
 import { followCursor } from "./followCursor";
 import { modal } from "./dialogFocus";
 
@@ -111,6 +111,8 @@ interface Props {
   folder?: boolean;
   /** Opens a repository inside this folder (a submodule or one of its own), by its path relative to the folder. */
   onOpenNested?: (rel: string) => void;
+  /** Shows the repositories inside in the Manage window. */
+  onManageNested?: () => void;
   /** Bumped when repositories inside came or went. */
   nestedRev?: number;
   /** Checks out a submodule not checked out yet. Absent while that can't run (a plain folder, another job running). */
@@ -2702,6 +2704,7 @@ export default function EditMode(props: Props) {
             rev={props.nestedRev}
             startOpen={mostlyRepos()}
             onOpen={(rel) => props.onOpenNested?.(rel)}
+            onManage={props.onManageNested}
           />
         </Show>
         <div class="edit-tree" classList={{ hidden: side() !== "tree" }} ref={treeBox} tabIndex={0} onKeyDown={treeKey} onScroll={(e) => setTreeTop(e.currentTarget.scrollTop)} onContextMenu={(e) => treeMenu(e)}>
