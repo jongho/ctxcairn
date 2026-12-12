@@ -14,6 +14,8 @@ const PATHS = {
   cloud: [{ d: "M4.6 12.6a3 3 0 0 1-.4-6 4.2 4.2 0 0 1 8.1 1.1 2.5 2.5 0 0 1-.2 4.9z" }],
   /** Repository — a folder. */
   repo: [{ d: "M1.8 4.2a1 1 0 0 1 1-1h3.1l1.4 1.5h5.9a1 1 0 0 1 1 1v6.6a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" }],
+  /** Open — an open folder: the back of the folder with its flap tipped forward. */
+  folderOpen: [{ d: "M1.8 12.8V4.2a1 1 0 0 1 1-1h3.1l1.4 1.5h4.9a1 1 0 0 1 1 1v1.1" }, { d: "M1.8 12.8l2.1-5.3a.9.9 0 0 1 .8-.6h9a.5.5 0 0 1 .5.7l-2 4.6a1 1 0 0 1-.9.6z" }],
   /** A folder inside another: a line coming down from above and turning into a small folder. */
   subfolder: [
     { d: "M2 1.8v7.4h2.6" },
