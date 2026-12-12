@@ -561,7 +561,7 @@ export default function WorkPanel(props: Props) {
           }}
           spellcheck={false}
         />
-        <label class="check">
+        <label class="check" title={t("work.amendHint")}>
           <input type="checkbox" checked={amend()} disabled={!props.status.head} onChange={(e) => void toggleAmend(e.currentTarget.checked)} />
           {t("work.amend")}
         </label>
