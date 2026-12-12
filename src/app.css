@@ -1999,6 +1999,11 @@ code {
   gap: 12px;
 }
 
+/* The controls on the right keep their width; a long description on the left wraps instead. */
+.dialog .setting-row > :last-child {
+  flex-shrink: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     scroll-behavior: auto !important;
@@ -2063,6 +2068,7 @@ button.small-button {
   padding: 0 8px;
   font-size: 12px;
   line-height: 1;
+  white-space: nowrap;
 }
 
 .job {
