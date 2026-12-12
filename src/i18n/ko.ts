@@ -690,7 +690,7 @@ export const ko = {
   "edit.bg.graph": "모눈(큰 격자와 작은 격자)",
   "edit.tint": "편집 배경 색",
   "edit.tintHint": "편집 상태의 에디터 배경 색입니다. 라이트·다크 테마에 맞는 색으로 바뀝니다.",
-  "edit.mdColors": "문서 색 테마",
+  "edit.mdColors": "Markdown 색 테마",
   "edit.mdColorsHint": "Markdown 보기의 제목·표·인용에 색을 넣습니다. 어느 테마든 라이트·다크 모드에 맞춰 바뀝니다.",
   "edit.mdColors.plain": "기본 (단색)",
   "edit.mdColors.calm": "차분",
