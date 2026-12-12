@@ -395,6 +395,11 @@ export const ko = {
 
   "graph.noCommits": "아직 커밋이 없습니다. 변경된 파일을 스테이징하고 첫 커밋을 만드세요.",
   "graph.noCommitsAction": "작업 패널 열기",
+  "graph.label": "커밋 기록. 위아래 화살표로 커밋 선택",
+  "graph.spoken": "{subject}, {id}, {author}, {time}",
+  "layout.resizeSidebar": "왼쪽 패널 크기 조절",
+  "layout.resizeDetail": "오른쪽 패널 크기 조절",
+  "layout.resizeBottom": "아래 창 크기 조절",
 
   "hud.commits": "커밋 {count}개",
   "hud.loading": "기록 읽는 중… 지금까지 커밋 {count}개",
