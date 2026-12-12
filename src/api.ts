@@ -101,6 +101,16 @@ export class ApiError extends Error {
 /** Whether a response can be dropped because the graph changed in the meantime. */
 export const isStale = (e: unknown) => e instanceof ApiError && e.code === "stale";
 
+/// Calls an app command of its own (not through `rpc`), turning its `{ code, message }` failure into an `ApiError` too.
+async function command<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(name, args);
+  } catch (e) {
+    const err = e as { code?: string; message?: string };
+    throw new ApiError(err.code ?? "io", err.message ?? String(e));
+  }
+}
+
 async function rpc<T>(command: string, args: Record<string, unknown>): Promise<T> {
   if (isTauri) {
     try {
@@ -129,7 +139,9 @@ async function rpc<T>(command: string, args: Record<string, unknown>): Promise<T
 export const api = {
   gitLocate: (path: string) => rpc<GitInfo>("git_locate", { path }),
   /** Shows the file in the system's file manager. Only in the app; a browser can't. */
-  reveal: (session: number, path: string) => invoke<void>("reveal", { session, path }),
+  reveal: (session: number, path: string) => command<void>("reveal", { session, path }),
+  /// Fails with `not-found` when the file isn't in the working folder (any more).
+  localPath: (session: number, path: string) => rpc<string>("local_path", { session, path }),
   initialRepo: () => (isTauri ? invoke<string | null>("initial_repo") : Promise.resolve(null)),
   /** Opens a repository, or a folder git doesn't manage (folder mode). `asFolder` opens the folder alone even inside a repository. */
   openRepo: (path: string, asFolder = false) => rpc<Summary>("open_repo", { path, asFolder }),
