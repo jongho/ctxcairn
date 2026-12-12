@@ -2098,14 +2098,55 @@ export default function App() {
     if (initial) await openEntry(initial);
   });
 
+  // The window in CSS pixels. The webview's zoom already shrinks innerWidth; the browser preview zooms with CSS, so divide there.
+  const viewSize = () => {
+    const zoom = isTauri ? 1 : settings.zoom || 1;
+    return { w: window.innerWidth / zoom, h: window.innerHeight / zoom };
+  };
+  const [view, setView] = createSignal(viewSize());
+  const onResize = () => setView(viewSize());
+  window.addEventListener("resize", onResize);
+  onCleanup(() => window.removeEventListener("resize", onResize));
+  createEffect(on(() => settings.zoom, onResize, { defer: true }));
+
+  // Side panel sizes as stored, unless the window (at 200% zoom, say) is too small for them and the graph: then they give way
+  // together so the graph keeps GRAPH_MIN. The stored sizes stay, so the panels come back when there is room again.
+  const GRAPH_MIN = 280;
+  const shown = createMemo(() => {
+    const side = settings.showSidebar ? settings.sidebarWidth : 0;
+    const detail = settings.showDetail ? settings.detailWidth : 0;
+    const over = side + detail + GRAPH_MIN - view().w;
+    const k = over > 0 && side + detail > 0 ? Math.max(0, 1 - over / (side + detail)) : 1;
+    // The bottom pane gives way in CSS instead (.bottom shrinks before .top goes under its min-height).
+    return { sidebarWidth: Math.max(120, side * k), detailWidth: Math.max(200, detail * k), bottomHeight: settings.bottomHeight, fitted: k < 1 };
+  });
+
+  /// Sets a panel's size by hand. When the side panels are, or would be, squeezed, what is shown becomes what is stored
+  /// (the user is laying them out for this window now) and the other side panel gives up the room, so the graph keeps GRAPH_MIN.
+  function resize(key: "sidebarWidth" | "detailWidth" | "bottomHeight", value: number) {
+    const now = shown();
+    if (key === "bottomHeight") return setSettings(key, value);
+    const other = key === "sidebarWidth" ? "detailWidth" : "sidebarWidth";
+    const otherShown = other === "sidebarWidth" ? settings.showSidebar : settings.showDetail;
+    if (!now.fitted && value + (otherShown ? now[other] : 0) + GRAPH_MIN <= view().w) return setSettings(key, value);
+    const otherMin = other === "sidebarWidth" ? 120 : 200;
+    if (otherShown) value = Math.max(Math.min(value, Math.floor(view().w - GRAPH_MIN - otherMin)), Math.round(Math.min(now[key], value)));
+    batch(() => {
+      setSettings("sidebarWidth", Math.round(now.sidebarWidth));
+      setSettings("detailWidth", Math.round(now.detailWidth));
+      setSettings(key, value);
+      if (otherShown) setSettings(other, Math.max(otherMin, Math.min(Math.round(now[other]), Math.floor(view().w - GRAPH_MIN - value))));
+    });
+  }
+
   /// Resizes a panel by dragging its border. `sign` relates the drag direction to the direction the size grows.
   function drag(key: "sidebarWidth" | "detailWidth" | "bottomHeight", axis: "x" | "y", sign: 1 | -1, min: number, max: number) {
     return (e: PointerEvent) => {
       const start = axis === "x" ? e.clientX : e.clientY;
-      const size = settings[key];
+      const size = shown()[key];
       const move = (m: PointerEvent) => {
         const delta = ((axis === "x" ? m.clientX : m.clientY) - start) * sign;
-        setSettings(key, Math.max(min, Math.min(max, size + delta)));
+        resize(key, Math.max(min, Math.min(max, size + delta)));
       };
       const stop = () => {
         window.removeEventListener("pointermove", move);
@@ -2114,6 +2155,30 @@ export default function App() {
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", stop);
       e.preventDefault();
+    };
+  }
+
+  /// A panel border: dragged with the mouse, or focused with Tab and moved with the arrow keys (Shift for bigger steps).
+  function splitter(key: "sidebarWidth" | "detailWidth" | "bottomHeight", axis: "x" | "y", sign: 1 | -1, min: number, max: number, label: MessageKey) {
+    return {
+      role: "separator" as const,
+      tabIndex: 0,
+      "aria-orientation": axis === "x" ? ("vertical" as const) : ("horizontal" as const),
+      "aria-label": t(label),
+      "aria-valuemin": min,
+      "aria-valuemax": max,
+      get "aria-valuenow"() {
+        return Math.round(shown()[key]);
+      },
+      onPointerDown: drag(key, axis, sign, min, max),
+      onKeyDown: (e: KeyboardEvent) => {
+        const keys = axis === "x" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+        const dir = keys.indexOf(e.key);
+        if (dir < 0) return;
+        e.preventDefault();
+        const step = (e.shiftKey ? 64 : 16) * (dir === 1 ? 1 : -1) * sign;
+        resize(key, Math.max(min, Math.min(max, Math.round(shown()[key]) + step)));
+      },
     };
   }
 
@@ -2523,7 +2588,7 @@ export default function App() {
 
             <div class="body">
               <Show when={settings.showSidebar}>
-                <div class="pane" style={{ width: `${settings.sidebarWidth}px` }}>
+                <div class="pane" style={{ width: `${shown().sidebarWidth}px` }}>
                   <Sidebar
                     summary={s()}
                     branches={branches()}
@@ -2543,7 +2608,7 @@ export default function App() {
                     handle={(h) => (sidebar = h)}
                   />
                 </div>
-                <div class="splitter v" onPointerDown={drag("sidebarWidth", "x", 1, 140, 480)} />
+                <div class="splitter v" {...splitter("sidebarWidth", "x", 1, 140, 480, "layout.resizeSidebar")} />
               </Show>
               <div class="center">
                 <div class="top" ref={watchTop}>
@@ -2705,8 +2770,8 @@ export default function App() {
                     </Show>
                   </div>
                   <Show when={settings.showDetail}>
-                    <div class="splitter v" onPointerDown={drag("detailWidth", "x", -1, 240, 720)} />
-                    <div class="pane" style={{ width: `${settings.detailWidth}px` }}>
+                    <div class="splitter v" {...splitter("detailWidth", "x", -1, 240, 720, "layout.resizeDetail")} />
+                    <div class="pane" style={{ width: `${shown().detailWidth}px` }}>
                       <Show
                         when={workMode() && work()}
                         fallback={<DetailPanel session={sessionId()!} commit={selected()?.id} selectedPath={file()?.path} onFile={(f) => batch(() => (setFile(f), setFileCommit(selected()?.id), setViewingFile(false), setBottomClosed(false)))}
@@ -2757,10 +2822,10 @@ export default function App() {
                   </Show>
                 </div>
                 <Show when={bottomOpen()}>
-                  <div class="splitter h" onPointerDown={drag("bottomHeight", "y", -1, 120, 900)} />
+                  <div class="splitter h" {...splitter("bottomHeight", "y", -1, 120, 900, "layout.resizeBottom")} />
                   <div
                     class="bottom"
-                    style={{ height: `${settings.bottomHeight}px` }}
+                    style={{ height: `${shown().bottomHeight}px` }}
                     // A patch of the diff shown. With text selected, the menu copies it as anywhere else.
                     onContextMenu={(e) => {
                       if (e.defaultPrevented || window.getSelection()?.toString()) return;
