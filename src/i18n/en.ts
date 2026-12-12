@@ -718,7 +718,7 @@ export const en: Messages = {
   "edit.bg.graph": "Graph paper (large and small grid)",
   "edit.tint": "Editing background color",
   "edit.tintHint": "Background color behind the editor while editing. Each color has a light and a dark shade.",
-  "edit.mdColors": "Document color theme",
+  "edit.mdColors": "Markdown color theme",
   "edit.mdColorsHint": "Adds color to headings, tables, and quotes in rendered Markdown. Every theme follows light and dark mode.",
   "edit.mdColors.plain": "Default (plain)",
   "edit.mdColors.calm": "Calm",

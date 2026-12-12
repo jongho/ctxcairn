@@ -5911,7 +5911,7 @@ kbd {
 
 /* Markdown color themes (settings: mdColors). Each theme names one hue; every color here is that hue mixed with the
    theme's own --fg or --bg, so the same set reads right in light and dark mode without a second palette. Text colors
-   keep 70% hue against --fg, which holds about 5:1 or more on both backgrounds. Alerts keep their own colors. */
+   keep 70% hue against --fg, which holds about 5:1 or more on both backgrounds. Alerts keep their own colors. HTML files shown in the same view (.md-html) keep their own look. */
 :root[data-md-colors="calm"] {
   --mdc-hue: #0f766e;
 }
@@ -5932,7 +5932,7 @@ kbd {
   --mdc-hue: #9333ea;
 }
 
-:root[data-md-colors] .md-body {
+:root[data-md-colors] .md-body:not(.md-html) {
   --mdc-text: color-mix(in srgb, var(--mdc-hue) 70%, var(--fg));
   --mdc-line: color-mix(in srgb, var(--mdc-hue) 45%, var(--border));
   --mdc-head-bg: color-mix(in srgb, var(--mdc-hue) 12%, var(--bg));
@@ -5940,69 +5940,69 @@ kbd {
   --mdc-hover: color-mix(in srgb, var(--mdc-hue) 9%, var(--bg));
 }
 
-:root[data-md-colors] .md-body :is(h1, h2, h3) {
+:root[data-md-colors] .md-body:not(.md-html) :is(h1, h2, h3) {
   color: var(--mdc-text);
 }
 
-:root[data-md-colors] .md-body :is(h1, h2) {
+:root[data-md-colors] .md-body:not(.md-html) :is(h1, h2) {
   border-bottom-color: var(--mdc-line);
 }
 
-:root[data-md-colors] .md-body th {
+:root[data-md-colors] .md-body:not(.md-html) th {
   background: var(--mdc-head-bg);
 }
 
-:root[data-md-colors] .md-body blockquote:not(.md-alert) {
+:root[data-md-colors] .md-body:not(.md-html) blockquote:not(.md-alert) {
   border-left-color: var(--mdc-line);
 }
 
-:root[data-md-colors] .md-body tbody tr:nth-child(even) td {
+:root[data-md-colors] .md-body:not(.md-html) tbody tr:nth-child(even) td {
   background: var(--mdc-zebra);
 }
 
-:root[data-md-colors] .md-body tbody tr:hover td {
+:root[data-md-colors] .md-body:not(.md-html) tbody tr:hover td {
   background: var(--mdc-hover);
 }
 
 /* Calm: only headings and quotes take the hue; tables stay quiet. */
-:root[data-md-colors="calm"] .md-body th {
+:root[data-md-colors="calm"] .md-body:not(.md-html) th {
   background: var(--chrome);
 }
 
-:root[data-md-colors="calm"] .md-body tbody tr:nth-child(even) td {
+:root[data-md-colors="calm"] .md-body:not(.md-html) tbody tr:nth-child(even) td {
   background: none;
 }
 
 /* Notebook: quotes read as margin notes, on a light wash. */
-:root[data-md-colors="notebook"] .md-body blockquote:not(.md-alert) {
+:root[data-md-colors="notebook"] .md-body:not(.md-html) blockquote:not(.md-alert) {
   background: var(--mdc-zebra);
   border-left-width: 4px;
 }
 
-:root[data-md-colors="notebook"] .md-body :is(h1, h2) {
+:root[data-md-colors="notebook"] .md-body:not(.md-html) :is(h1, h2) {
   border-bottom-style: dashed;
 }
 
 /* Report: solid table headers and a firm line under the title. The header text takes --bg, which is light where the
    mixed fill is dark and dark where it is light, so it holds in both modes. */
-:root[data-md-colors="report"] .md-body th {
+:root[data-md-colors="report"] .md-body:not(.md-html) th {
   background: color-mix(in srgb, var(--mdc-hue) 55%, var(--fg));
   color: var(--bg);
   border-color: color-mix(in srgb, var(--mdc-hue) 55%, var(--fg));
 }
 
-:root[data-md-colors="report"] .md-body h1 {
+:root[data-md-colors="report"] .md-body:not(.md-html) h1 {
   border-bottom-width: 2px;
   border-bottom-color: var(--mdc-text);
 }
 
 /* Editorial: a bar beside second-level headings instead of a rule under them. */
-:root[data-md-colors="editorial"] .md-body h2 {
+:root[data-md-colors="editorial"] .md-body:not(.md-html) h2 {
   border-bottom: 0;
   border-left: 4px solid var(--mdc-line);
   padding: 0 0 0 10px;
 }
 
-:root[data-md-colors="editorial"] .md-body h1 {
+:root[data-md-colors="editorial"] .md-body:not(.md-html) h1 {
   border-bottom-width: 2px;
 }
