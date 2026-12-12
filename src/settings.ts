@@ -88,6 +88,9 @@ export interface Settings {
   editTint: EditTint;
   /** Edit mode — text width of rendered Markdown. Narrow (readable line length), wide, or window width. */
   mdWidth: "narrow" | "wide" | "full";
+  /** Edit mode — colors of rendered Markdown (headings, tables, quotes). `plain` keeps them single-color. Every set
+   *  works in both light and dark: its colors are mixed with the theme's own text and background. */
+  mdColors: MdColors;
   /** Edit mode — initial mode when opening a regular file. */
   defaultFileView: DefaultFileView;
   /** Edit mode — initial mode when opening a Markdown or HTML file. */
@@ -133,6 +136,8 @@ export const EDIT_BACKGROUNDS = ["none", "grid", "dots", "ruled", "graph"] as co
 export type EditBackground = (typeof EDIT_BACKGROUNDS)[number];
 export const EDIT_TINTS = ["default", "cream", "mint", "sky", "lavender"] as const;
 export type EditTint = (typeof EDIT_TINTS)[number];
+export const MD_COLORS = ["plain", "calm", "docs", "notebook", "report", "editorial"] as const;
+export type MdColors = (typeof MD_COLORS)[number];
 export type DefaultMdView = "view" | "edit" | "split";
 /// Font weights offered, as CSS numbers. Stored as numbers, so labels can change without touching saved settings.
 export const FONT_WEIGHTS = [300, 400, 500] as const;
@@ -193,6 +198,7 @@ function load(): Settings {
     editBackground: "grid",
     editTint: "default",
     mdWidth: "narrow",
+    mdColors: "plain",
     defaultFileView: "edit",
     defaultMdView: "edit",
     editState: {},
@@ -208,6 +214,7 @@ function load(): Settings {
     const saved: Settings = { ...defaults, ...stored };
     if (!EDIT_BACKGROUNDS.includes(saved.editBackground)) saved.editBackground = defaults.editBackground;
     if (!EDIT_TINTS.includes(saved.editTint)) saved.editTint = defaults.editTint;
+    if (!MD_COLORS.includes(saved.mdColors)) saved.mdColors = defaults.mdColors;
     if (!HAN_LANGS.includes(saved.hanLang)) saved.hanLang = defaults.hanLang;
     // The weight choice is off the settings for now, so every font is Regular, whatever was chosen before. The
     // settings and what applies them stay, to bring the choice back.
@@ -292,5 +299,8 @@ createRoot(() => {
     // CSS picks colors from this attribute. When following the system, the attribute is removed and @media takes over.
     if (settings.theme === "system") delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = settings.theme;
+    // Markdown colors, the same way: no attribute is the plain look.
+    if (settings.mdColors === "plain") delete document.documentElement.dataset.mdColors;
+    else document.documentElement.dataset.mdColors = settings.mdColors;
   });
 });

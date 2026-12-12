@@ -6,7 +6,7 @@ import { latestRelease, newer, type Release } from "./updates";
 import { ApiError, api, beforeClose, onFileDrop, type PatchOf, type PatchSource, type PatchTarget, pickPatchSave, closeWindow, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type RefDto, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, userLanguages, formatBytes, formatClock, formatNumber, type Language, languages, t } from "./i18n";
-import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type HanLang, type Mode, setSettings, settings, type Theme } from "./settings";
+import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type HanLang, MD_COLORS, type MdColors, type Mode, setSettings, settings, type Theme } from "./settings";
 import { isDark } from "./theme";
 import wordmarkDark from "./assets/brand/ctxcairn-wordmark-dark.svg";
 import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
@@ -3584,6 +3584,16 @@ export default function App() {
                 </For>
               </div>
             </div>
+            <label>
+              <span>
+                {t("edit.mdColors")}
+                <br />
+                <small class="dim">{t("edit.mdColorsHint")}</small>
+              </span>
+              <select value={settings.mdColors} onChange={(e) => setSettings("mdColors", e.currentTarget.value as MdColors)}>
+                <For each={MD_COLORS}>{(name) => <option value={name}>{t(`edit.mdColors.${name}`)}</option>}</For>
+              </select>
+            </label>
             <h3 class="settings-section">
               <Icon name="auth" /> {t("settings.secAuth")}
             </h3>
