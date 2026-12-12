@@ -552,7 +552,7 @@ export const en: Messages = {
   "work.discard": "Discard changes",
   "work.more": "Showing {shown} of {total}",
   "work.message": "Commit message (first line is the subject)",
-  "work.amend": "Amend",
+  "work.amend": "Amend last commit",
   "work.amendHint": "Replace the last commit instead of making a new one (git commit --amend)",
   "work.commit": "Commit",
   "work.committing": "Committing…",
