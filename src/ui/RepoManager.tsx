@@ -42,6 +42,8 @@ import {
 } from "./repoStore";
 
 export type ManageSection = "current" | "folders";
+/** A way to add that the window starts right away, asked for from the Open window. */
+export type ManageStart = "addRoot" | "clone";
 
 type Kind = "repo" | "folder" | "worktree" | "submodule" | "submodule-missing" | "root";
 
@@ -76,6 +78,7 @@ interface Props {
   section: ManageSection;
   /** Folders: the row to start on. */
   focus?: string;
+  start?: ManageStart;
   summary?: Summary;
   trail: TreeStep[];
   worktrees: WorktreeInfo[];
@@ -157,6 +160,8 @@ export default function RepoManager(props: Props) {
   onMount(() => {
     void loadBadges();
     queueMicrotask(() => tree?.focus());
+    if (props.start === "clone") setSheet("clone");
+    else if (props.start === "addRoot") void addRoot();
   });
 
   // ── Current ───────────────────────────────────────────
