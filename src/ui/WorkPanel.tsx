@@ -68,6 +68,8 @@ export default function WorkPanel(props: Props) {
   const [message, setMessage] = createSignal("");
   const [amend, setAmend] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
+  // Set only while a commit runs, so staging and other changes don't label the button "Committing…".
+  const [committing, setCommitting] = createSignal(false);
   const [done, setDone] = createSignal("");
 
   // "Committed abc123" is about the moment just after: a new message, another branch, or another repository ends it.
@@ -324,6 +326,7 @@ export default function WorkPanel(props: Props) {
   async function commit() {
     if (busy()) return;
     setBusy(true);
+    setCommitting(true);
     setDone("");
     const session = props.session;
     try {
@@ -338,6 +341,7 @@ export default function WorkPanel(props: Props) {
     } catch (e) {
       if (session === props.session) props.onError(e);
     } finally {
+      setCommitting(false);
       setBusy(false);
     }
   }
@@ -570,7 +574,7 @@ export default function WorkPanel(props: Props) {
             {done() || (props.status.branch ? t("work.onBranch", { branch: props.status.branch }) : t("work.detached"))}
           </span>
           <button disabled={!canCommit()} onClick={commit} title="Ctrl/⌘ Enter">
-            {busy() ? t("work.committing") : t("work.commit")}
+            {committing() ? t("work.committing") : t("work.commit")}
           </button>
         </div>
       </section>
