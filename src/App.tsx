@@ -2008,9 +2008,10 @@ export default function App() {
         undoRedo(e.shiftKey ? "redo" : "undo");
         e.preventDefault();
       } else if (e.key === "Escape") {
-        // With no dialog open, Esc first closes the error notice.
-        if (!e.defaultPrevented && error()) {
-          setError("");
+        // With no dialog open, Esc first closes the notices at the top: the error, the short message and "opened from".
+        // The update notice stays: its × skips that version for good.
+        if (!e.defaultPrevented && (error() || flash() || openedFrom())) {
+          batch(() => (setError(""), setFlash(""), setOpenedFrom(undefined)));
           e.preventDefault();
           return;
         }
