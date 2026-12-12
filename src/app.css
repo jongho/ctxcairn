@@ -6,7 +6,8 @@
 
   --bg: #fbfbfa;
   --fg: #1d2126;
-  --dim: #6b7480;
+  /* Secondary text: at least 4.5:1 on --chrome and on --selected. */
+  --dim: #5f6873;
   --row-alt: #f1f2f1;
   --selected: #dbe8fb;
   --hit: #fff3c4;
@@ -23,7 +24,9 @@
   --raised-head: #e9f0fa;
   --raised-border: #c4ccd6;
   --scrim: rgb(20 24 30 / 0.38);
-  --accent: #2f7de1;
+  /* Also used as text (links, ? buttons) and under white text: at least 4.5:1 both ways on --bg and --chrome. */
+  --accent: #266bc4;
+  --on-accent: #ffffff;
   /* Edits not saved yet. One orange for both themes (not redefined for dark): it reads on light and dark alike. */
   --unsaved: #e8770e;
   --danger-bg: #fbe4e2;
@@ -128,6 +131,7 @@
     --raised-border: #3b4450;
     --scrim: rgb(0 0 0 / 0.6);
     --accent: #5a9cf0;
+    --on-accent: #16191d;
     --danger-bg: #4a1d1a;
     --danger-fg: #ffb4ab;
     --warn-bg: #3d3210;
@@ -180,6 +184,7 @@
   --raised-border: #3b4450;
   --scrim: rgb(0 0 0 / 0.6);
   --accent: #5a9cf0;
+  --on-accent: #16191d;
   --danger-bg: #4a1d1a;
   --danger-fg: #ffb4ab;
   --warn-bg: #3d3210;
@@ -287,7 +292,7 @@ input.grow {
 button {
   height: 28px;
   padding: 0 12px;
-  color: #fff;
+  color: var(--on-accent);
   background: var(--accent);
   border: 0;
   border-radius: 6px;
@@ -398,7 +403,7 @@ button.link:active:not(:disabled),
 }
 
 .segmented button.on {
-  color: #fff;
+  color: var(--on-accent);
   background: var(--accent);
 }
 
@@ -418,6 +423,15 @@ button.link:active:not(:disabled),
 
 .toolbar {
   min-height: 41px;
+}
+
+/* A narrow window, or 200% zoom: the bars wrap onto a second line instead of clipping their buttons. */
+@media (max-width: 900px) {
+  .toolbar,
+  .filterbar {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
 }
 
 .filterbar {
@@ -573,7 +587,7 @@ button.link:active:not(:disabled),
 .pill {
   padding: 1px 8px;
   font-size: 11px;
-  color: var(--badge-fg);
+  color: var(--on-accent);
   background: var(--accent);
   border-radius: 999px;
 }
@@ -586,7 +600,8 @@ button.link:active:not(:disabled),
 
 .pill.idle {
   color: var(--dim);
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  /* Faint enough that --dim on it stays at least 4.5:1 in both themes. */
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
 }
 
 .dim {
@@ -723,13 +738,15 @@ button.link:active:not(:disabled),
 
 .top {
   flex: 1;
-  min-height: 80px;
+  /* The graph keeps this much when the window is short (200% zoom); the bottom pane gives way first. */
+  min-height: 160px;
   display: flex;
 }
 
 .bottom {
   position: relative;
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 100px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -786,6 +803,23 @@ button.link:active:not(:disabled),
   content: "";
   position: absolute;
   inset: -3px 0;
+}
+
+/* Focused with Tab to resize by the arrow keys: the line itself turns into the ring. */
+.splitter:focus-visible {
+  outline: none;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Read by screen readers, not shown. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* ── Graph ─────────────────────────────── */
@@ -1165,19 +1199,20 @@ code {
   text-align: center;
   color: #fff;
   border-radius: 3px;
-  background: var(--dim);
+  /* Fixed in both themes: white letters stay at least 4.5:1 on each (the theme's --plus/--dim are too light in dark). */
+  background: #5f6873;
 }
 
 .status-A {
-  background: var(--plus);
+  background: #1a7f37;
 }
 
 .status-D {
-  background: var(--minus);
+  background: #b3261e;
 }
 
 .status-M {
-  background: #b7791f;
+  background: #9a6700;
 }
 
 .status-R,
@@ -1634,7 +1669,7 @@ code {
 }
 
 .pdf-bar button.on {
-  color: #fff;
+  color: var(--on-accent);
   background: var(--accent);
   border-color: var(--accent);
 }
@@ -1976,6 +2011,11 @@ code {
   background: var(--selected);
 }
 
+/* Secondary text on the selected strip: --dim is too faint on dark --selected. */
+.work-strip.on .dim {
+  color: color-mix(in srgb, var(--fg) 75%, var(--selected));
+}
+
 .work-main {
   flex: 1;
   min-width: 0;
@@ -2070,6 +2110,12 @@ button.small-button {
   padding: 0 4px 0 0;
   /* Shift+click picks a range of rows; it shouldn't select their text too. */
   user-select: none;
+}
+
+/* The row is 24px tall: its buttons take the full height, the smallest comfortable pointer target. */
+.work-row button.icon {
+  width: 24px;
+  height: 24px;
 }
 
 /* Over a list while several of its rows are picked. */
@@ -2425,7 +2471,7 @@ button.danger-text {
   white-space: nowrap;
   flex-shrink: 0;
   background: var(--accent);
-  color: var(--badge-fg);
+  color: var(--on-accent);
 }
 
 .repo-main-tag {
@@ -2879,25 +2925,52 @@ button.tree-refresh.turning .icon {
   font-size: 12px;
 }
 
+/* A list row that is a real button (reachable by Tab, opened by Enter or Space) but looks like a plain row. */
+button.row-button {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  background: transparent;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+button.row-button:hover:not(:disabled) {
+  filter: none;
+  background: var(--row-alt);
+}
+
+button.row-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .find-file {
-  padding: 4px 2px 1px;
+  display: flex;
+  align-items: center;
   font-weight: var(--font-w-bold);
+}
+
+button.find-file-open {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 2px 1px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
 }
 
-.find-hit {
+button.find-hit {
   display: flex;
   gap: 6px;
   padding: 1px 2px 1px 10px;
-  cursor: pointer;
 }
 
-.find-hit:hover,
-.find-file:hover,
-.outline-row:hover {
+.find-file:hover {
   background: var(--row-alt);
 }
 
@@ -3364,12 +3437,11 @@ strong {
   margin: 0;
 }
 
-.outline-row {
+button.outline-row {
   padding: 2px 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
 }
 
 .quick-open li {
@@ -4994,7 +5066,7 @@ kbd {
   padding: 1px 5px;
   font-size: 11px;
   border-radius: 8px;
-  color: var(--badge-fg);
+  color: var(--on-accent);
   background: var(--accent);
 }
 
@@ -5284,7 +5356,8 @@ kbd {
   visibility: hidden;
 }
 
-.find-file:hover .find-file-replace {
+.find-file:hover .find-file-replace,
+.find-file:focus-within .find-file-replace {
   visibility: visible;
 }
 
@@ -5597,7 +5670,7 @@ kbd {
 }
 
 .init-chips .on {
-  color: var(--accent-fg, #fff);
+  color: var(--on-accent);
   background: var(--accent);
   border-color: var(--accent);
 }

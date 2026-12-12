@@ -9,7 +9,7 @@
 
 import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { api, isStale, type Row, type Summary } from "../api";
-import { contentLang, currentLanguage, formatTime } from "../i18n";
+import { contentLang, currentLanguage, formatTime, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { isDark } from "../theme";
 import { pixelRatio } from "../zoom";
@@ -129,6 +129,9 @@ export default function GraphCanvas(props: Props) {
   let scheduled = false;
   let selected = -1;
   // Remembered so that when the selected row's data hasn't arrived yet, it can be reported once it does.
+  // The canvas is invisible to screen readers: the selected commit is spoken through a live region instead.
+  const [spoken, setSpoken] = createSignal("");
+  const speak = (row: Row) => setSpoken(t("graph.spoken", { subject: row.subject, id: row.id.slice(0, 8), author: row.author, time: formatTime(row.time) }));
   let announce = -1;
   let announceRestored = false;
   let drawAvg = 0;
@@ -158,6 +161,7 @@ export default function GraphCanvas(props: Props) {
         stale.delete(page);
         while (pages.size > MAX_PAGES) pages.delete(pages.keys().next().value!);
         if (announce >= 0 && rowAt(announce)) {
+          speak(rowAt(announce)!);
           props.onSelect(rowAt(announce), announceRestored);
           announce = -1;
         }
@@ -385,7 +389,10 @@ export default function GraphCanvas(props: Props) {
       else if (y + ROW_H > scroller.scrollTop + height) scroller.scrollTop = y + ROW_H - height;
     }
     const data = rowAt(selected);
-    if (data) props.onSelect(data, restore);
+    if (data) {
+      speak(data);
+      props.onSelect(data, restore);
+    }
     else {
       announce = selected;
       announceRestored = restore;
@@ -581,6 +588,9 @@ export default function GraphCanvas(props: Props) {
       lang={contentLang()}
       ref={scroller}
       tabIndex={0}
+      role="group"
+      aria-label={t("graph.label")}
+      aria-describedby="graph-spoken"
       onKeyDown={onKey}
       onScroll={schedule}
       onWheel={(e) => {
@@ -614,7 +624,10 @@ export default function GraphCanvas(props: Props) {
         props.onContext?.(row, e);
       }}
     >
-      <canvas ref={canvas} class="graph-canvas" />
+      <canvas ref={canvas} class="graph-canvas" aria-hidden="true" />
+      <div id="graph-spoken" class="sr-only" aria-live="polite">
+        {spoken()}
+      </div>
       <div class="graph-resizer" style={{ "margin-left": `${graphW() - 3}px`, "margin-top": `${-viewH()}px`, height: `${viewH()}px` }} onPointerDown={startResize} />
       {/* An empty box that only creates scroll length. The canvas is sticky, so its height is subtracted. */}
       <div style={{ height: `${Math.max(0, (props.summary.rows ?? 0) * ROW_H - viewH())}px` }} />

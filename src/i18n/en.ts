@@ -409,6 +409,11 @@ export const en: Messages = {
 
   "graph.noCommits": "No commits yet. Stage the changed files and make the first commit.",
   "graph.noCommitsAction": "Open the working changes",
+  "graph.label": "Commit history. Up and down arrows select a commit",
+  "graph.spoken": "{subject}, {id}, {author}, {time}",
+  "layout.resizeSidebar": "Resize the sidebar",
+  "layout.resizeDetail": "Resize the details pane",
+  "layout.resizeBottom": "Resize the bottom pane",
 
   "hud.commits": "{count} commits",
   "hud.commits#one": "{count} commit",
