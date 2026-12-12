@@ -691,9 +691,12 @@ export default function App() {
       try {
         await api.localPath(session, path);
       } catch (e) {
+        if (sessionId() !== session) return;
         if (e instanceof ApiError && e.code === "not-found") return void setError(t("error.fileGone", { path }));
         // Anything else is for edit mode to report as it opens the file.
       }
+      // Another repository was opened meanwhile: the path belongs to the one left.
+      if (sessionId() !== session) return;
     }
     setSettings("mode", "edit");
     edit?.open(path);
@@ -2010,7 +2013,8 @@ export default function App() {
       } else if (e.key === "Escape") {
         // With no dialog open, Esc first closes the notices at the top: the error, the short message and "opened from".
         // The update notice stays: its × skips that version for good.
-        if (!e.defaultPrevented && (error() || flash() || openedFrom())) {
+        // Not while composing: there Esc cancels the composition.
+        if (!e.defaultPrevented && !e.isComposing && (error() || flash() || openedFrom())) {
           batch(() => (setError(""), setFlash(""), setOpenedFrom(undefined)));
           e.preventDefault();
           return;
@@ -2183,7 +2187,10 @@ export default function App() {
       tabIndex: 0,
       "aria-orientation": axis === "x" ? ("vertical" as const) : ("horizontal" as const),
       "aria-label": t(label),
-      "aria-valuemin": min,
+      // A panel squeezed to fit a small window goes below the drag minimum; the range has to include it.
+      get "aria-valuemin"() {
+        return Math.min(min, Math.round(shown()[key]));
+      },
       "aria-valuemax": max,
       get "aria-valuenow"() {
         return Math.round(shown()[key]);

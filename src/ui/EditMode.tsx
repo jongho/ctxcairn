@@ -3109,7 +3109,13 @@ export default function EditMode(props: Props) {
             </Show>
             <Show when={diffing() && tab()?.path === diffing()!.path ? tab() : undefined}>
               {(x) => (
-                <div class="edit-diff" tabIndex={-1} ref={focusDiff} onKeyDown={(e) => e.key === "Escape" && closeDiff()}>
+                <div class="edit-diff" tabIndex={-1} ref={focusDiff} onKeyDown={(e) => {
+                  if (e.key !== "Escape") return;
+                  // Taken here, so the same press doesn't also close a notice at the top.
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeDiff();
+                }}>
                   <div class="edit-diff-bar">
                     <button type="button" class="quiet" onClick={closeDiff}>
                       {t("edit.diffBack")}
