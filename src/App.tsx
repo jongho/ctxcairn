@@ -14,7 +14,7 @@ import DetailPanel from "./ui/DetailPanel";
 import CommitDiff from "./ui/CommitDiff";
 import DiffView from "./ui/DiffView";
 import NestedRepos from "./ui/NestedRepos";
-import RepoManager, { type ManageSection } from "./ui/RepoManager";
+import RepoManager, { type ManageSection, type ManageStart } from "./ui/RepoManager";
 import OpenRepo from "./ui/OpenRepo";
 import NoRepo from "./ui/NoRepo";
 import InitRepo from "./ui/InitRepo";
@@ -32,7 +32,7 @@ import Sidebar from "./ui/Sidebar";
 import History, { opLabel } from "./ui/History";
 import BranchSwitch from "./ui/BranchSwitch";
 import Icon, { type IconName } from "./ui/Icon";
-import { registerRepo, rememberNested, touchRepo, type TreeStep } from "./ui/repoStore";
+import { askFolder, registerRepo, rememberNested, touchRepo, type TreeStep } from "./ui/repoStore";
 import WorktreeCreate, { type WorktreeCreateRequest } from "./ui/WorktreeCreate";
 import WorktreeRemove from "./ui/WorktreeRemove";
 import PatchApply from "./ui/PatchApply";
@@ -204,7 +204,7 @@ export default function App() {
   /// The Open window (`Ctrl/⌘ O`).
   const [showRepos, setShowRepos] = createSignal(false);
   /// The Manage window (`Ctrl/⌘ Shift O`), the section it opens on, and in Folders the row to start on.
-  const [manage, setManage] = createSignal<{ section: ManageSection; focus?: string }>();
+  const [manage, setManage] = createSignal<{ section: ManageSection; focus?: string; start?: ManageStart }>();
   // The Manage window is cloning: it isn't closed from here either.
   const [reposBusy, setReposBusy] = createSignal(false);
   /// The folder the "Make a Git repository" dialog is open for.
@@ -1688,6 +1688,12 @@ export default function App() {
     }
   };
 
+  /// Asks for a folder and opens it, as the Open window's Open Folder… does (without registering it).
+  async function openPicked() {
+    const path = await askFolder(t("open.folderPrompt"));
+    if (path) void open(path, { register: false });
+  }
+
   /// The open one's path from the repository it was gone into from, for the bar's name button.
   const insideName = () => {
     const s = summary();
@@ -2427,7 +2433,8 @@ export default function App() {
               <p>{t("app.empty")}</p>
               <p class="dim">{t("app.emptyHint")}</p>
               <p>
-                <button type="button" onClick={() => setShowRepos(true)}>
+                {/* Straight to the folder picker: on first run the Open window would have nothing to pick from. */}
+                <button type="button" onClick={() => void openPicked()}>
                   {t("welcome.open")}
                 </button>{" "}
                 <button type="button" class="secondary" onClick={() => setNewFolder(true)}>
@@ -3099,7 +3106,8 @@ export default function App() {
           home={summary() && (summary()!.linked && summary()!.main ? summary()!.main! : summary()!.path)}
           onOpen={(p) => void openEntry(p)}
           onOpenFolder={(p) => void open(p, { register: false })}
-          onManage={(path) => (setShowRepos(false), setManage({ section: "folders", focus: path }))}
+          onManage={(path, start) => (setShowRepos(false), setManage({ section: "folders", focus: path, start }))}
+          onNewFolder={() => setNewFolder(true)}
           onClose={() => setShowRepos(false)}
         />
       </Show>
@@ -3108,6 +3116,7 @@ export default function App() {
           <RepoManager
             section={m.section}
             focus={m.focus}
+            start={m.start}
             summary={summary()}
             trail={trail()}
             worktrees={worktrees()}
