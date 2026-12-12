@@ -1054,7 +1054,13 @@ export default function EditMode(props: Props) {
         }
       }
     } catch (e) {
-      if (!left()) props.onError(e);
+      if (left()) return;
+      // A file that isn't there: say so plainly and drop its empty tab, unless it holds edits.
+      if (e instanceof ApiError && e.code === "not-found") {
+        props.onError(t("error.fileGone", { path }));
+        const index = tabs.findIndex((x) => x.path === path);
+        if (index >= 0 && !tabs[index].dirty) return closeTab(index);
+      } else props.onError(e);
     } finally {
       if (!left()) patch(path, { loading: false });
     }

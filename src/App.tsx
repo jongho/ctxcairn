@@ -327,7 +327,8 @@ export default function App() {
     if (e instanceof ApiError && e.code === "cancelled") return;
     if (e instanceof ApiError && e.code === "auth") setAuthNeeded(true);
     const hint = e instanceof ApiError && KNOWN[e.code] ? `${t(KNOWN[e.code])}\n\n` : "";
-    if (!isStale(e)) setError(hint + (e instanceof Error ? e.message : String(e)));
+    const text = e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String(e.message) : String(e);
+    if (!isStale(e)) setError(hint + text);
     // If rejected because the state changed in the meantime, read the new state and sync the screen.
     else void refreshWork();
   };
@@ -682,8 +683,18 @@ export default function App() {
     else if (choices.length > 1) setMenu({ x: at.x, y: at.y, items: [{ label: t("menu.pickSwitch"), disabled: true, run: () => {} }, null, ...choices] });
   }
 
-  /// Opens a file in edit mode.
-  function openInEdit(path: string) {
+  /// Opens a file in edit mode. A file that is gone (a commit's file since moved or deleted) stays here with an error
+  /// instead of switching to an empty tab.
+  async function openInEdit(path: string) {
+    const session = sessionId();
+    if (session != null) {
+      try {
+        await api.localPath(session, path);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "not-found") return void setError(t("error.fileGone", { path }));
+        // Anything else is for edit mode to report as it opens the file.
+      }
+    }
     setSettings("mode", "edit");
     edit?.open(path);
   }
@@ -1997,7 +2008,13 @@ export default function App() {
         undoRedo(e.shiftKey ? "redo" : "undo");
         e.preventDefault();
       } else if (e.key === "Escape") {
-        // With no dialog open, Esc closes the bottom diff pane — unless a field or a viewer's own find took it.
+        // With no dialog open, Esc first closes the error notice.
+        if (!e.defaultPrevented && error()) {
+          setError("");
+          e.preventDefault();
+          return;
+        }
+        // Then the bottom diff pane — unless a field or a viewer's own find took it.
         if (!e.defaultPrevented && settings.mode === "git" && bottomOpen() && !isEditableTarget(e.target)) {
           setBottomClosed(true);
           e.preventDefault();
