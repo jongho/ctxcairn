@@ -31,8 +31,17 @@ fn rpc(command: String, args: Value, manager: State<'_, Manager>) -> Result<Valu
 #[tauri::command(async)]
 fn reveal(session: u32, path: String, manager: State<'_, Manager>) -> Result<(), ApiError> {
     let full = ctxcairn_session::dispatch(&manager, "local_path", serde_json::json!({ "session": session, "path": path }))?;
-    let full = full.as_str().unwrap_or_default();
-    tauri_plugin_opener::reveal_item_in_dir(full).map_err(|e| ApiError { code: "io", message: format!("reveal: {e}") })
+    let full = shell_path(full.as_str().unwrap_or_default());
+    tauri_plugin_opener::reveal_item_in_dir(full.as_ref()).map_err(|e| ApiError { code: "io", message: format!("reveal: {e}") })
+}
+
+/// The Windows shell can't take the `\\?\UNC\server\share\…` spelling that resolving a network or WSL folder
+/// (`\\wsl.localhost\Ubuntu\…`) gives, so it gets the plain `\\server\share\…` one. Other paths pass unchanged.
+fn shell_path(full: &str) -> std::borrow::Cow<'_, str> {
+    match full.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}").into(),
+        None => full.into(),
+    }
 }
 
 /// Reports the repository given via `CTXCAIRN_REPO` or the first argument, so benchmarks don't need picking by hand.
@@ -158,4 +167,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![rpc, initial_repo, set_menu_text, reveal])
         .run(tauri::generate_context!())
         .expect("failed to start the Tauri app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_path;
+
+    #[test]
+    fn shell_path_drops_the_verbatim_unc_prefix() {
+        assert_eq!(shell_path(r"\\?\UNC\wsl.localhost\Ubuntu\home\hana\a.txt"), r"\\wsl.localhost\Ubuntu\home\hana\a.txt");
+        assert_eq!(shell_path(r"C:\work\a.txt"), r"C:\work\a.txt");
+        assert_eq!(shell_path("/home/hana/a.txt"), "/home/hana/a.txt");
+    }
 }
