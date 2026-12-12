@@ -6,6 +6,7 @@ import { formatNumber, type MessageKey, t } from "../i18n";
 import type { ConfirmRequest } from "./Confirm";
 import { copyText, type MenuItem } from "./ContextMenu";
 import { mac } from "../shortcuts";
+import Icon from "./Icon";
 
 export interface WorkSelection {
   path: string;
@@ -445,7 +446,7 @@ export default function WorkPanel(props: Props) {
                 disabled={busy() || p.entry.nestedRepo || lockedSubmodule(p.entry)}
                 onClick={() => discard(targets(p.entry, false))}
               >
-                ↺
+                <Icon name="undo" size={13} />
               </button>
               <button
                 class="icon"
@@ -551,6 +552,7 @@ export default function WorkPanel(props: Props) {
         <textarea
           ref={props.messageRef}
           rows="4"
+          aria-label={t("work.message")}
           placeholder={t("work.message")}
           value={message()}
           onInput={(e) => setMessage(e.currentTarget.value)}

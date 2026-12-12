@@ -2853,9 +2853,11 @@ export default function EditMode(props: Props) {
             <For each={foundGroups()}>
               {([path, hits]) => (
                 <>
-                  <div class="find-file" title={path} onClick={() => openTab(path)}>
-                    <FileIcon name={baseOf(path)} /> <span class="find-file-name">{path}</span>
-                    <Show when={repoOf(path)}>{(n) => <span class="tree-worktree">{baseOf(n().path)}</span>}</Show>
+                  <div class="find-file" title={path}>
+                    <button type="button" class="row-button find-file-open" onClick={() => openTab(path)}>
+                      <FileIcon name={baseOf(path)} /> <span class="find-file-name">{path}</span>
+                      <Show when={repoOf(path)}>{(n) => <span class="tree-worktree">{baseOf(n().path)}</span>}</Show>
+                    </button>
                     <Show when={showReplace()}>
                       <button
                         type="button"
@@ -2871,10 +2873,10 @@ export default function EditMode(props: Props) {
                   </div>
                   <For each={hits}>
                     {(hit) => (
-                      <div class="find-hit" onClick={() => openTab(path, hit.line)}>
+                      <button type="button" class="row-button find-hit" onClick={() => openTab(path, hit.line)}>
                         <span class="find-line">{hit.line}</span>
                         <span class="find-text">{hit.text.trim()}</span>
-                      </div>
+                      </button>
                     )}
                   </For>
                 </>
@@ -3296,9 +3298,9 @@ export default function EditMode(props: Props) {
               <Show when={outline().length > 0} fallback={<p class="dim">{t("edit.noHeadings")}</p>}>
                 <For each={outline()}>
                   {(h) => (
-                    <div class="outline-row" style={{ "padding-left": `${(h.level - 1) * 10}px` }} title={h.text} onClick={() => jump(h.id)}>
+                    <button type="button" class="row-button outline-row" style={{ "padding-left": `${4 + (h.level - 1) * 10}px` }} title={h.text} onClick={() => jump(h.id)}>
                       {h.text}
-                    </div>
+                    </button>
                   )}
                 </For>
               </Show>
@@ -3306,9 +3308,9 @@ export default function EditMode(props: Props) {
               <Show when={(tab()?.backlinks?.hits.length ?? 0) > 0} fallback={<p class="dim">{t("edit.noBacklinks")}</p>}>
                 <For each={tab()?.backlinks?.hits}>
                   {(hit) => (
-                    <div class="outline-row" title={`${hit.path}:${hit.line}\n${hit.text}`} onClick={() => openTab(hit.path, hit.line)}>
+                    <button type="button" class="row-button outline-row" title={`${hit.path}:${hit.line}\n${hit.text}`} onClick={() => openTab(hit.path, hit.line)}>
                       {hit.path}
-                    </div>
+                    </button>
                   )}
                 </For>
               </Show>

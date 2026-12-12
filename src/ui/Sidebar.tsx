@@ -239,6 +239,7 @@ export default function Sidebar(props: Props) {
         <input
           class="small"
           type="search"
+          aria-label={t("refs.pattern")}
           placeholder={t("refs.pattern")}
           value={pattern()}
           onInput={(e) => setPattern(e.currentTarget.value)}
