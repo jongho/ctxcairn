@@ -3149,7 +3149,7 @@ export default function EditMode(props: Props) {
             />
             <div class="edit-editor edit-viewer" lang={contentLang()} classList={{ hidden: !whole() }} ref={viewerBox} onContextMenu={(e) => viewMenu(e, "viewer")} />
             <Show when={tab()?.mode === "split"}>
-              <div class="md-body" lang={contentLang()} ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} onContextMenu={(e) => viewMenu(e, "preview")} />
+              <div class="md-body" classList={{ "md-html": isHtml(tab()?.path ?? "") }} lang={contentLang()} ref={previewBox} onClick={onDocClick} onScroll={sync.fromPreview} onContextMenu={(e) => viewMenu(e, "preview")} />
             </Show>
             <Show when={tab()?.mode === "view" && !whole() && !tab()!.loading ? tab() : undefined}>
               {(x) => (
@@ -3217,6 +3217,7 @@ export default function EditMode(props: Props) {
                       </Show>
                       <div
                         class="md-body"
+                        classList={{ "md-html": isHtml(x().path) }}
                         lang={contentLang()}
                         ref={(el) => {
                           setViewBox(el);
