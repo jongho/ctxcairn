@@ -10,6 +10,7 @@ import { shortcutKey } from "../shortcuts";
 import { modal } from "./dialogFocus";
 import { followCursor } from "./followCursor";
 import Icon from "./Icon";
+import type { ManageStart } from "./RepoManager";
 import { askFolder, badges, entryFor, fuzzy, loadBadges, nameOf, tail, topEntries } from "./repoStore";
 
 const RECENT = 5;
@@ -27,8 +28,9 @@ export default function OpenRepo(props: {
   onOpen: (path: string) => void;
   /** Opens a folder that isn't registered, without registering it. */
   onOpenFolder: (path: string) => void;
-  /** The Manage window's Folders section, on `path` when given. */
-  onManage: (path?: string) => void;
+  /** The Manage window's Folders section, on `path` when given, or starting one of its ways to add. */
+  onManage: (path?: string, start?: ManageStart) => void;
+  onNewFolder: () => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = createSignal("");
@@ -40,7 +42,7 @@ export default function OpenRepo(props: {
   // Focus is in the filter or the list: Enter and the highlighted row belong to them, not to a button.
   const [inList, setInList] = createSignal(false);
   let input!: HTMLInputElement;
-  let list!: HTMLDivElement;
+  let list: HTMLDivElement | undefined;
   let folderButton!: HTMLButtonElement;
   followCursor(at, () => list, ".on");
 
@@ -132,7 +134,7 @@ export default function OpenRepo(props: {
       return;
     } else if (listKeys.includes(e.key) && !inList()) {
       // From a button the first arrow moves into the list, onto the row already highlighted.
-      list.focus();
+      list?.focus();
     } else if (e.key === "Enter" && !inList()) return;
     else if (e.key === "ArrowDown") setAt((i) => Math.min(count - 1, i + 1));
     else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
@@ -190,6 +192,34 @@ export default function OpenRepo(props: {
             ×
           </button>
         </header>
+        <Show
+          when={items().length > 0}
+          fallback={
+            <Show
+              when={settings.repos.length || settings.recentRepos.length || settings.repoRoots.length}
+              fallback={
+                // First run: nothing opened or registered yet. Open Folder… is the button below; these are the other ways in.
+                <div class="open-start">
+                  <p class="open-start-title">{t("open.empty")}</p>
+                  <p class="dim">{t("open.emptyHint")}</p>
+                  <div class="open-start-actions">
+                    <button type="button" class="secondary" onClick={() => props.onManage(undefined, "addRoot")}>
+                      {t("open.startRoot")}
+                    </button>
+                    <button type="button" class="secondary" onClick={() => props.onManage(undefined, "clone")}>
+                      {t("open.startClone")}
+                    </button>
+                    <button type="button" class="secondary" onClick={() => (props.onClose(), props.onNewFolder())}>
+                      {t("open.startNewFolder")}
+                    </button>
+                  </div>
+                </div>
+              }
+            >
+              <p class="dim open-empty">{t("open.noMatch")}</p>
+            </Show>
+          }
+        >
         <div
           ref={list}
           id="open-list"
@@ -254,15 +284,8 @@ export default function OpenRepo(props: {
               );
             }}
           </For>
-          <Show when={items().length === 0}>
-            <p class="dim open-empty">
-              {settings.repos.length || settings.recentRepos.length || settings.repoRoots.length ? t("open.noMatch") : t("open.empty")}{" "}
-              <button type="button" class="link" onClick={() => void openFolder()}>
-                {t("open.openFolder")}
-              </button>
-            </p>
-          </Show>
         </div>
+        </Show>
         <Show when={gone()}>
           {(path) => (
             <p class="open-gone" role="alert">
@@ -281,7 +304,7 @@ export default function OpenRepo(props: {
             {t("open.manage")}
           </button>
           <span class="spacer" />
-          <span class="dim">{t("open.keys")}</span>
+          <span class="dim">{items().length > 0 ? t("open.keys") : ""}</span>
         </footer>
         <span class="sr-only" aria-live="polite">
           {query() ? t("open.count", { count: items().length }) : ""}

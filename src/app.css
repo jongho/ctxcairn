@@ -2425,6 +2425,34 @@ button.icon.head-close {
   font-size: 12px;
 }
 
+/* First run: what the list will hold, and the other ways to start. */
+.open-start {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 24px 24px;
+  text-align: center;
+}
+
+.open-start p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.open-start .open-start-title {
+  font-size: 13.5px;
+  font-weight: var(--font-w-bold);
+}
+
+.open-start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+
 .open-gone {
   margin: 0;
   padding: 6px 14px;
