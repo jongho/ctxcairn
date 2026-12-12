@@ -22,6 +22,7 @@
   /* Floating windows (settings, command palette, confirm dialogs). Separate background, title band, and backdrop so they stand apart from the main screen at a glance. */
   --raised: #ffffff;
   --raised-head: #e9f0fa;
+  --group-head: #e4e8ed;
   --raised-border: #c4ccd6;
   --scrim: rgb(20 24 30 / 0.38);
   /* Also used as text (links, ? buttons) and under white text: at least 4.5:1 both ways on --bg and --chrome. */
@@ -128,6 +129,7 @@
     --chrome: #1b1f24;
     --raised: #20252c;
     --raised-head: #273242;
+    --group-head: #262c34;
     --raised-border: #3b4450;
     --scrim: rgb(0 0 0 / 0.6);
     --accent: #5a9cf0;
@@ -181,6 +183,7 @@
   --chrome: #1b1f24;
   --raised: #20252c;
   --raised-head: #273242;
+  --group-head: #262c34;
   --raised-border: #3b4450;
   --scrim: rgb(0 0 0 / 0.6);
   --accent: #5a9cf0;
@@ -881,7 +884,24 @@ button.link:active:not(:disabled),
 }
 
 .sidebar h3 {
-  padding: 10px 10px 4px;
+  padding: 5px 10px;
+}
+
+/* Git mode group titles (Branches, Remotes, Tags…) sit on their own band with full-strength text, so each group
+   starts visibly. */
+.sidebar .sidebar-list h3 {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--group-head);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar .sidebar-list > :first-child > h3,
+.sidebar .sidebar-list > h3:first-child {
+  margin-top: 0;
+  border-top: 0;
 }
 
 /* A section header with "Hide all" and "Show all" links on the right. The links use the 20px list-row tier so the
