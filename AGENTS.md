@@ -63,3 +63,7 @@ Guidelines for agents working in this repository. `CLAUDE.md` and `GEMINI.md` ar
   Icon-only buttons need a `title` and an accessible name.
 - After changing a bar or dialog, check the computed heights of neighbouring controls in the running app,
   not just the CSS.
+- Tab and Shift+Tab follow reading order — left to right, then top to bottom — and wrap from the last control back to
+  the first inside a dialog (`modal()` in `src/ui/dialogFocus.ts` does the wrapping). Keep the DOM in that order
+  instead of using positive `tabindex`, and take hidden or offscreen controls out with `tabindex="-1"`. Depart from
+  this only when another order is clearly better for the person using it, and say why in a comment.
