@@ -1,6 +1,5 @@
-// The Open window: where to go next, and nothing else. Recent entries first, then the registered list and what each
-// registered parent folder holds. Typing narrows the list; there is no empty search box until then. Registering,
-// removing, and the rest are in the Manage window.
+// The Open window: recent entries only, and nothing else. Typing narrows the list; there is no empty search box until
+// then. Registering, removing, and the rest are in the Manage window.
 
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { t } from "../i18n";
@@ -11,9 +10,8 @@ import { modal } from "./dialogFocus";
 import { followCursor } from "./followCursor";
 import Icon from "./Icon";
 import type { ManageStart } from "./RepoManager";
-import { askFolder, badges, entryFor, fuzzy, loadBadges, nameOf, tail, topEntries } from "./repoStore";
-
-const RECENT = 5;
+import ShortPath from "./ShortPath";
+import { askFolder, badges, entryFor, entryKind, entryRowBadges, fuzzy, loadBadges, nameOf } from "./repoStore";
 
 interface Item {
   entry: RepoEntry;
@@ -60,25 +58,17 @@ export default function OpenRepo(props: {
     folderButton.focus();
   }
 
-  /// Unfiltered: recent, the registered list, then each parent folder. Each path once, where it first appears.
+  /// Unfiltered: recent entries in order, deduplicated.
   const all = createMemo<Item[]>(() => {
     const seen = new Set<string>();
     const out: Item[] = [];
-    const add = (paths: string[], section: string) => {
-      let first = true;
-      for (const path of paths) {
-        if (seen.has(path)) continue;
-        seen.add(path);
-        out.push({ entry: entryFor(path), section: first ? section : undefined });
-        first = false;
-      }
-    };
-    add(settings.recentRepos.slice(0, RECENT), t("open.recent"));
-    add(
-      topEntries("manual").map((r) => r.path),
-      t("open.registered"),
-    );
-    for (const root of settings.repoRoots) add(root.found, tail(root.path));
+    let first = true;
+    for (const path of settings.recentRepos) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      out.push({ entry: entryFor(path), section: first ? t("open.recent") : undefined });
+      first = false;
+    }
     return out;
   });
 
@@ -86,12 +76,14 @@ export default function OpenRepo(props: {
     const q = query().trim();
     if (!q) return all();
     const lower = q.toLowerCase();
+    const pathHit = (entry: RepoEntry) =>
+      entry.path.toLowerCase().includes(lower) || (entry.lastWorktree?.toLowerCase().includes(lower) ?? false);
     const rank = (p: string) => {
       const i = settings.recentRepos.indexOf(p);
       return i < 0 ? Number.MAX_SAFE_INTEGER : i;
     };
     return all()
-      .map(({ entry }) => ({ entry, score: Math.max(fuzzy(entry.name, q), entry.path.toLowerCase().includes(lower) ? 50 : 0) }))
+      .map(({ entry }) => ({ entry, score: Math.max(fuzzy(entry.name, q), pathHit(entry) ? 50 : 0) }))
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score || rank(a.entry.path) - rank(b.entry.path))
       .map(({ entry }) => ({ entry }));
@@ -196,7 +188,7 @@ export default function OpenRepo(props: {
           when={items().length > 0}
           fallback={
             <Show
-              when={settings.repos.length || settings.recentRepos.length || settings.repoRoots.length}
+              when={all().length > 0}
               fallback={
                 // First run: nothing opened or registered yet. Open Folder… is the button below; these are the other ways in.
                 <div class="open-start">
@@ -233,7 +225,9 @@ export default function OpenRepo(props: {
             {(item, i) => {
               const badge = () => badges()[item.entry.path];
               const current = () => item.entry.path === props.home;
-              const folder = () => item.entry.kind === "folder" || badge()?.folder;
+              const kind = () => entryKind(item.entry, badge());
+              const rowBadges = () => entryRowBadges(item.entry, badge(), { current: current() });
+              const displayPath = () => item.entry.lastWorktree ?? item.entry.path;
               return (
                 <>
                   <Show when={item.section}>
@@ -247,38 +241,39 @@ export default function OpenRepo(props: {
                     aria-selected={i() === at()}
                     class="open-row"
                     classList={{ on: i() === at(), current: current(), missing: badge()?.problem === "missing" }}
-                    title={item.entry.path}
+                    title={displayPath()}
                     onMouseMove={() => setAt(i())}
                     onClick={() => pick(item)}
                   >
-                    <span class="repo-icon" classList={{ "wt-icon": !!item.entry.lastWorktree }} aria-hidden="true">
+                    <span
+                      class="repo-icon"
+                      classList={{ "wt-icon": !!item.entry.lastWorktree, "folder-icon": !item.entry.lastWorktree && kind() === "folder" }}
+                      aria-hidden="true"
+                    >
                       <Icon name={item.entry.lastWorktree ? "branch" : "repo"} size={14} />
                     </span>
-                    <span class="repo-name">
-                      {item.entry.name}
-                      <Show when={item.entry.lastWorktree}>
-                        {(wt) => <span class="dim"> › {nameOf(wt())}</span>}
-                      </Show>
-                    </span>
-                    <span class="repo-branch">{badge()?.ok && !badge()!.folder ? badge()!.branch || badge()!.head : ""}</span>
-                    <span class="spacer" />
-                    <span class="row-badges">
-                      <Show when={current()}>
-                        <span class="rb accent">{t("repos.current")}</span>
-                      </Show>
-                      <Show when={folder()}>
-                        <span class="rb">{t("folder.badge")}</span>
-                      </Show>
-                      <Show when={badge()?.problem === "missing"}>
-                        <span class="rb danger">{t("repos.missing")}</span>
-                      </Show>
-                      <Show when={badge()?.problem === "unsafe-repository"}>
-                        <span class="rb warn">{t("repos.unsafe")}</span>
-                      </Show>
-                      <Show when={(badge()?.changes ?? 0) > 0}>
-                        <span class="rb warn">{t("nested.changes", { count: badge()!.changes })}</span>
-                      </Show>
-                    </span>
+                    <div class="repo-body">
+                      <div class="repo-top">
+                        <span class="repo-name">
+                          {item.entry.name}
+                          <Show when={item.entry.lastWorktree}>
+                            {(wt) => <span class="dim"> › {nameOf(wt())}</span>}
+                          </Show>
+                        </span>
+                        <span class="repo-branch">{badge()?.ok && !badge()!.folder ? badge()!.branch || badge()!.head : ""}</span>
+                        <span class="spacer" />
+                        <span class="row-badges">
+                          <For each={rowBadges()}>
+                            {(b) => (
+                              <span class={`rb${b.tone ? ` ${b.tone}` : ""}`} title={b.title}>
+                                {b.text}
+                              </span>
+                            )}
+                          </For>
+                        </span>
+                      </div>
+                      <ShortPath path={displayPath()} />
+                    </div>
                   </div>
                 </>
               );

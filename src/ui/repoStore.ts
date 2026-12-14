@@ -7,7 +7,7 @@
 import { createSignal } from "solid-js";
 import { api, isTauri, type NestedRepo, type RepoBadge, pickFolder } from "../api";
 import { fold as foldText } from "../fold";
-import { compareText } from "../i18n";
+import { compareText, t } from "../i18n";
 import { type RepoEntry, type RootEntry, setSettings, settings } from "../settings";
 
 /// Counts as a match if the characters appear in order in the name. Higher scores for adjacent and earlier characters.
@@ -39,6 +39,115 @@ export const tail = (path: string) => {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.length > 4 ? `…/${parts.slice(-4, -1).join("/")}/${parts[parts.length - 1]}` : path;
 };
+
+const WSL_RE = /^(?:\\\\\?\\UNC\\|\\\\|\/\/)wsl(?:\.localhost|\$)(?:[\\/]([^\\/]+))?(?:[\\/](.*))?$/i;
+
+/// Distribution name of a Windows WSL path (`\\wsl.localhost\Ubuntu\…` or `\\wsl$\Ubuntu\…`), or `null` otherwise.
+export function wslDistro(path: string): string | null {
+  const m = trimPath(path).match(WSL_RE);
+  return m ? (m[1] ?? "") : null;
+}
+
+export const isWslPath = (path: string): boolean => wslDistro(path) !== null;
+
+/// Splits a path into a shrinkable head and a kept tail so narrow rows elide the middle.
+export function splitDisplayPath(path: string): { head: string; tail: string; full: string } {
+  const raw = trimPath(path) || path;
+  const wsl = raw.match(WSL_RE);
+  let prefix = "";
+  let sep = "/";
+  let segs: string[] = [];
+
+  if (wsl) {
+    const distro = wsl[1] ?? "";
+    const rest = (wsl[2] ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
+    prefix = distro ? `${distro}:/` : "/";
+    segs = rest.split("/").filter(Boolean);
+  } else {
+    const clean = raw.startsWith("\\\\?\\UNC\\")
+      ? `\\\\${raw.slice(8)}`
+      : raw.startsWith("\\\\?\\")
+        ? raw.slice(4)
+        : raw;
+    sep = clean.includes("\\") && !clean.includes("/") ? "\\" : "/";
+    const drive = clean.match(/^([A-Za-z]:)(?:[\\/](.*))?$/);
+    const unc = clean.match(/^(?:\\\\|\/\/)([^\\/]+)[\\/]([^\\/]+)(?:[\\/](.*))?$/);
+    if (drive) {
+      prefix = `${drive[1]}${sep}`;
+      segs = (drive[2] ?? "").split(/[\\/]/).filter(Boolean);
+    } else if (unc) {
+      segs = (unc[3] ?? "").split(/[\\/]/).filter(Boolean);
+      prefix = `${sep}${sep}${unc[1]}${sep}${unc[2]}${segs.length ? sep : ""}`;
+    } else if (clean.startsWith("/") || clean.startsWith("\\")) {
+      prefix = sep;
+      segs = clean.slice(1).split(/[\\/]/).filter(Boolean);
+    } else {
+      segs = clean.split(/[\\/]/).filter(Boolean);
+    }
+  }
+
+  const display = `${prefix}${segs.join(sep)}`;
+  if (segs.length <= 1) return { head: "", tail: display, full: raw };
+  if (segs.length === 2) return { head: `${prefix}${segs[0]}`, tail: `${sep}${segs[1]}`, full: raw };
+  const two = `${sep}${segs.slice(-2).join(sep)}`;
+  if (segs.length >= 4 && two.length <= 32) {
+    return { head: `${prefix}${segs.slice(0, -2).join(sep)}`, tail: two, full: raw };
+  }
+  return { head: `${prefix}${segs.slice(0, -1).join(sep)}`, tail: `${sep}${segs[segs.length - 1]}`, full: raw };
+}
+
+export type EntryKind = "repo" | "folder" | "remote";
+
+export interface RowBadge {
+  text: string;
+  tone?: "accent" | "env" | "warn" | "danger";
+  title?: string;
+}
+
+export function entryKind(entry: RepoEntry, badge?: RepoBadge): EntryKind {
+  if (entry.kind === "remote") return "remote";
+  if (entry.kind === "folder" || badge?.folder) return "folder";
+  return "repo";
+}
+
+export function entryKindLabel(kind: EntryKind): string {
+  if (kind === "folder") return t("folder.badge");
+  if (kind === "remote") return t("repos.remoteBadge");
+  return t("repos.repoBadge");
+}
+
+export function wslBadge(path: string): RowBadge | undefined {
+  const distro = wslDistro(path);
+  if (distro === null) return undefined;
+  return {
+    text: t("repos.wsl"),
+    tone: "env",
+    title: distro ? `${t("repos.wsl")} (${distro})` : t("repos.wsl"),
+  };
+}
+
+/// Badges shared between the Open and Manage (Folders) lists, most important first.
+export function entryRowBadges(entry: RepoEntry, badge: RepoBadge | undefined, opts: { current: boolean; detailed?: boolean }): RowBadge[] {
+  const out: RowBadge[] = [];
+  if (opts.current) out.push({ text: t("repos.current"), tone: "accent" });
+  const wsl = wslBadge(entry.path);
+  if (wsl) out.push(wsl);
+  out.push({ text: entryKindLabel(entryKind(entry, badge)) });
+  if (!badge) return out;
+  if (!badge.ok) {
+    if (badge.problem === "missing") out.push({ text: t("repos.missing"), tone: "danger" });
+    else if (badge.problem === "unsafe-repository")
+      out.push({ text: t("repos.unsafe"), tone: "warn", title: t("repos.unsafeHint", { command: badge.fix ?? "" }) });
+    else if (opts.detailed) out.push({ text: t("repos.unreadable"), tone: "danger", title: badge.detail ?? "" });
+    return out;
+  }
+  if (opts.detailed && badge.bare) out.push({ text: t("worktree.bare") });
+  if (badge.changes > 0) out.push({ text: t("nested.changes", { count: badge.changes }), tone: "warn" });
+  if (opts.detailed && (badge.ahead > 0 || badge.behind > 0)) {
+    out.push({ text: [badge.ahead > 0 ? `↑${badge.ahead}` : "", badge.behind > 0 ? `↓${badge.behind}` : ""].filter(Boolean).join(" ") });
+  }
+  return out;
+}
 
 /// Adds it if not in the list. Leaves it as is if already there.
 export function registerRepo(path: string) {
@@ -152,9 +261,9 @@ export { badges };
 /// Counts reads of the badges, so an older read answering late doesn't replace a newer.
 let badgeSeq = 0;
 
-/// Reads the badges of the registered entries and of what the parent folders hold.
+/// Reads the badges of recent, registered, and parent-folder entries.
 export async function loadBadges() {
-  const paths = [...new Set([...settings.repos.map((r) => r.path), ...settings.repoRoots.flatMap((r) => r.found)])];
+  const paths = [...new Set([...settings.recentRepos, ...settings.repos.map((r) => r.path), ...settings.repoRoots.flatMap((r) => r.found)])];
   if (paths.length === 0) return;
   const seq = ++badgeSeq;
   try {
