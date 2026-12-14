@@ -292,7 +292,7 @@ export default function OpenRepo(props: {
           )}
         </Show>
         <footer class="open-foot">
-          <button ref={folderButton} type="button" class="secondary" onClick={() => void openFolder()}>
+          <button ref={folderButton} type="button" class="secondary" data-autofocus onClick={() => void openFolder()}>
             {t("open.openFolder")}
           </button>
           <button type="button" class="secondary" onClick={() => props.onManage()}>
