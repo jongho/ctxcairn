@@ -10,7 +10,7 @@
 // that starts with it, as trees do.
 
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { api, type RepoBadge, type Summary, type WorktreeInfo } from "../api";
+import { api, type Summary, type WorktreeInfo } from "../api";
 import { fold as foldText } from "../fold";
 import { formatNumber, formatTime, t } from "../i18n";
 import { composing } from "../ime";
@@ -20,10 +20,13 @@ import ContextMenu, { copyText, type MenuItem, type MenuRequest } from "./Contex
 import { modal } from "./dialogFocus";
 import { followCursor } from "./followCursor";
 import Icon, { type IconName } from "./Icon";
+import ShortPath from "./ShortPath";
 import {
   askFolder,
   badges,
   entryFor,
+  entryRowBadges,
+  isWslPath,
   joinPath,
   knownNested,
   loadBadges,
@@ -32,6 +35,7 @@ import {
   type NestedChild,
   registerRepo,
   rememberNested,
+  type RowBadge,
   saveRoot,
   tail,
   topEntries,
@@ -39,6 +43,7 @@ import {
   trimPath,
   unregisterRepo,
   unregisterRoot,
+  wslBadge,
 } from "./repoStore";
 
 export type ManageSection = "current" | "folders";
@@ -46,12 +51,6 @@ export type ManageSection = "current" | "folders";
 export type ManageStart = "addRoot" | "clone";
 
 type Kind = "repo" | "folder" | "worktree" | "submodule" | "submodule-missing" | "root";
-
-interface Badge {
-  text: string;
-  tone?: "accent" | "warn" | "danger";
-  title?: string;
-}
 
 interface Row {
   key: string;
@@ -113,24 +112,6 @@ const KIND_ICON: Record<Kind, IconName> = {
   "submodule-missing": "submoduleMissing",
   root: "repo",
 };
-
-/// Badges of a registered entry or a repository found in a parent folder, most important first.
-function entryBadges(b: RepoBadge | undefined, current: boolean): Badge[] {
-  const out: Badge[] = [];
-  if (current) out.push({ text: t("repos.current"), tone: "accent" });
-  if (!b) return out;
-  if (!b.ok) {
-    if (b.problem === "missing") out.push({ text: t("repos.missing"), tone: "danger" });
-    else if (b.problem === "unsafe-repository") out.push({ text: t("repos.unsafe"), tone: "warn", title: t("repos.unsafeHint", { command: b.fix ?? "" }) });
-    else out.push({ text: t("repos.unreadable"), tone: "danger", title: b.detail ?? "" });
-    return out;
-  }
-  if (b.folder) out.push({ text: t("folder.badge") });
-  if (b.bare) out.push({ text: t("worktree.bare") });
-  if (b.changes > 0) out.push({ text: t("nested.changes", { count: b.changes }), tone: "warn" });
-  if (b.ahead > 0 || b.behind > 0) out.push({ text: [b.ahead > 0 ? `↑${b.ahead}` : "", b.behind > 0 ? `↓${b.behind}` : ""].filter(Boolean).join(" ") });
-  return out;
-}
 
 export default function RepoManager(props: Props) {
   const [section, setSection] = createSignal<ManageSection>(props.section);
@@ -278,7 +259,7 @@ export default function RepoManager(props: Props) {
     for (const r of topEntries()) out.push(entryRow(r.path, 0, true));
     for (const root of settings.repoRoots) {
       const open = !opened().has(`closed:${root.path}`);
-      out.push({ key: `r:${root.path}`, path: root.path, label: tail(root.path), depth: 0, kind: "root", children: root.found.length, open, current: false, missing: false });
+      out.push({ key: `r:${root.path}`, path: root.path, label: nameOf(root.path), depth: 0, kind: "root", children: root.found.length, open, current: false, missing: false });
       if (open) for (const p of root.found) out.push(entryRow(p, 1, false));
     }
     return out;
@@ -327,14 +308,18 @@ export default function RepoManager(props: Props) {
     return b?.ok && !b.folder ? b.branch || b.head : "";
   };
 
-  const rowBadges = (r: Row): Badge[] => {
+  const rowBadges = (r: Row): RowBadge[] => {
     if (r.kind === "root") {
       const when = settings.repoRoots.find((x) => x.path === r.path)?.scannedAt;
-      return [{ text: t("manage.rootBadge", { count: formatNumber(r.children ?? 0) }), title: when ? t("manage.scannedAt", { time: formatTime(Math.floor(when / 1000)) }) : undefined }];
+      const out: RowBadge[] = [];
+      const wsl = wslBadge(r.path);
+      if (wsl) out.push(wsl);
+      out.push({ text: t("manage.rootBadge", { count: formatNumber(r.children ?? 0) }), title: when ? t("manage.scannedAt", { time: formatTime(Math.floor(when / 1000)) }) : undefined });
+      return out;
     }
     if (r.kind === "worktree") {
       const w = r.worktree!;
-      const out: Badge[] = [{ text: t("repos.worktreeTag") }];
+      const out: RowBadge[] = [{ text: t("repos.worktreeTag") }];
       if (w.main) out.push({ text: t("worktree.main") });
       if (w.prunable) out.push({ text: t("repos.missing"), tone: "danger" });
       if (w.locked != null) out.push({ text: t("worktree.locked"), title: w.locked ? t("worktree.lockedWhy", { reason: w.locked }) : undefined });
@@ -342,9 +327,14 @@ export default function RepoManager(props: Props) {
       return out;
     }
     if (section() === "current") {
-      const out: Badge[] = [];
-      if (r.current) out.push({ text: t("repos.current"), tone: "accent" });
+      const out: RowBadge[] = [];
+      if (r.current) {
+        out.push({ text: t("repos.current"), tone: "accent" });
+        const wsl = wslBadge(r.path);
+        if (wsl) out.push(wsl);
+      }
       if (r.current && props.summary?.linked) out.push({ text: t("repos.worktreeTag") });
+      if (r.kind === "repo") out.push({ text: t("repos.repoBadge") });
       if (r.kind === "folder") out.push({ text: t("folder.badge") });
       if (r.kind === "submodule") out.push({ text: t("work.submodule") });
       if (r.kind === "submodule-missing") out.push({ text: t("folder.submoduleMissing") });
@@ -352,7 +342,7 @@ export default function RepoManager(props: Props) {
       if (r.ignored) out.push({ text: t("manage.ignored") });
       return out;
     }
-    return entryBadges(badges()[r.path], r.current);
+    return entryRowBadges(entryFor(r.path), badges()[r.path], { current: r.current, detailed: true });
   };
 
   // ── Actions ───────────────────────────────────────────
@@ -646,7 +636,10 @@ export default function RepoManager(props: Props) {
             </h3>
             <dl class="mdetail-kv">
               <dt>{t("manage.kind")}</dt>
-              <dd>{kindName(r())}</dd>
+              <dd>
+                {kindName(r())}
+                {isWslPath(r().path) ? ` · ${t("repos.wsl")}` : ""}
+              </dd>
               <dt>{t("manage.path")}</dt>
               <dd class="mono wrap">{r().path}</dd>
               <Show when={branchOf(r())}>
@@ -699,6 +692,9 @@ export default function RepoManager(props: Props) {
 
   const RowView = (p: { r: Row; i: number }) => {
     const r = () => p.r;
+    const isFolderTab = () => section() === "folders";
+    const lastWt = () => (isFolderTab() && r().kind !== "root" ? entryFor(r().path).lastWorktree : undefined);
+    const displayPath = () => lastWt() ?? r().path;
     return (
       <div
         id={`mrow-${p.i}`}
@@ -714,9 +710,10 @@ export default function RepoManager(props: Props) {
           missing: r().missing,
           dim: r().kind === "submodule-missing",
           over: dragging() !== "" && dragging() !== r().path && !!r().registered,
+          "has-path": isFolderTab(),
         }}
         style={{ "padding-left": `${6 + r().depth * 18}px` }}
-        title={r().path}
+        title={displayPath()}
         draggable={section() === "folders" && !!r().registered && settings.repoSort === "manual"}
         onDragStart={(e) => {
           setDragging(r().path);
@@ -749,21 +746,33 @@ export default function RepoManager(props: Props) {
         >
           {loading().has(r().path) || scanning() === r().path ? "…" : canFold(r()) ? (r().open ? "▾" : "▸") : ""}
         </span>
-        <span class={`mrow-icon k-${r().kind}`} aria-hidden="true">
-          <Icon name={KIND_ICON[r().kind]} size={14} />
+        <span class={`mrow-icon k-${lastWt() ? "worktree" : r().kind}`} aria-hidden="true">
+          <Icon name={lastWt() ? "branch" : KIND_ICON[r().kind]} size={14} />
         </span>
-        <span class="mrow-name">{r().label}</span>
-        <span class="mrow-branch mono">{branchOf(r())}</span>
-        <span class="spacer" />
-        <span class="row-badges">
-          <For each={rowBadges(r()).slice(0, 3)}>
-            {(b) => (
-              <span class={`rb${b.tone ? ` ${b.tone}` : ""}`} title={b.title}>
-                {b.text}
-              </span>
-            )}
-          </For>
-        </span>
+        <div class="mrow-body">
+          <div class="mrow-top">
+            <span class="mrow-name">
+              {r().label}
+              <Show when={lastWt()}>
+                {(wt) => <span class="dim"> › {nameOf(wt())}</span>}
+              </Show>
+            </span>
+            <span class="mrow-branch mono">{branchOf(r())}</span>
+            <span class="spacer" />
+            <span class="row-badges">
+              <For each={rowBadges(r())}>
+                {(b) => (
+                  <span class={`rb${b.tone ? ` ${b.tone}` : ""}`} title={b.title}>
+                    {b.text}
+                  </span>
+                )}
+              </For>
+            </span>
+          </div>
+          <Show when={isFolderTab()}>
+            <ShortPath path={displayPath()} />
+          </Show>
+        </div>
         <button
           type="button"
           class="icon mrow-more"

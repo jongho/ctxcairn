@@ -2363,8 +2363,8 @@ button.icon.head-close {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
-  padding: 0 8px;
+  min-height: 46px;
+  padding: 6px 8px;
   border-radius: 6px;
   font-size: 12.5px;
   cursor: pointer;
@@ -2402,6 +2402,50 @@ button.icon.head-close {
   color: color-mix(in srgb, var(--ref-worktree) 75%, var(--fg));
 }
 
+.repo-icon.folder-icon {
+  color: var(--icon-folder);
+}
+
+.repo-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.repo-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.repo-path {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--mono-w) 11px/1.35 var(--mono);
+  color: var(--dim);
+}
+
+.repo-path-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-path-tail {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .repo-name {
   min-width: 0;
   overflow: hidden;
@@ -2421,6 +2465,11 @@ button.icon.head-close {
 }
 
 .open-row .repo-branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font: var(--mono-w) 11px var(--mono);
   white-space: nowrap;
 }
@@ -2497,6 +2546,12 @@ button.icon.head-close {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   font-weight: var(--font-w-bold);
+}
+
+.rb.env {
+  color: var(--tok-string);
+  background: color-mix(in srgb, var(--tok-string) 13%, transparent);
+  font-weight: var(--font-w-medium);
 }
 
 .rb.warn {
@@ -2657,11 +2712,17 @@ button.icon.head-close {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 30px;
+  min-height: 30px;
   padding-right: 4px;
   border-radius: 6px;
   font-size: 12.5px;
   cursor: default;
+}
+
+.mrow.has-path {
+  min-height: 46px;
+  padding-top: 5px;
+  padding-bottom: 5px;
 }
 
 .mrow:hover {
@@ -2718,6 +2779,21 @@ button.icon.head-close {
   color: var(--icon-folder);
 }
 
+.mrow-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mrow-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
 .mrow-name {
   min-width: 0;
   overflow: hidden;
@@ -2732,6 +2808,8 @@ button.icon.head-close {
 }
 
 .mrow-branch {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
