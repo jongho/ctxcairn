@@ -1499,6 +1499,22 @@ export default function EditMode(props: Props) {
   const osReveal = /Mac/.test(navigator.platform) ? "edit.revealMac" : /Win/.test(navigator.platform) ? "edit.revealWin" : "edit.revealLinux";
   const osRevealItem = (path: string) =>
     isTauri ? [{ label: t(osReveal), run: () => void api.reveal(props.session, path).catch((e) => props.onError(e)) }] : [];
+  /// "Open with Default App / Application" — hands a file to the program the system has set for its type, so only in
+  /// the app. A file that could run as a program comes back as `risky` and is opened only after asking.
+  const osOpen = /Mac/.test(navigator.platform) ? "edit.openDefaultMac" : /Win/.test(navigator.platform) ? "edit.openDefaultWin" : "edit.openDefaultLinux";
+  function openDefault(path: string, confirmed = false) {
+    api.openDefault(props.session, path, confirmed).catch((e) => {
+      if (!(e instanceof ApiError && e.code === "risky")) return props.onError(e);
+      props.confirm({
+        title: t("edit.openRiskyTitle"),
+        body: t("edit.openRiskyBody", { path }),
+        note: t("edit.openRiskyNote"),
+        ok: t(osOpen),
+        run: () => openDefault(path, true),
+      });
+    });
+  }
+  const openDefaultItem = (path: string) => (isTauri ? [{ label: t(osOpen), run: () => openDefault(path) }] : []);
   /// Both ways of finding a tab's file: in the system's file manager, and in the tree here.
   const revealItems = (path: string) => [...osRevealItem(path), { label: t("edit.revealInTree"), run: () => void reveal(path, true) }];
 
@@ -2112,7 +2128,7 @@ export default function EditMode(props: Props) {
       items.push(...copyItems(entry.path));
     }
     // Files and folders, and on the empty area the working folder itself.
-    const os = osRevealItem(entry?.path ?? "");
+    const os = [...(entry && !isRealDir ? openDefaultItem(entry.path) : []), ...osRevealItem(entry?.path ?? "")];
     if (os.length) items.push(null, ...os);
     if (entry) setPicked(entry.path);
     props.menu(event, items);
@@ -3087,7 +3103,7 @@ export default function EditMode(props: Props) {
         </Show>
         <div class="edit-body">
           <div
-            class={`edit-stage md-w-${settings.mdWidth}`}
+            class={`edit-stage md-w-${settings.mdWidth} view-bg-${settings.editBackground} view-tint-${settings.editTint}`}
             classList={{
               split: tab()?.mode === "split",
               "is-editing": !!tab() && isEditingMode(tab()!),
@@ -3145,8 +3161,6 @@ export default function EditMode(props: Props) {
               lang={contentLang()}
               classList={{
                 hidden: !tab() || tab()!.mode === "view",
-                [`edit-bg-${settings.editBackground}`]: !!tab() && isEditingMode(tab()!),
-                [`edit-tint-${settings.editTint}`]: !!tab() && isEditingMode(tab()!),
               }}
               ref={editorBox}
             />
@@ -3170,6 +3184,8 @@ export default function EditMode(props: Props) {
                           hidePath
                           imageOverride={isSvg(x().path) && x().dirty ? svgDataUrl(liveText(x().path)) : undefined}
                           onKind={(kind) => setFileKind({ path: x().path, kind })}
+                          onOpenDefault={isTauri ? () => openDefault(x().path) : undefined}
+                          openDefaultLabel={t(osOpen)}
                           onContextMenu={(e) => viewMenu(e, "file")}
                           findHandle={(open) => (fileFind = open)}
                         />

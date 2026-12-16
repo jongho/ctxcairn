@@ -10,6 +10,7 @@ import { api, type BinaryInfo, type FileInfo, type FileKey, isStale, type LineMa
 import { encodingChoices, formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
 import FontView from "./FontView";
+import Icon from "./Icon";
 import PdfView, { type PdfHandle } from "./PdfView";
 import { stableKey } from "./stableKey";
 import { nextZoomStep, ZOOM_STEPS } from "./zoom";
@@ -32,6 +33,10 @@ interface Props {
   onContextMenu?: (event: MouseEvent) => void;
   /** Receives a function that opens this view's find box. It returns false when the file has none (images, binaries). */
   findHandle?: (open: () => boolean) => void;
+  /** Opens the file with the system's default program. Given only for a file of the working folder in the app; a
+   *  binary's info card then shows a button for it, labelled `openDefaultLabel` (worded per OS by the caller). */
+  onOpenDefault?: () => void;
+  openDefaultLabel?: string;
 }
 
 export default function FileView(props: Props) {
@@ -274,7 +279,7 @@ export default function FileView(props: Props) {
                     <Show when={file().binary}>
                       {(bin) => (
                         <div class="binary-view">
-                          <BinaryCard info={bin()} size={file().size} />
+                          <BinaryCard info={bin()} size={file().size} onOpen={props.onOpenDefault} openLabel={props.openDefaultLabel} />
                         </div>
                       )}
                     </Show>
@@ -286,7 +291,7 @@ export default function FileView(props: Props) {
                   <FontView
                     src={file().image ?? ""}
                     info={font()}
-                    fallback={<Show when={file().binary}>{(bin) => <BinaryCard info={bin()} size={file().size} />}</Show>}
+                    fallback={<Show when={file().binary}>{(bin) => <BinaryCard info={bin()} size={file().size} onOpen={props.onOpenDefault} openLabel={props.openDefaultLabel} />}</Show>}
                   />
                 )}
               </Match>
@@ -301,7 +306,7 @@ export default function FileView(props: Props) {
                   {(bin) => (
                     <div class="binary-view">
                       <div class="notice">{t("file.tooLarge", { size: formatBytes(file().size) })}</div>
-                      <BinaryCard info={bin()} size={file().size} />
+                      <BinaryCard info={bin()} size={file().size} onOpen={props.onOpenDefault} openLabel={props.openDefaultLabel} />
                     </div>
                   )}
                 </Show>
@@ -313,7 +318,7 @@ export default function FileView(props: Props) {
                 >
                   {(bin) => (
                     <div class="binary-view">
-                      <BinaryCard info={bin()} size={file().size} />
+                      <BinaryCard info={bin()} size={file().size} onOpen={props.onOpenDefault} openLabel={props.openDefaultLabel} />
                     </div>
                   )}
                 </Show>
@@ -345,7 +350,7 @@ export default function FileView(props: Props) {
   );
 }
 
-function BinaryCard(props: { info: BinaryInfo; size: number }) {
+function BinaryCard(props: { info: BinaryInfo; size: number; onOpen?: () => void; openLabel?: string }) {
   const title = () => {
     const { name, shortName } = props.info;
     return shortName && !name.includes(shortName) ? `${name} (${shortName})` : name;
@@ -358,6 +363,16 @@ function BinaryCard(props: { info: BinaryInfo; size: number }) {
       <div class="binary-head">
         <h2>{title()}</h2>
         <p class="binary-note">{t("file.binaryNote", { name: title() })}</p>
+        <Show when={props.onOpen}>
+          {(open) => (
+            <div class="binary-actions">
+              <button type="button" class="secondary" onClick={() => open()()}>
+                <Icon name="external" size={13} />
+                {props.openLabel}
+              </button>
+            </div>
+          )}
+        </Show>
       </div>
       <dl class="binary-meta">
         <div class="binary-row">

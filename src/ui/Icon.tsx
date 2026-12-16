@@ -85,6 +85,8 @@ const PATHS = {
   zoomReset: [{ circle: [7, 7, 4.3] }, { d: "M10.2 10.2l3.6 3.6M5.4 6h3.2M5.4 8h3.2" }],
   /** File. */
   file: [{ d: "M4 1.8h5.2l3 3V13.6a.6.6 0 0 1-.6.6H4a.6.6 0 0 1-.6-.6V2.4a.6.6 0 0 1 .6-.6zM9 2v3h3" }],
+  /** Open outside — an arrow leaving a box, for handing a file to another program. */
+  external: [{ d: "M7 2.8H3.4a.9.9 0 0 0-.9.9v8.9a.9.9 0 0 0 .9.9h8.9a.9.9 0 0 0 .9-.9V9M9.6 2.5h3.9v3.9M13.3 2.7L7.6 8.4" }],
   /** Undo — an arrow turning left. */
   undo: [{ d: "M3 6.4h6.2a3.6 3.6 0 0 1 0 7.2H6M5.6 3.6L2.8 6.4l2.8 2.8" }],
   /** Redo. */

@@ -140,6 +140,9 @@ export const api = {
   gitLocate: (path: string) => rpc<GitInfo>("git_locate", { path }),
   /** Shows the file in the system's file manager. Only in the app; a browser can't. */
   reveal: (session: number, path: string) => command<void>("reveal", { session, path }),
+  /** Opens the file with the system's default program for its type. Only in the app. Fails with `risky` for a file that
+   *  could run as a program unless `confirmed`, so the caller can ask first. */
+  openDefault: (session: number, path: string, confirmed = false) => command<void>("open_default", { session, path, confirmed }),
   /// Fails with `not-found` when the file isn't in the working folder (any more).
   localPath: (session: number, path: string) => rpc<string>("local_path", { session, path }),
   initialRepo: () => (isTauri ? invoke<string | null>("initial_repo") : Promise.resolve(null)),
