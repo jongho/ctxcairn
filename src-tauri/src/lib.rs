@@ -35,6 +35,46 @@ fn reveal(session: u32, path: String, manager: State<'_, Manager>) -> Result<(),
     tauri_plugin_opener::reveal_item_in_dir(full.as_ref()).map_err(|e| ApiError { code: "io", message: format!("reveal: {e}") })
 }
 
+/// Opens a file of the working folder with the program the system has set for its type. The path is checked the same
+/// way as for `reveal`. A file the system could run as a program instead of opening fails with `risky` unless
+/// `confirmed`, so the window asks first.
+#[tauri::command(async)]
+fn open_default(session: u32, path: String, confirmed: bool, manager: State<'_, Manager>) -> Result<(), ApiError> {
+    let full = ctxcairn_session::dispatch(&manager, "local_path", serde_json::json!({ "session": session, "path": path }))?;
+    let full = full.as_str().unwrap_or_default();
+    if !confirmed && may_run(std::path::Path::new(full)) {
+        return Err(ApiError { code: "risky", message: format!("{path} may run as a program") });
+    }
+    let full = shell_path(full);
+    tauri_plugin_opener::open_path(&*full, None::<&str>).map_err(|e| ApiError { code: "io", message: format!("open: {e}") })
+}
+
+/// File types that the shells of Windows, macOS, or Linux desktops run (or install, or follow to a program) when
+/// asked to open them, rather than showing them in a viewer.
+const RUNNABLE: &[&str] = &[
+    "exe", "com", "scr", "pif", "cpl", "msi", "msix", "msixbundle", "appx", "appxbundle", "appref-ms", "bat", "cmd", "ps1",
+    "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "inf", "jar", "app", "command", "tool",
+    "pkg", "terminal", "workflow", "sh", "bash", "zsh", "csh", "ksh", "fish", "run", "appimage", "desktop",
+];
+
+/// Whether opening the file could run something: a runnable type, an executable bit on Unix, or a symbolic link
+/// (which the system follows to whatever it points at).
+fn may_run(full: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(full) else { return false };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+            return true;
+        }
+    }
+    let ext = full.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    RUNNABLE.contains(&ext.as_str())
+}
+
 /// The Windows shell can't take the `\\?\UNC\server\share\…` spelling that resolving a network or WSL folder
 /// (`\\wsl.localhost\Ubuntu\…`) gives, so it gets the plain `\\server\share\…` one. Other paths pass unchanged.
 fn shell_path(full: &str) -> std::borrow::Cow<'_, str> {
@@ -164,7 +204,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(window_state::on_event)
-        .invoke_handler(tauri::generate_handler![rpc, initial_repo, set_menu_text, reveal])
+        .invoke_handler(tauri::generate_handler![rpc, initial_repo, set_menu_text, reveal, open_default])
         .run(tauri::generate_context!())
         .expect("failed to start the Tauri app");
 }

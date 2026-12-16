@@ -3743,47 +3743,63 @@ strong {
   line-height: 1.55;
 }
 
-/* Editing background — a pattern and a tint, behind the editable surface only (never on view-only panes or gutters).
-   Patterns use the theme's --editor-grid color, so they follow light and dark. */
-.edit-editor.edit-tint-cream:not(.edit-viewer) .cm-scroller {
+/* Viewing background — a pattern and a tint behind the read-only surfaces of edit mode (the text viewer, a file
+   that can't be edited, the line viewer for large files, and rendered Markdown), so View and Edit differ at a glance
+   and the editable surface stays plain. Patterns use the theme's --editor-grid color, so they follow light and dark.
+   Each surface sets where its lines are, so the ruled pattern sits under its text. */
+.edit-stage.is-viewing .edit-editor .cm-scroller {
+  --rule-step: 1.55em;
+  --rule-top: 4px;
+}
+
+.edit-stage.is-viewing .viewer .file {
+  --rule-step: 20px;
+  --rule-top: 0px;
+}
+
+.edit-stage.is-viewing .md-body {
+  --rule-step: 1.65em;
+  --rule-top: 12px;
+}
+
+.edit-stage.is-viewing.view-tint-cream :is(.edit-editor .cm-scroller, .viewer .file, .md-body) {
   background-color: var(--tint-cream);
 }
 
-.edit-editor.edit-tint-mint:not(.edit-viewer) .cm-scroller {
+.edit-stage.is-viewing.view-tint-mint :is(.edit-editor .cm-scroller, .viewer .file, .md-body) {
   background-color: var(--tint-mint);
 }
 
-.edit-editor.edit-tint-sky:not(.edit-viewer) .cm-scroller {
+.edit-stage.is-viewing.view-tint-sky :is(.edit-editor .cm-scroller, .viewer .file, .md-body) {
   background-color: var(--tint-sky);
 }
 
-.edit-editor.edit-tint-lavender:not(.edit-viewer) .cm-scroller {
+.edit-stage.is-viewing.view-tint-lavender :is(.edit-editor .cm-scroller, .viewer .file, .md-body) {
   background-color: var(--tint-lavender);
 }
 
-.edit-editor.edit-bg-grid:not(.edit-viewer) .cm-scroller {
+.edit-stage.is-viewing.view-bg-grid :is(.edit-editor .cm-scroller, .viewer .file, .md-body) {
   background-image:
     linear-gradient(to right, var(--editor-grid) 1px, transparent 1px),
     linear-gradient(to bottom, var(--editor-grid) 1px, transparent 1px);
   background-size: 20px 20px;
 }
 
-.edit-editor.edit-bg-dots:not(.edit-viewer) .cm-scroller {
+.edit-stage.is-viewing.view-bg-dots :is(.edit-editor .cm-scroller, .viewer .file, .md-body) {
   background-image: radial-gradient(circle, var(--editor-grid) 1.2px, transparent 1.4px);
   background-size: 20px 20px;
 }
 
-/* One line under each text line. The step is the editor's line height (1.55em), it starts below the content's 4px top
-   padding, and it scrolls with the text (attachment: local) so the lines stay under the text. */
-.edit-editor.edit-bg-ruled:not(.edit-viewer) .cm-scroller {
-  background-image: linear-gradient(to bottom, transparent calc(1.55em - 1px), var(--editor-grid) calc(1.55em - 1px));
-  background-size: 100% 1.55em;
-  background-position: 0 4px;
+/* One line under each text line. It scrolls with the text (attachment: local) so the lines stay under the text. */
+.edit-stage.is-viewing.view-bg-ruled :is(.edit-editor .cm-scroller, .viewer .file, .md-body) {
+  background-image: linear-gradient(to bottom, transparent calc(var(--rule-step) - 1px), var(--editor-grid) calc(var(--rule-step) - 1px));
+  background-size: 100% var(--rule-step);
+  background-position: 0 var(--rule-top);
   background-attachment: local;
 }
 
 /* Graph paper — a darker line every 5 small squares. */
-.edit-editor.edit-bg-graph:not(.edit-viewer) .cm-scroller {
+.edit-stage.is-viewing.view-bg-graph :is(.edit-editor .cm-scroller, .viewer .file, .md-body) {
   background-image:
     linear-gradient(to right, color-mix(in srgb, var(--editor-grid), var(--dim) 30%) 1px, transparent 1px),
     linear-gradient(to bottom, color-mix(in srgb, var(--editor-grid), var(--dim) 30%) 1px, transparent 1px),
@@ -4640,6 +4656,19 @@ button.outline-row {
   color: var(--dim);
   font-size: 12.5px;
   overflow-wrap: break-word;
+}
+
+/* "Open with Default App" under the note — a regular 28px button, since the card reads like a dialog. */
+.binary-actions {
+  display: flex;
+  margin-top: 10px;
+}
+
+.binary-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1;
 }
 
 .binary-meta {

@@ -82,9 +82,9 @@ export interface Settings {
   viewWrap: boolean;
   /** Edit mode view — show JSON, YAML, and XML prettified (indented and foldable). */
   viewPretty: boolean;
-  /** Edit mode — pattern drawn behind the editor while editing. */
+  /** Edit mode — pattern drawn behind a file while viewing it (the editable surface stays plain). */
   editBackground: EditBackground;
-  /** Edit mode — background tint behind the editor while editing. Each tint has a light and a dark shade. */
+  /** Edit mode — background tint behind a file while viewing it. Each tint has a light and a dark shade. */
   editTint: EditTint;
   /** Edit mode — text width of rendered Markdown. Narrow (readable line length), wide, or window width. */
   mdWidth: "narrow" | "wide" | "full";

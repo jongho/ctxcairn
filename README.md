@@ -85,7 +85,7 @@ Shown in light or dark to match your GitHub theme.
   character sets of JIS X 0208, GB 2312, Big5, and KS X 1001). Fonts with Han characters show them in each language's
   forms side by side, and in vertical text.
 - Built-in editor (CodeMirror 6) with find and replace across files, line-ending (LF/CRLF/CR) detection and conversion,
-  and customizable editor backgrounds. Searches ignore case, accents, and full- and half-width forms unless set to match case.
+  and customizable viewing backgrounds. Searches ignore case, accents, and full- and half-width forms unless set to match case.
 - Repositories inside the folder are marked in the tree, with a dot for their uncommitted changes. Their files open
   and save as usual, but history and change markers are left to them. Find across files can include them (without
   replacing there), and quick open looks inside one when typed as `name/`. Submodules not yet checked out can be
