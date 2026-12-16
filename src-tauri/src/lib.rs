@@ -50,17 +50,29 @@ fn open_default(session: u32, path: String, confirmed: bool, manager: State<'_, 
 }
 
 /// File types that the shells of Windows, macOS, or Linux desktops run (or install, or follow to a program) when
-/// asked to open them, rather than showing them in a viewer.
+/// asked to open them, rather than showing them in a viewer. On Windows the system's own list is asked as well
+/// (`dangerous_to_windows`), since it also knows the types that installed programs register.
 const RUNNABLE: &[&str] = &[
-    "exe", "com", "scr", "pif", "cpl", "msi", "msix", "msixbundle", "appx", "appxbundle", "appref-ms", "bat", "cmd", "ps1",
-    "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "inf", "jar", "app", "command", "tool",
-    "pkg", "terminal", "workflow", "sh", "bash", "zsh", "csh", "ksh", "fish", "run", "appimage", "desktop",
+    // Windows: programs, installers, scripts, and shortcuts or shell files that lead to a program.
+    "exe", "com", "scr", "pif", "cpl", "msc", "msi", "msp", "mst", "msix", "msixbundle", "appx", "appxbundle", "appinstaller",
+    "application", "appref-ms", "gadget", "bat", "cmd", "ps1", "psm1", "psd1", "vb", "vbs", "vbe", "js", "jse", "ws", "wsc",
+    "wsf", "wsh", "hta", "chm", "lnk", "url", "website", "scf", "settingcontent-ms", "library-ms", "search-ms",
+    "searchconnector-ms", "diagcab", "reg", "inf", "xll", "jar", "py", "pyw", "pyz", "pyzw", "pl", "rb",
+    // macOS: apps, installers, scripts the Terminal runs, and location files that can point at a program.
+    "app", "command", "tool", "pkg", "mpkg", "terminal", "workflow", "action", "prefpane", "fileloc", "inetloc",
+    // Linux and Unix shells.
+    "sh", "bash", "zsh", "csh", "ksh", "fish", "run", "appimage", "desktop",
 ];
 
 /// Whether opening the file could run something: a runnable type, an executable bit on Unix, or a symbolic link
-/// (which the system follows to whatever it points at).
+/// (which the system follows to whatever it points at). A file whose details can't be read counts as one, so the
+/// window asks rather than opening something it couldn't check.
 fn may_run(full: &std::path::Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(full) else { return false };
+    let ext = full.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if RUNNABLE.contains(&ext.as_str()) || dangerous_to_windows(&ext) {
+        return true;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(full) else { return true };
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -71,8 +83,28 @@ fn may_run(full: &std::path::Path) -> bool {
             return true;
         }
     }
-    let ext = full.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    RUNNABLE.contains(&ext.as_str())
+    false
+}
+
+/// Whether Windows itself counts the type as dangerous to open (`AssocIsDangerous`), which covers types that
+/// installed programs register, such as a script language's files. Always false elsewhere.
+#[cfg(windows)]
+fn dangerous_to_windows(ext: &str) -> bool {
+    #[link(name = "shlwapi")]
+    unsafe extern "system" {
+        fn AssocIsDangerous(assoc: *const u16) -> i32;
+    }
+    if ext.is_empty() {
+        return false;
+    }
+    let wide: Vec<u16> = format!(".{ext}").encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call, which only reads it.
+    unsafe { AssocIsDangerous(wide.as_ptr()) != 0 }
+}
+
+#[cfg(not(windows))]
+fn dangerous_to_windows(_ext: &str) -> bool {
+    false
 }
 
 /// The Windows shell can't take the `\\?\UNC\server\share\…` spelling that resolving a network or WSL folder
@@ -211,12 +243,67 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::shell_path;
+    use super::{may_run, shell_path};
 
     #[test]
     fn shell_path_drops_the_verbatim_unc_prefix() {
         assert_eq!(shell_path(r"\\?\UNC\wsl.localhost\Ubuntu\home\hana\a.txt"), r"\\wsl.localhost\Ubuntu\home\hana\a.txt");
         assert_eq!(shell_path(r"C:\work\a.txt"), r"C:\work\a.txt");
         assert_eq!(shell_path("/home/hana/a.txt"), "/home/hana/a.txt");
+    }
+
+    /// A fresh, empty folder for one test under the system's temporary folder.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ctxcairn-app-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn may_run_flags_runnable_types_in_any_case() {
+        let dir = scratch("types");
+        for name in ["setup.exe", "SETUP.EXE", "tool.Py", "home.fileloc", "run.sh", "notes.settingcontent-ms"] {
+            let path = dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            assert!(may_run(&path), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn may_run_passes_plain_files() {
+        let dir = scratch("plain");
+        for name in ["photo.png", "report.pdf", "README", "data.tar.gz"] {
+            let path = dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            assert!(!may_run(&path), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn may_run_asks_when_the_file_cant_be_read() {
+        let dir = scratch("gone");
+        assert!(may_run(&dir.join("gone.png")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn may_run_flags_executable_bits_and_symbolic_links() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("unix");
+        let script = dir.join("build");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        assert!(!may_run(&script));
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(may_run(&script));
+        let plain = dir.join("photo.png");
+        std::fs::write(&plain, b"x").unwrap();
+        let link = dir.join("link.png");
+        std::os::unix::fs::symlink(&plain, &link).unwrap();
+        assert!(may_run(&link));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
