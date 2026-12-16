@@ -2728,8 +2728,10 @@ export default function EditMode(props: Props) {
             <For each={slice().items}>
               {(row, i) => (
                 <div
-                  class={`tree-row${treeKind(row.entry) ? ` g-${treeKind(row.entry)}` : ""}`}
+                  class="tree-row"
                   classList={{
+                    // Kept in classList: a dynamic class would wipe on/open when the git kind changes.
+                    [`g-${treeKind(row.entry)}`]: !!treeKind(row.entry),
                     on: picked() === row.entry.path,
                     ignored: row.entry.ignored,
                     open: tab()?.path === row.entry.path,
@@ -3103,8 +3105,13 @@ export default function EditMode(props: Props) {
         </Show>
         <div class="edit-body">
           <div
-            class={`edit-stage md-w-${settings.mdWidth} view-bg-${settings.editBackground} view-tint-${settings.editTint}`}
+            class="edit-stage"
             classList={{
+              // Setting-driven classes live here, not in a dynamic class attribute: when both
+              // are set, rewriting class drops the classList classes (is-viewing, split).
+              [`md-w-${settings.mdWidth}`]: true,
+              [`view-bg-${settings.editBackground}`]: true,
+              [`view-tint-${settings.editTint}`]: true,
               split: tab()?.mode === "split",
               "is-editing": !!tab() && isEditingMode(tab()!),
               "is-viewing": !!tab() && !isEditingMode(tab()!),
