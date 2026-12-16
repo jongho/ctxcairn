@@ -48,7 +48,7 @@ export default function OpenRepo(props: {
   // list is a Tab or an arrow key away.
   onMount(() => {
     folderButton.focus();
-    void loadBadges();
+    void loadBadges("open");
   });
 
   /// Back to the button once the filter is cleared.
@@ -190,22 +190,30 @@ export default function OpenRepo(props: {
             <Show
               when={all().length > 0}
               fallback={
-                // First run: nothing opened or registered yet. Open Folder… is the button below; these are the other ways in.
-                <div class="open-start">
-                  <p class="open-start-title">{t("open.empty")}</p>
-                  <p class="dim">{t("open.emptyHint")}</p>
-                  <div class="open-start-actions">
-                    <button type="button" class="secondary" onClick={() => props.onManage(undefined, "addRoot")}>
-                      {t("open.startRoot")}
-                    </button>
-                    <button type="button" class="secondary" onClick={() => props.onManage(undefined, "clone")}>
-                      {t("open.startClone")}
-                    </button>
-                    <button type="button" class="secondary" onClick={() => (props.onClose(), props.onNewFolder())}>
-                      {t("open.startNewFolder")}
-                    </button>
-                  </div>
-                </div>
+                <Show
+                  when={settings.repos.length > 0 || settings.repoRoots.length > 0}
+                  fallback={
+                    // First run: nothing opened or registered yet. Open Folder… is the button below; these are the other ways in.
+                    <div class="open-start">
+                      <p class="open-start-title">{t("open.empty")}</p>
+                      <p class="dim">{t("open.emptyHint")}</p>
+                      <div class="open-start-actions">
+                        <button type="button" class="secondary" onClick={() => props.onManage(undefined, "addRoot")}>
+                          {t("open.startRoot")}
+                        </button>
+                        <button type="button" class="secondary" onClick={() => props.onManage(undefined, "clone")}>
+                          {t("open.startClone")}
+                        </button>
+                        <button type="button" class="secondary" onClick={() => (props.onClose(), props.onNewFolder())}>
+                          {t("open.startNewFolder")}
+                        </button>
+                      </div>
+                    </div>
+                  }
+                >
+                  {/* Nothing opened yet, but entries are registered: those live in Manage (the button below). */}
+                  <p class="dim open-empty">{t("open.emptyRegistered")}</p>
+                </Show>
               }
             >
               <p class="dim open-empty">{t("open.noMatch")}</p>
