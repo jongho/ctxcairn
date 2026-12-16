@@ -57,19 +57,37 @@ const RUNNABLE: &[&str] = &[
     "exe", "com", "scr", "pif", "cpl", "msc", "msi", "msp", "mst", "msix", "msixbundle", "appx", "appxbundle", "appinstaller",
     "application", "appref-ms", "gadget", "bat", "cmd", "ps1", "psm1", "psd1", "vb", "vbs", "vbe", "js", "jse", "ws", "wsc",
     "wsf", "wsh", "hta", "chm", "lnk", "url", "website", "scf", "settingcontent-ms", "library-ms", "search-ms",
-    "searchconnector-ms", "diagcab", "reg", "inf", "xll", "jar", "py", "pyw", "pyz", "pyzw", "pl", "rb",
+    "searchconnector-ms", "diagcab", "reg", "inf", "xll", "jar",
     // macOS: apps, installers, scripts the Terminal runs, and location files that can point at a program.
     "app", "command", "tool", "pkg", "mpkg", "terminal", "workflow", "action", "prefpane", "fileloc", "inetloc",
     // Linux and Unix shells.
     "sh", "bash", "zsh", "csh", "ksh", "fish", "run", "appimage", "desktop",
 ];
 
+/// Script types that Windows runs when an interpreter is installed and registered, while macOS and Linux desktops open
+/// them in an editor. They count as runnable on Windows only, so the other systems don't ask needlessly.
+const RUNNABLE_ON_WINDOWS: &[&str] = &["py", "pyw", "pyz", "pyzw", "pl", "rb"];
+
+/// The type a file name opens as, lowercased. Windows drops dots and spaces at the end of a name when it opens it, so
+/// `setup.exe.` and `setup.exe ` run as `.exe`; they are dropped here too, on every system, since a working folder on a
+/// network or WSL drive can be opened from Windows.
+fn open_type(name: &str) -> String {
+    let name = name.trim_end_matches(['.', ' ']);
+    std::path::Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase()
+}
+
+/// Whether a file name is of a type the system runs rather than shows. `windows` adds the types only Windows runs.
+fn runnable_type(name: &str, windows: bool) -> bool {
+    let ext = open_type(name);
+    RUNNABLE.contains(&ext.as_str()) || (windows && RUNNABLE_ON_WINDOWS.contains(&ext.as_str())) || dangerous_to_windows(&ext)
+}
+
 /// Whether opening the file could run something: a runnable type, an executable bit on Unix, or a symbolic link
 /// (which the system follows to whatever it points at). A file whose details can't be read counts as one, so the
 /// window asks rather than opening something it couldn't check.
 fn may_run(full: &std::path::Path) -> bool {
-    let ext = full.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if RUNNABLE.contains(&ext.as_str()) || dangerous_to_windows(&ext) {
+    let name = full.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    if runnable_type(&name, cfg!(windows)) {
         return true;
     }
     let Ok(meta) = std::fs::symlink_metadata(full) else { return true };
@@ -243,7 +261,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{may_run, shell_path};
+    use super::{may_run, runnable_type, shell_path};
 
     #[test]
     fn shell_path_drops_the_verbatim_unc_prefix() {
@@ -263,12 +281,31 @@ mod tests {
     #[test]
     fn may_run_flags_runnable_types_in_any_case() {
         let dir = scratch("types");
-        for name in ["setup.exe", "SETUP.EXE", "tool.Py", "home.fileloc", "run.sh", "notes.settingcontent-ms"] {
+        for name in ["setup.exe", "SETUP.EXE", "Build.Cmd", "home.fileloc", "run.sh", "notes.settingcontent-ms"] {
             let path = dir.join(name);
             std::fs::write(&path, b"x").unwrap();
             assert!(may_run(&path), "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runnable_type_ignores_dots_and_spaces_at_the_end() {
+        for name in ["setup.exe.", "setup.exe ", "setup.EXE. .", "run.sh..."] {
+            assert!(runnable_type(name, false), "{name}");
+        }
+        assert!(!runnable_type("photo.png.", false));
+        assert!(!runnable_type("...", false));
+    }
+
+    #[test]
+    fn runnable_type_counts_script_languages_on_windows_only() {
+        for name in ["tool.py", "tool.PYW", "report.pl", "task.rb", "tool.py."] {
+            assert!(runnable_type(name, true), "{name}");
+            if !cfg!(windows) {
+                assert!(!runnable_type(name, false), "{name}");
+            }
+        }
     }
 
     #[test]
