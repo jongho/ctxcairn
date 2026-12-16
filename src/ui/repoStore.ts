@@ -96,7 +96,7 @@ export function splitDisplayPath(path: string): { head: string; tail: string; fu
   return { head: `${prefix}${segs.slice(0, -1).join(sep)}`, tail: `${sep}${segs[segs.length - 1]}`, full: raw };
 }
 
-export type EntryKind = "repo" | "folder" | "remote";
+export type EntryKind = "repo" | "folder";
 
 export interface RowBadge {
   text: string;
@@ -105,14 +105,12 @@ export interface RowBadge {
 }
 
 export function entryKind(entry: RepoEntry, badge?: RepoBadge): EntryKind {
-  if (entry.kind === "remote") return "remote";
   if (entry.kind === "folder" || badge?.folder) return "folder";
   return "repo";
 }
 
 export function entryKindLabel(kind: EntryKind): string {
   if (kind === "folder") return t("folder.badge");
-  if (kind === "remote") return t("repos.remoteBadge");
   return t("repos.repoBadge");
 }
 
@@ -258,23 +256,29 @@ function foldLinked(linked: RepoBadge[]): string[] {
 const [badges, setBadges] = createSignal<Record<string, RepoBadge>>({});
 export { badges };
 
-/// Counts reads of the badges, so an older read answering late doesn't replace a newer.
-let badgeSeq = 0;
+/// Counts reads of the badges per window, so an older read answering late doesn't replace a newer one of the same window.
+const badgeSeq = { open: 0, manage: 0 };
 
-/// Reads the badges of recent, registered, and parent-folder entries.
-export async function loadBadges() {
-  const paths = [...new Set([...settings.recentRepos, ...settings.repos.map((r) => r.path), ...settings.repoRoots.flatMap((r) => r.found)])];
+/// Reads the badges of what a window lists: the Open window's recent entries, or the Manage window's registered and
+/// parent-folder entries. Each window reads only its own, so a long recent list (or slow WSL and network folders in
+/// it) doesn't hold up the other window's badges.
+export async function loadBadges(scope: "open" | "manage" = "manage") {
+  const paths =
+    scope === "open"
+      ? [...new Set(settings.recentRepos)]
+      : [...new Set([...settings.repos.map((r) => r.path), ...settings.repoRoots.flatMap((r) => r.found)])];
   if (paths.length === 0) return;
-  const seq = ++badgeSeq;
+  const seq = ++badgeSeq[scope];
   try {
     const list = await api.repoBadges(paths);
-    if (seq !== badgeSeq) return;
+    if (seq !== badgeSeq[scope]) return;
     setBadges((now) => ({ ...now, ...Object.fromEntries(list.map((b) => [b.path, b])) }));
+    if (scope === "open") return;
     const linked = list.filter((b) => b.main && settings.repos.some((r) => r.path === b.path));
     const created = linked.length ? foldLinked(linked) : [];
     if (created.length) {
       const more = await api.repoBadges(created);
-      if (seq !== badgeSeq) return;
+      if (seq !== badgeSeq[scope]) return;
       setBadges((now) => ({ ...now, ...Object.fromEntries(more.map((b) => [b.path, b])) }));
     }
   } catch (e) {
