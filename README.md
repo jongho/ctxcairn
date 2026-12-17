@@ -76,7 +76,7 @@ Shown in light or dark to match your GitHub theme.
 **Edit mode**
 
 - Working-folder file tree with real-time change tracking, quick open (`Ctrl/⌘ P`), and per-file change markers in the gutter.
-- Markdown and HTML preview (split view with synced scrolling, outline, backlinks and wiki links, code-block copy
+- Markdown and HTML preview (split view with synced scrolling, outline, backlinks and wiki links, Mermaid diagrams, code-block copy
   buttons, and a clean reading view for HTML), plus formatted and foldable views for JSON, JSONL/NDJSON, XML, and YAML.
 - Images and PDFs shown in the file viewer, with zoom. PDF text can be selected, copied, and searched, and a side
   panel shows page thumbnails and the document's outline.
