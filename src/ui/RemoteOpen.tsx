@@ -1,0 +1,166 @@
+// "Open Remote" dialog: an address, opened to browse without cloning (view only).
+
+import { createSignal, For, onCleanup, Show } from "solid-js";
+import { api, onEvent } from "../api";
+import { formatNumber, type MessageKey, t } from "../i18n";
+import { describeUrl, type HostKind } from "../remoteUrl";
+import { settings } from "../settings";
+import { modal } from "./dialogFocus";
+
+const HOSTS: Record<HostKind, MessageKey> = {
+  github: "host.github",
+  gitlab: "host.gitlab",
+  bitbucket: "host.bitbucket",
+  forgejo: "host.forgejo",
+  git: "host.git",
+};
+
+const PROTOCOLS: Record<string, MessageKey> = {
+  https: "protocol.https",
+  http: "protocol.http",
+  ssh: "protocol.ssh",
+  git: "protocol.git",
+};
+
+/// Why an address didn't open, in words the user can act on. `clone`: cloning may still work.
+function failure(e: unknown): { text: string; clone: boolean } {
+  const err = e as { code?: string; message?: string };
+  const msg = err?.message ?? String(e);
+  if (err?.code === "cancelled") return { text: t("browse.cancelled"), clone: false };
+  if (/filter|partial clone|does not support|not support/i.test(msg)) return { text: t("browse.noFilter"), clone: true };
+  if (/empty repository|cloned an empty/i.test(msg)) return { text: t("browse.empty"), clone: true };
+  if (err?.code === "auth" || /Authentication failed|could not read Username|Permission denied/i.test(msg)) return { text: t("browse.authFailed"), clone: false };
+  if (err?.code === "network" || /Could not resolve|unable to access|Connection (refused|timed out)|not found/i.test(msg)) return { text: t("browse.unreachable"), clone: false };
+  return { text: msg, clone: false };
+}
+
+export default function RemoteOpen(props: {
+  url?: string;
+  /** Opens the copy at `path`, made from `url`. */
+  onOpened: (path: string, url: string) => Promise<void> | void;
+  /** Goes to Clone with this address instead. */
+  onClone: (url: string) => void;
+  onClose: () => void;
+}) {
+  const [url, setUrl] = createSignal(props.url ?? "");
+  const [busy, setBusy] = createSignal(false);
+  const [phase, setPhase] = createSignal("");
+  const [error, setError] = createSignal<{ text: string; clone: boolean }>();
+  const about = () => describeUrl(url());
+  const ready = () => !busy() && !!about() && about()!.protocol !== "local";
+
+  // A clone reports its progress as session 0.
+  const stop = onEvent((e) => {
+    if (busy() && e.type === "jobProgress" && e.session === 0) setPhase(e.percent != null ? `${e.phase} ${formatNumber(e.percent)}%` : e.phase);
+  });
+  onCleanup(stop);
+
+  async function go() {
+    if (!ready()) return;
+    const address = url().trim();
+    setBusy(true);
+    setError(undefined);
+    setPhase("");
+    try {
+      const path = await api.browseOpen(address);
+      await props.onOpened(path, address);
+    } catch (e) {
+      setError(failure(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div class="overlay" onClick={() => !busy() && props.onClose()}>
+      <form
+        ref={modal}
+        class="dialog remote-open"
+        role="dialog"
+        aria-label={t("browse.openTitle")}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void go();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!busy()) props.onClose();
+          }
+        }}
+      >
+        <h2>{t("browse.openTitle")}</h2>
+        <label class="init-field">
+          <span>{t("browse.address")}</span>
+          <input
+            type="text"
+            value={url()}
+            placeholder="https://github.com/owner/repo"
+            disabled={busy()}
+            onInput={(e) => (setUrl(e.currentTarget.value), setError(undefined))}
+            ref={(el) => queueMicrotask(() => el.focus())}
+            spellcheck={false}
+            autocomplete="off"
+          />
+        </label>
+        <p class="dim remote-open-about" aria-live="polite">
+          <Show when={url().trim()} fallback={" "}>
+            <Show when={about()} fallback={<span class="warn">{t("browse.badAddress")}</span>}>
+              {(a) => (
+                <Show when={a().protocol !== "local"} fallback={<span class="warn">{t("browse.localAddress")}</span>}>
+                  {`${t(HOSTS[a().kind])} · ${t(PROTOCOLS[a().protocol])}`}
+                  <Show when={a().protocol === "http"}>
+                    <span class="warn">{` · ⚠ ${t("manage.remoteInsecure")}`}</span>
+                  </Show>
+                </Show>
+              )}
+            </Show>
+          </Show>
+        </p>
+        <Show when={settings.recentRemotes.length > 0 && !busy()}>
+          <div class="remote-open-recent">
+            <p class="dim">{t("browse.recent")}</p>
+            <For each={settings.recentRemotes.slice(0, 6)}>
+              {(r) => (
+                <button type="button" class="link mono" onClick={() => setUrl(r)} onDblClick={() => (setUrl(r), void go())}>
+                  ☁ {r.replace(/^[a-z]+:\/\//i, "")}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={error()}>
+          {(e) => (
+            <p class="error-line" role="alert">
+              {e().text}
+            </p>
+          )}
+        </Show>
+        <p class="dim">{busy() ? phase() || t("browse.opening") : t("browse.viewOnly")}</p>
+        <div class="row end">
+          <button type="button" class="secondary" disabled={busy() || !about() || about()!.protocol === "local"} onClick={() => props.onClone(url().trim())}>
+            {t("manage.clone")}
+          </button>
+          <span class="spacer" />
+          <Show
+            when={busy()}
+            fallback={
+              <button type="button" class="secondary" onClick={props.onClose}>
+                {t("confirm.cancel")}
+              </button>
+            }
+          >
+            <button type="button" class="secondary" onClick={() => void api.repoCloneCancel()}>
+              {t("manage.cloneStop")}
+            </button>
+          </Show>
+          <button type="submit" disabled={!ready()}>
+            {t("browse.open")}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

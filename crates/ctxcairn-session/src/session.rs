@@ -1173,6 +1173,11 @@ impl Manager {
 
     /// Sets the folder where commit data of large repositories is cached between runs, so reopening one
     /// doesn't read every commit again. Nothing is ever written inside a repository. Applies to repositories opened afterwards.
+    /// Where the app keeps what it can make again (graph caches, browsing copies). None until the app says.
+    pub(crate) fn cache_dir(&self) -> Option<PathBuf> {
+        self.cache_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn set_cache_dir(&self, dir: PathBuf) {
         *self.cache_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
     }

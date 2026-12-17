@@ -208,6 +208,14 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
     if target.exists() {
         return Err(ApiError::new("bad-request", format!("the folder already exists: {}", target.display())));
     }
+    run_clone(manager, url, &parent_dir, &["clone", "--progress", "--", url, name])?;
+    json(target.to_string_lossy())
+}
+
+/// Runs a `git clone …` in `cwd` that reaches `url`: one at a time (it can be cancelled with `repo_clone_cancel`),
+/// with progress reported in slot 0 and sign-in through the broker for that host alone.
+pub(crate) fn run_clone(manager: &Manager, url: &str, cwd: &Path, args: &[&str]) -> Api<()> {
+    let parent_dir = cwd.to_path_buf();
     let cancel = Cancel::default();
     {
         let mut job = manager.clone_job.lock().unwrap_or_else(|e| e.into_inner());
@@ -243,7 +251,7 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
     };
     let git = Git::new(&parent_dir).with_envs(envs);
     let mut last = None;
-    let result = git.run_streaming(&["clone", "--progress", "--", url, name], &cancel, &mut |line| {
+    let result = git.run_streaming(args, &cancel, &mut |line| {
         if let Some(progress) = parse_progress(line)
             && last.as_ref() != Some(&progress)
         {
@@ -258,7 +266,7 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
         broker.cancel_all(op);
     }
     let finished = match result {
-        Ok(_) => json(target.to_string_lossy()),
+        Ok(_) => Ok(()),
         Err(e) => {
             let error = classify(e);
             if error.code == "auth"
@@ -299,6 +307,10 @@ pub(crate) fn handle(manager: &Manager, command: &str, input: &Value) -> Option<
         url: String,
         dir: String,
     }
+    #[derive(Deserialize)]
+    struct UrlIn {
+        url: String,
+    }
     fn parse<T: serde::de::DeserializeOwned>(input: &Value) -> Api<T> {
         serde_json::from_value(input.clone()).map_err(|e| ApiError::new("bad-request", format!("invalid arguments: {e}")))
     }
@@ -318,6 +330,9 @@ pub(crate) fn handle(manager: &Manager, command: &str, input: &Value) -> Option<
             }
             json(crate::nested::own_repos(&crate::edit::real(&dir), &std::collections::HashSet::new()))
         }),
+        "browse_open" => parse::<UrlIn>(input).and_then(|i| crate::browse::open(manager, &i.url)),
+        "browse_list" => crate::browse::list(manager),
+        "browse_remove" => parse::<Dir>(input).and_then(|i| crate::browse::remove(manager, &i.dir)),
         "repo_remotes" => parse::<Paths>(input).and_then(|i| json(crate::connections::repo_remotes(i.paths))),
         "connection_check" => parse::<CheckIn>(input).and_then(|i| crate::connections::check(manager, &i.path, &i.remote)),
         "repo_clone" => parse::<CloneIn>(input).and_then(|i| clone(manager, &i.url, &i.dir)),

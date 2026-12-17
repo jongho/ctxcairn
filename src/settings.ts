@@ -101,6 +101,8 @@ export interface Settings {
   repos: RepoEntry[];
   /** Paths of recently opened repositories (most recent first). Used for quick switch order. */
   recentRepos: string[];
+  /** Remote repositories browsed lately (most recent first), without user info. */
+  recentRemotes: string[];
   /** Parent folders registered as a whole: the repositories found inside show under each. */
   repoRoots: RootEntry[];
   /** Order of the registered list in the Manage window. `manual` is the list's own order. */
@@ -220,6 +222,7 @@ function load(): Settings {
     editState: {},
     repos: [],
     recentRepos: [],
+    recentRemotes: [],
     repoRoots: [],
     repoSort: "manual",
   };
@@ -239,6 +242,7 @@ function load(): Settings {
     for (const key of ["fontUiWeight", "fontTextWeight", "fontCodeWeight"] as const) saved[key] = 400;
     if (!Array.isArray(saved.foldedRefs)) saved.foldedRefs = [];
     if (!Array.isArray(saved.repoRoots)) saved.repoRoots = [];
+    if (!Array.isArray(saved.recentRemotes)) saved.recentRemotes = [];
     if (!REPO_SORTS.includes(saved.repoSort)) saved.repoSort = defaults.repoSort;
     if (saved.dateFormat !== "locale") saved.dateFormat = "iso";
     // If a start mode is set, open in that mode regardless of the last mode.

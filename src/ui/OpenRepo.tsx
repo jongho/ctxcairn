@@ -28,6 +28,8 @@ export default function OpenRepo(props: {
   onOpenFolder: (path: string) => void;
   /** The Manage window's Folders section, on `path` when given, or starting one of its ways to add. */
   onManage: (path?: string, start?: ManageStart) => void;
+  /** Opens the Open Remote window: browsing a remote repository without cloning it. */
+  onOpenRemote: () => void;
   onNewFolder: () => void;
   onClose: () => void;
 }) {
@@ -204,6 +206,9 @@ export default function OpenRepo(props: {
                         <button type="button" class="secondary" onClick={() => props.onManage(undefined, "clone")}>
                           {t("open.startClone")}
                         </button>
+                        <button type="button" class="secondary" onClick={() => props.onOpenRemote()}>
+                          {t("browse.openRemote")}
+                        </button>
                         <button type="button" class="secondary" onClick={() => (props.onClose(), props.onNewFolder())}>
                           {t("open.startNewFolder")}
                         </button>
@@ -302,6 +307,9 @@ export default function OpenRepo(props: {
         <footer class="open-foot">
           <button ref={folderButton} type="button" class="secondary" data-autofocus onClick={() => void openFolder()}>
             {t("open.openFolder")}
+          </button>
+          <button type="button" class="secondary" onClick={() => props.onOpenRemote()}>
+            {t("browse.openRemote")}
           </button>
           <button type="button" class="secondary" onClick={() => props.onManage()}>
             {t("open.manage")}

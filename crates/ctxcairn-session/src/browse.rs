@@ -1,0 +1,425 @@
+//! Browsing a remote repository without cloning it: view only.
+//!
+//! What is kept is a bare partial clone in the app's cache (`browse/<key>.git`): the recent commits and their folder
+//! structure, without file contents (`--filter=blob:none --depth 1000`). A file's content is fetched when it is
+//! shown. git's own lazy fetching is not relied on — it would reach the network from any read, out of the app's sight
+//! — so contents are fetched here, before the reads that need them, with sign-in through the broker.
+//!
+//! The cache is bounded ([`CACHE_LIMIT`]): past it, the copies opened longest ago go first, never one that is open.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ctxcairn_write::{Cancel, Git, redact};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+use crate::api::{Api, ApiError, json};
+use crate::dto::EventDto;
+use crate::remote::{Job, classify};
+use crate::session::{Manager, Session};
+
+/// What a browsing session may be asked: reads only. Everything else is turned away as view only.
+pub(crate) const READS: &[&str] = &[
+    "summary", "browse_fetch", "tree_list", "set_view", "graph_rows", "search", "locate", "commit_detail", "merge_base", "fork",
+    "commit_files", "file_diff", "diff_tokens", "file_open", "file_lines", "file_tokens", "file_search", "status", "branches",
+    "worktrees", "remote_list", "cancel_job", "op_history",
+];
+
+/// The cache's size limit, all copies together.
+const CACHE_LIMIT: u64 = 50 * 1024 * 1024;
+/// Commits fetched at first, and each time more are asked for.
+pub(crate) const DEPTH: &str = "1000";
+/// Contents fetched in one request.
+const BATCH: usize = 200;
+/// Contents fetched for one commit at most. A commit changing more shows the rest without line counts.
+const MAX_BLOBS: usize = 3000;
+/// The file in a copy that says when it was last opened.
+const OPENED: &str = "ctxcairn-opened";
+/// The config key holding the masked address a copy was made from.
+const URL_KEY: &str = "ctxcairn.browseurl";
+
+/// Where the copies live.
+fn root(manager: &Manager) -> PathBuf {
+    manager.cache_dir().unwrap_or_else(std::env::temp_dir).join("browse")
+}
+
+/// The address without user info, as copies are told apart by.
+fn plain(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    match trimmed.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+            let host = authority.rsplit('@').next().unwrap_or(authority);
+            format!("{}://{}/{}", scheme.to_ascii_lowercase(), host.to_ascii_lowercase(), path)
+        }
+        None => trimmed.to_owned(),
+    }
+}
+
+/// A stable name for an address's copy (FNV-1a): the same address always finds the same copy.
+fn key(url: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in plain(url).trim_end_matches(".git").bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn touch(dir: &Path) {
+    let _ = std::fs::write(dir.join(OPENED), now().to_string());
+}
+
+fn opened_at(dir: &Path) -> u64 {
+    std::fs::read_to_string(dir.join(OPENED)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+}
+
+fn size_of(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(e.path()),
+                Ok(t) if t.is_file() => total += e.metadata().map_or(0, |m| m.len()),
+                _ => {}
+            }
+        }
+    }
+    total
+}
+
+/// The masked address a copy was made from, if `dir` is one.
+pub(crate) fn url_of(dir: &Path) -> Option<String> {
+    let out = Git::new(dir).run(&["config", "--get", URL_KEY], None).ok()?;
+    let url = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!url.is_empty()).then_some(url)
+}
+
+/// The repository's name in an address: its last part, without `.git`.
+pub(crate) fn name_of(url: &str) -> String {
+    let last = url.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or(url);
+    last.strip_suffix(".git").unwrap_or(last).to_owned()
+}
+
+/// The address a session browses, when it is a copy in the cache.
+pub(crate) fn session_url(session: &Session) -> Option<String> {
+    if session.git.is_some() {
+        return None;
+    }
+    let repo = session.repo.to_thread_local();
+    let url = repo.config_snapshot().string(URL_KEY)?.to_string();
+    Some(url)
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BrowseCopy {
+    pub path: String,
+    /// The address, masked.
+    pub url: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    #[ts(type = "number")]
+    pub opened_at: u64,
+}
+
+fn copies(manager: &Manager) -> Vec<(PathBuf, BrowseCopy)> {
+    let Ok(entries) = std::fs::read_dir(root(manager)) else { return Vec::new() };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "git") && p.is_dir())
+        .map(|p| {
+            let copy = BrowseCopy {
+                path: p.to_string_lossy().into_owned(),
+                url: url_of(&p).unwrap_or_default(),
+                size: size_of(&p),
+                opened_at: opened_at(&p),
+            };
+            (p, copy)
+        })
+        .collect()
+}
+
+/// Removes the copies opened longest ago until all fit the limit. Never `keep`, nor one that is open.
+fn evict(manager: &Manager, keep: &Path) {
+    let open = manager.open_paths();
+    let mut list = copies(manager);
+    let mut total: u64 = list.iter().map(|(_, c)| c.size).sum();
+    list.sort_by_key(|(_, c)| c.opened_at);
+    for (path, copy) in list {
+        if total <= CACHE_LIMIT {
+            break;
+        }
+        if path == keep || open.iter().any(|o| Path::new(o) == path) {
+            continue;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            total = total.saturating_sub(copy.size);
+        }
+    }
+}
+
+/// Opens a remote repository to browse: its copy in the cache, made first if there is none. Returns the copy's path
+/// for `open_repo`.
+pub(crate) fn open(manager: &Manager, url: &str) -> Api<Value> {
+    let url = url.trim();
+    crate::remotes::valid_url(url)?;
+    if crate::remotes::protocol(url) == "local" {
+        return Err(ApiError::new("bad-request", "a local folder is opened as a folder, not browsed"));
+    }
+    let dir = root(manager);
+    std::fs::create_dir_all(&dir).map_err(|e| ApiError::new("git", format!("could not make the cache folder: {e}")))?;
+    let name = format!("{}.git", key(url));
+    let copy = dir.join(&name);
+    if copy.is_dir() && url_of(&copy).is_some() {
+        touch(&copy);
+        return json(copy.to_string_lossy());
+    }
+    // Left over from a copy that didn't finish: ours to remove.
+    if copy.exists() {
+        let _ = std::fs::remove_dir_all(&copy);
+    }
+    let made = crate::repos::run_clone(manager, url, &dir, &["clone", "--progress", "--bare", "--filter=blob:none", "--depth", DEPTH, "--", url, &name]);
+    if let Err(e) = made {
+        let _ = std::fs::remove_dir_all(&copy);
+        return Err(e);
+    }
+    let git = Git::new(&copy);
+    // A bare clone keeps no refspec: fetching again then updates the branches as they are on the server.
+    for (k, v) in [("remote.origin.fetch", "+refs/heads/*:refs/heads/*"), (URL_KEY, redact(url).as_str())] {
+        git.run(&["config", k, v], None).map_err(classify)?;
+    }
+    touch(&copy);
+    evict(manager, &copy);
+    json(copy.to_string_lossy())
+}
+
+pub(crate) fn list(manager: &Manager) -> Api<Value> {
+    let mut list: Vec<BrowseCopy> = copies(manager).into_iter().map(|(_, c)| c).collect();
+    list.sort_by_key(|c| std::cmp::Reverse(c.opened_at));
+    json(list)
+}
+
+/// Removes one copy, unless it is open.
+pub(crate) fn remove(manager: &Manager, path: &str) -> Api<Value> {
+    let path = PathBuf::from(path);
+    let inside = path.parent().is_some_and(|p| p == root(manager)) && path.extension().is_some_and(|x| x == "git");
+    if !inside || url_of(&path).is_none() {
+        return Err(ApiError::new("bad-request", "not a browsing copy"));
+    }
+    if manager.open_paths().iter().any(|o| Path::new(o) == path) {
+        return Err(ApiError::new("busy", "the copy is open"));
+    }
+    std::fs::remove_dir_all(&path).map_err(|e| ApiError::new("git", e.to_string()))?;
+    json(true)
+}
+
+// ── Contents, fetched when needed ─────────────────────────
+
+/// Runs a git command that talks to the server for a browsing session, with sign-in through the broker.
+fn talk(session: &Session, args: &[&str], cancel: &Cancel, progress: bool) -> Api<String> {
+    let git = crate::worktrees::runner(session);
+    let urls: Vec<String> = git
+        .run(&["remote", "get-url", "origin"], None)
+        .map(|o| vec![String::from_utf8_lossy(&o.stdout).trim().to_owned()])
+        .unwrap_or_default();
+    let op = session.broker.as_ref().map(|b| b.begin_for(&urls));
+    let git = match op {
+        Some(op) => {
+            let (k, v) = ctxcairn_write::askpass::Broker::op_env(op);
+            git.with_envs(session.helper_envs.clone()).with_env(k, v)
+        }
+        None => git,
+    };
+    let mut last = None;
+    let result = git.run_streaming(args, cancel, &mut |line| {
+        if !progress {
+            return;
+        }
+        if let Some(p) = crate::remote::parse_progress(line)
+            && last.as_ref() != Some(&p)
+        {
+            session.notify(EventDto::JobProgress { session: session.id, phase: p.0.clone(), percent: p.1 });
+            last = Some(p);
+        }
+    });
+    if let (Some(broker), Some(op)) = (&session.broker, op) {
+        broker.cancel_all(op);
+        if matches!(&result, Err(e) if matches!(e, ctxcairn_write::GitError::Failed { .. })) {
+            // A remembered answer that was refused is forgotten, as for any remote operation.
+            let failed = result.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
+            if failed.contains("Authentication failed") {
+                broker.forget_used(op);
+            }
+        }
+        broker.end(op);
+    }
+    result.map(|o| o.stderr).map_err(|e| {
+        let error = classify(e);
+        ApiError::new(error.code, redact(&error.message))
+    })
+}
+
+/// Fetches the contents among `ids` that the copy lacks.
+fn ensure(session: &Session, ids: Vec<gix::ObjectId>) -> Api<()> {
+    let repo = session.repo.to_thread_local();
+    let missing: Vec<String> = ids.into_iter().filter(|id| !id.is_null() && !repo.has_object(id)).map(|id| id.to_string()).collect();
+    for chunk in missing.chunks(BATCH) {
+        let mut args = vec!["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "origin"];
+        args.extend(chunk.iter().map(String::as_str));
+        talk(session, &args, &Cancel::default(), false)?;
+    }
+    Ok(())
+}
+
+/// The contents a commit's changes need (old and new of each changed file), against its first parent.
+pub(crate) fn ensure_commit(session: &Session, commit: &str) -> Api<()> {
+    if commit.starts_with('-') {
+        return Ok(());
+    }
+    let git = crate::worktrees::runner(session);
+    let parent = git.run_raw(&["rev-parse", "--verify", "-q", &format!("{commit}^1")], None).ok().filter(|(c, _)| *c == Some(0));
+    let out = match parent {
+        Some((_, p)) => {
+            let p = String::from_utf8_lossy(&p.stdout).trim().to_owned();
+            git.run(&["diff-tree", "-r", "-z", "--no-renames", &p, commit], None)
+        }
+        None => git.run(&["diff-tree", "-r", "-z", "--no-renames", "--root", commit], None),
+    }
+    .map_err(classify)?;
+    // ":<mode> <mode> <old> <new> <status>\0<path>\0"
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut ids = Vec::new();
+    for field in text.split('\0').filter(|f| f.starts_with(':')) {
+        let parts: Vec<&str> = field[1..].split(' ').collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        // Submodules (160000) point at commits elsewhere: nothing to fetch.
+        for (mode, id) in [(parts[0], parts[2]), (parts[1], parts[3])] {
+            if mode != "160000"
+                && let Ok(id) = gix::ObjectId::from_hex(id.as_bytes())
+            {
+                ids.push(id);
+            }
+        }
+        if ids.len() >= MAX_BLOBS {
+            break;
+        }
+    }
+    ensure(session, ids)
+}
+
+/// The content of one file in a commit.
+pub(crate) fn ensure_file(session: &Session, commit: &str, path: &str) -> Api<()> {
+    if commit.starts_with('-') {
+        return Ok(());
+    }
+    let git = crate::worktrees::runner(session);
+    let Ok((Some(0), out)) = git.run_raw(&["rev-parse", "--verify", "-q", &format!("{commit}:{path}")], None) else { return Ok(()) };
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    match gix::ObjectId::from_hex(id.as_bytes()) {
+        Ok(id) => ensure(session, vec![id]),
+        Err(_) => Ok(()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FetchIn {
+    /// Fetch older commits too (another [`DEPTH`]).
+    #[serde(default)]
+    deepen: bool,
+}
+
+/// Brings the copy up to date with the server, or reaches further back. Returns the new summary.
+pub(crate) fn fetch(session: &Session, input: FetchIn) -> Api<Value> {
+    let job = Job::claim(session)?;
+    let cancel = job.cancel.clone();
+    let args: Vec<&str> = if input.deepen {
+        vec!["fetch", "--progress", "--filter=blob:none", "--deepen", DEPTH, "origin"]
+    } else {
+        vec!["fetch", "--progress", "--filter=blob:none", "--prune", "origin"]
+    };
+    let out = talk(session, &args, &cancel, true);
+    drop(job);
+    out?;
+    let _ = session.refresh_if_changed();
+    json(crate::api::summary(session, &session.snapshot()))
+}
+
+#[derive(Deserialize)]
+pub struct TreeIn {
+    commit: String,
+    /// The folder, `/`-separated, empty for the top.
+    #[serde(default)]
+    dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TreeEntry {
+    pub name: String,
+    pub path: String,
+    /// `dir`, `file`, `link`, or `submodule`.
+    pub kind: String,
+}
+
+/// One folder of a commit, as stored: no file contents needed, so nothing is fetched. Folders first, then by name.
+pub(crate) fn tree_list(session: &Session, input: TreeIn) -> Api<Value> {
+    if input.commit.starts_with('-') || input.dir.starts_with('-') || input.dir.split('/').any(|p| p == "..") {
+        return Err(ApiError::new("bad-request", "not a folder of a commit"));
+    }
+    let git = crate::worktrees::runner(session);
+    let dir = input.dir.trim_matches('/');
+    let mut args = vec!["-c", "core.quotePath=false", "ls-tree", "-z", "--full-tree", input.commit.as_str()];
+    let spec = format!("{dir}/");
+    if !dir.is_empty() {
+        args.extend(["--", spec.as_str()]);
+    }
+    let out = git.run(&args, None).map_err(classify)?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut list: Vec<TreeEntry> = text
+        .split('\0')
+        .filter_map(|line| {
+            let (meta, path) = line.split_once('\t')?;
+            let mut parts = meta.split(' ');
+            let mode = parts.next()?;
+            let kind = match (mode, parts.next()?) {
+                ("160000", _) => "submodule",
+                ("120000", _) => "link",
+                (_, "tree") => "dir",
+                _ => "file",
+            };
+            let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+            Some(TreeEntry { name, path: path.to_owned(), kind: kind.to_owned() })
+        })
+        .collect();
+    list.sort_by(|a, b| (a.kind != "dir").cmp(&(b.kind != "dir")).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    json(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_address_finds_one_copy_whatever_the_user_info_or_ending() {
+        assert_eq!(key("https://github.com/a/b.git"), key("https://me:tok@GitHub.com/a/b"));
+        assert_eq!(key("https://github.com/a/b/"), key("https://github.com/a/b"));
+        assert_ne!(key("https://github.com/a/b"), key("https://github.com/a/c"));
+        assert_eq!(plain("https://me:tok@Host.example/x/"), "https://host.example/x");
+        assert_eq!(name_of("https://github.com/a/b.git"), "b");
+        assert_eq!(name_of("git@h:team/c"), "c");
+    }
+}
