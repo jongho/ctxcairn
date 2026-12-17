@@ -1276,7 +1276,6 @@ export const ko = {
   "browse.open": "열기",
   "browse.badAddress": "저장소 주소 형식이 아닙니다.",
   "browse.localAddress": "로컬 경로는 [폴더 열기…]로 여세요.",
-  "browse.recent": "최근",
   "browse.viewOnly": "Clone하지 않고 보기 전용으로 엽니다. 고치려면 Clone하세요.",
   "browse.opening": "여는 중…",
   "browse.cancelled": "열기를 취소했습니다.",
