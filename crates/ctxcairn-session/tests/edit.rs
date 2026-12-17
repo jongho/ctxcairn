@@ -1148,6 +1148,10 @@ fn listing_a_repository_inside_runs_none_of_its_programs() {
 
     r.call("nested_file_names", json!({ "repo": "inner" })).unwrap();
     r.call("find_in_files", json!({ "query": "needle", "nested": true })).unwrap();
+    // The count of changes shown beside it.
+    let inner = root.join("inner").to_string_lossy().into_owned();
+    let badges = ctxcairn_session::dispatch(&r.manager, "repo_badges", json!({ "paths": [inner], "inside": true })).unwrap();
+    assert_eq!(badges[0]["ok"], true, "{badges}");
     assert!(!ran.exists(), "the inner repository's core.fsmonitor ran");
 }
 
