@@ -276,7 +276,7 @@ pub fn branch_rename(session: &Session, input: RenameIn) -> Api<Value> {
 }
 
 /// Extracts the stage and percentage from "Receiving objects:  45% (450/1000), 1.2 MiB".
-fn parse_progress(line: &str) -> Option<(String, Option<u8>)> {
+pub(crate) fn parse_progress(line: &str) -> Option<(String, Option<u8>)> {
     let line = line.strip_prefix("remote: ").unwrap_or(line);
     let (phase, rest) = line.split_once(':')?;
     let percent = rest.split('%').next().and_then(|p| p.trim().parse::<u8>().ok()).filter(|p| *p <= 100);
@@ -288,7 +288,7 @@ fn parse_progress(line: &str) -> Option<(String, Option<u8>)> {
 /// Holds the repository's one remote-operation slot until dropped, so the slot is freed on every way out.
 pub(crate) struct Job<'a> {
     session: &'a Session,
-    cancel: Cancel,
+    pub(crate) cancel: Cancel,
 }
 
 impl<'a> Job<'a> {

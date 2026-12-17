@@ -84,6 +84,7 @@ impl FolderSession {
             max_lanes: None,
             refs: Vec::new(),
             filter: Filter::default(),
+            browse: None,
             refs_ms: 0.0,
             walk_ms: 0.0,
             topo_ms: 0.0,

@@ -33,3 +33,38 @@ export function webPage(url: string): string | undefined {
   const p = remoteParts(url);
   return p && `https://${p.host}/${p.path}`;
 }
+
+export type HostKind = "github" | "gitlab" | "bitbucket" | "forgejo" | "git";
+
+export function hostKind(host: string): HostKind {
+  const h = host.split(":")[0].toLowerCase();
+  if (h === "github.com") return "github";
+  if (h === "gitlab.com" || h.startsWith("gitlab.")) return "gitlab";
+  if (h === "bitbucket.org") return "bitbucket";
+  if (h === "codeberg.org" || h.startsWith("gitea.") || h.startsWith("forgejo.")) return "forgejo";
+  return "git";
+}
+
+/// What an address typed to browse is: how it is reached and where. `local` (a path or `file://`) is not browsed.
+export function describeUrl(raw: string): { protocol: "https" | "http" | "ssh" | "git" | "local"; host: string; kind: HostKind } | undefined {
+  const url = raw.trim();
+  if (!url || url.startsWith("-") || /\s/.test(url) || /^[a-z][a-z0-9+.-]*::/i.test(url)) return undefined;
+  if (/^file:\/\//i.test(url)) return { protocol: "local", host: "", kind: "git" };
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/(?:[^@/]*@)?([^/]+)\/./i.exec(url);
+  if (scheme) {
+    const s = scheme[1].toLowerCase();
+    const host = scheme[2].toLowerCase();
+    const protocol = s === "file" ? "local" : s === "https" || s === "http" || s === "git" ? s : s === "ssh" || s === "git+ssh" ? "ssh" : undefined;
+    return protocol && { protocol, host, kind: hostKind(host) };
+  }
+  // scp-like: [user@]host:path, but not a Windows drive (C:\…).
+  const scp = /^(?:[^@/]+@)?([^/:\\]{2,}):(?!\/\/)(.+)$/.exec(url);
+  if (scp) return { protocol: "ssh", host: scp[1].toLowerCase(), kind: hostKind(scp[1]) };
+  if (/^([a-z]:[\\/]|[\\/~.])/i.test(url)) return { protocol: "local", host: "", kind: "git" };
+  return undefined;
+}
+
+/// The address without user info, as kept in the recent list: a token must not stay in the settings.
+export function withoutUser(url: string): string {
+  return url.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+}

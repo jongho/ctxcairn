@@ -14,10 +14,10 @@
 // that starts with it, as trees do.
 
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { api, type BranchList, type ConnectionCheck, type OpResult, type RepoRemotes, type RemoteDetail, type RemoteDetails, type Summary, type WorktreeInfo } from "../api";
+import { api, type BranchList, type BrowseCopy, type ConnectionCheck, type OpResult, type RepoRemotes, type RemoteDetail, type RemoteDetails, type Summary, type WorktreeInfo } from "../api";
 import { fold as foldText } from "../fold";
-import { otherProtocol, webPage } from "../remoteUrl";
-import { formatNumber, formatTime, type MessageKey, t } from "../i18n";
+import { type HostKind, hostKind, otherProtocol, webPage } from "../remoteUrl";
+import { formatBytes, formatNumber, formatTime, type MessageKey, t } from "../i18n";
 import { composing } from "../ime";
 import { type RepoSort, setSettings, settings } from "../settings";
 import { keyOf, mac, shortcutKey, upKey } from "../shortcuts";
@@ -55,7 +55,7 @@ export type ManageSection = "current" | "folders" | "remotes";
 /** A way to add that the window starts right away, asked for from the Open window. */
 export type ManageStart = "addRoot" | "clone";
 
-type Kind = "repo" | "folder" | "worktree" | "submodule" | "submodule-missing" | "root" | "remotes" | "remote" | "connection";
+type Kind = "repo" | "folder" | "worktree" | "submodule" | "submodule-missing" | "root" | "remotes" | "remote" | "connection" | "browse";
 
 interface Row {
   key: string;
@@ -90,7 +90,6 @@ interface Use {
   url: string;
 }
 
-type HostKind = "github" | "gitlab" | "bitbucket" | "forgejo" | "git";
 
 /** A server reached one way: `https://host[:port]` or `ssh:host`. */
 interface Connection {
@@ -102,14 +101,6 @@ interface Connection {
 }
 
 /// What kind of server a host name is, for the hosts known by name. Anything else is a plain Git server.
-function hostKind(host: string): HostKind {
-  const h = host.split(":")[0].toLowerCase();
-  if (h === "github.com") return "github";
-  if (h === "gitlab.com" || h.startsWith("gitlab.")) return "gitlab";
-  if (h === "bitbucket.org") return "bitbucket";
-  if (h === "codeberg.org" || h.startsWith("gitea.") || h.startsWith("forgejo.")) return "forgejo";
-  return "git";
-}
 
 const HOST_KINDS: Record<HostKind, MessageKey> = {
   github: "host.github",
@@ -181,6 +172,14 @@ interface Props {
   opBusy: boolean;
   /** Runs an operation on the open repository the way the main window does. True when it succeeded. */
   runOp: (run: (session: number) => Promise<OpResult>, kind?: MessageKey) => Promise<boolean>;
+  /** An address to fill in when the window starts on Clone. */
+  cloneUrl?: string;
+  /** Opens the window that browses a remote repository without cloning it, with an address filled in. */
+  onOpenRemote: (url?: string) => void;
+  /** Browsing: shows the files of the selected commit (or the newest). */
+  onBrowseFiles: () => void;
+  /** Browsing: updates from the server, or reaches further back with `deepen`. */
+  onBrowseFetch: (deepen: boolean) => void;
   onClose: () => void;
 }
 
@@ -194,6 +193,7 @@ const KIND_ICON: Record<Kind, IconName> = {
   remotes: "cloud",
   remote: "cloud",
   connection: "cloud",
+  browse: "cloud",
 };
 
 const PROTOCOLS: Record<string, MessageKey> = {
@@ -230,13 +230,24 @@ export default function RepoManager(props: Props) {
   const [rFetchAfter, setRFetchAfter] = createSignal(true);
   const [rWorking, setRWorking] = createSignal(false);
   const [conns, setConns] = createSignal<Connection[]>();
+  /// The cache copy being browsed: its size.
+  const [browseCopy, setBrowseCopy] = createSignal<BrowseCopy>();
+  createEffect(
+    on(
+      () => props.summary?.browse && props.summary.path,
+      (path) => {
+        if (!path) return setBrowseCopy(undefined);
+        void api.browseList().then((list) => setBrowseCopy(list.find((c) => trimPath(c.path) === trimPath(path))), () => undefined);
+      },
+    ),
+  );
   const [checking, setChecking] = createSignal(new Set<string>());
   /// A connection to put the cursor on once the list shows it: by its server, or by a remote that reaches it.
   const [wantConn, setWantConn] = createSignal<{ site?: string; path?: string; remote?: string }>();
   /// A remote to put the cursor on once the list shows it (just added or renamed), or the group itself.
   const [wantRemote, setWantRemote] = createSignal<string | undefined>(props.focus === "remotes" && props.section === "current" ? "" : undefined);
   const [scan, setScan] = createSignal<{ path: string; found: string[] }>();
-  const [cloneUrl, setCloneUrl] = createSignal("");
+  const [cloneUrl, setCloneUrl] = createSignal(props.cloneUrl ?? "");
   const [cloneParent, setCloneParent] = createSignal(settings.lastParent ?? "");
   const [cloning, setCloning] = createSignal(false);
   const [scanning, setScanning] = createSignal("");
@@ -311,6 +322,12 @@ export default function RepoManager(props: Props) {
     const s = props.summary;
     if (!s) return [];
     const out: Row[] = [];
+    // Browsing a remote: the work is that repository, view only. Worktrees, inner repositories, and remote settings
+    // belong to a copy on disk; there is none.
+    if (s.browse) {
+      out.push({ key: "b:", path: "", label: s.name, depth: 0, kind: "browse", open: false, current: true, missing: false });
+      return out;
+    }
     const top = here();
     const name = s.linked ? `${s.repoName} › ${s.name}` : s.name;
     const others = props.worktrees.filter((w) => !w.current && !(w.bare && w.main));
@@ -516,6 +533,7 @@ export default function RepoManager(props: Props) {
   });
 
   const branchOf = (r: Row): string => {
+    if (r.kind === "browse") return props.summary?.browse ?? "";
     if (r.kind === "remote") return r.remote?.url ?? "";
     if (r.kind === "remotes" || r.kind === "connection") return "";
     if (r.kind === "worktree") return r.worktree?.branch ?? r.worktree?.head?.slice(0, 8) ?? "";
@@ -861,6 +879,19 @@ export default function RepoManager(props: Props) {
 
   /// What can be done to a row: the `⋯` menu and the detail pane's buttons. The first one is what Enter does.
   function actions(r: Row): (MenuItem | null)[] {
+    if (r.kind === "browse") {
+      const url = props.summary?.browse ?? "";
+      const web = webPage(url);
+      return [
+        { label: t("browse.files"), run: () => (props.onClose(), props.onBrowseFiles()) },
+        { label: t("browse.update"), run: () => props.onBrowseFetch(false), disabled: props.opBusy },
+        { label: t("browse.deepen"), run: () => props.onBrowseFetch(true), disabled: props.opBusy },
+        null,
+        { label: t("manage.clone"), run: () => (setCloneUrl(url.replace(/\/\/[^/@]*@/, "//")), setSheet("clone")) },
+        ...(web ? [{ label: t("manage.remoteWeb"), run: () => void api.openUrl(web).catch(props.onError) }] : []),
+        { label: t("manage.remoteCopyUrl"), run: () => void navigator.clipboard.writeText(url) },
+      ];
+    }
     if (r.kind === "remotes" || r.kind === "remote") return remoteActions(r);
     if (r.kind === "connection") {
       const c = r.connection!;
@@ -868,6 +899,8 @@ export default function RepoManager(props: Props) {
         { label: t("manage.connectionCheck"), run: () => void checkConnection(c), disabled: checking().has(c.site) },
         { label: r.open ? t("manage.fold") : t("manage.unfold"), run: () => setOpen(r, !r.open) },
         { label: t("manage.connectionReload"), run: () => void loadConnections() },
+        null,
+        { label: t("browse.openRemote"), run: () => props.onOpenRemote() },
       ];
     }
     if (r.use) {
@@ -1015,6 +1048,7 @@ export default function RepoManager(props: Props) {
 
   const kindName = (r: Row): string => {
     const b = badges()[r.path];
+    if (r.kind === "browse") return t("browse.kind");
     if (r.kind === "root") return t("manage.kindRoot");
     if (r.kind === "remotes") return t("manage.remotes");
     if (r.kind === "remote") return t("manage.remoteKind");
@@ -1119,6 +1153,26 @@ export default function RepoManager(props: Props) {
                     <dd class="wrap dim">
                       {checks()[c().site]?.status === "auth" ? t("manage.connectionAuthHelp") : t("manage.connectionCheckHelp", { name: `${nameOf(c().uses[0].path)} · ${c().uses[0].remote}` })}
                     </dd>
+                  </>
+                )}
+              </Show>
+              <Show when={r().kind === "browse" && props.summary}>
+                {(s) => (
+                  <>
+                    <dt>{t("manage.remoteUrl")}</dt>
+                    <dd class="mono wrap">{s().browse}</dd>
+                    <dt>{t("browse.commits")}</dt>
+                    <dd>{t("browse.commitCount", { count: formatNumber(s().commits ?? 0) })}</dd>
+                    <Show when={browseCopy()}>
+                      {(c) => (
+                        <>
+                          <dt>{t("browse.cache")}</dt>
+                          <dd>{formatBytes(c().size)}</dd>
+                        </>
+                      )}
+                    </Show>
+                    <dt />
+                    <dd class="wrap dim">{t("browse.help")}</dd>
                   </>
                 )}
               </Show>

@@ -19,6 +19,7 @@ mod query;
 mod remote;
 mod remotes;
 mod connections;
+mod browse;
 mod repos;
 mod session;
 mod texts;
