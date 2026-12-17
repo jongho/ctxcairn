@@ -1162,7 +1162,7 @@ pub fn find(w: &Workdir, input: GrepIn) -> Api<Value> {
         if result.truncated {
             break;
         }
-        let git = Git::new(real(&w.root).join(&repo.path));
+        let git = Git::new(real(&w.root).join(&repo.path)).with_envs(ctxcairn_write::git::foreign_repo_envs());
         let cache = crate::nested::Cache::default();
         let inner = Workdir { root: git.workdir().to_owned(), git: Some(&git), repo: None, writing: w.writing, oplog: None, nested: &cache };
         // A repository that can't be searched (git can't read it) is left out, not the whole search.
@@ -1212,7 +1212,7 @@ pub fn nested_file_names(w: &Workdir, input: NestedNamesIn) -> Api<Value> {
         .into_iter()
         .find(|n| n.path == rel && matches!(n.kind, NestedKind::Submodule | NestedKind::Repo))
         .ok_or_else(|| ApiError::new("not-found", format!("no repository inside at {rel}")))?;
-    let git = Git::new(real(&w.root).join(&repo.path));
+    let git = Git::new(real(&w.root).join(&repo.path)).with_envs(ctxcairn_write::git::foreign_repo_envs());
     let cache = crate::nested::Cache::default();
     let inner = Workdir { root: git.workdir().to_owned(), git: Some(&git), repo: None, writing: w.writing, oplog: None, nested: &cache };
     let mut listed = file_names(&inner)?;

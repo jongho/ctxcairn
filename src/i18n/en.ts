@@ -1088,7 +1088,7 @@ export const en: Messages = {
   "auth.asUser": "User {user}",
   "auth.tokenHint": "GitHub, GitLab and Bitbucket take a personal access token instead of a password.",
   "auth.remember": "Remember until the app quits",
-  "auth.rememberHint": "Kept in memory only and sent automatically when needed. Cleared when the app quits. If unchecked, you are asked every time.",
+  "auth.rememberHint": "Kept in memory only and sent automatically when needed. Cleared when the app quits. If unchecked, the app doesn't keep it, but a credential helper set up in git (credential.helper) may still save it.",
   "auth.login": "Sign in",
   "auth.yes": "Yes",
   "auth.no": "No",

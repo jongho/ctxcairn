@@ -309,12 +309,35 @@ impl Drop for Job<'_> {
     }
 }
 
-fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> Api<Value> {
+/// Fetch and push URLs of this repository's remotes, as git uses them (`insteadOf` applied): the hosts a remote
+/// operation here may be given remembered answers for.
+fn remote_urls(git: &Git) -> Vec<String> {
+    let Ok(out) = git.run(&["remote", "-v"], None) else { return Vec::new() };
+    // "<name>\t<url> (fetch)"
+    let mut urls: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split('\t').nth(1))
+        .map(|rest| rest.rsplit_once(' ').map_or(rest, |(url, _)| url).to_owned())
+        .collect();
+    urls.sort();
+    urls.dedup();
+    urls
+}
+
+/// `held`: the caller holds `session.writing`. Otherwise it is taken here only around reading and recording the
+/// index (`git write-tree` writes the index, so it would race staging for `index.lock`), not while the network is
+/// waited on — a fetch must not keep staging waiting.
+fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool, held: bool) -> Api<Value> {
     let git = runner(session)?;
     let job = Job::claim(session)?;
     let cancel = job.cancel.clone();
-    let before = Before::take(git);
-    let op = session.broker.as_ref().map(|broker| broker.begin());
+    let writing = || (!held).then(|| session.writing.lock().unwrap_or_else(|e| e.into_inner()));
+    let before = {
+        let _writing = writing();
+        Before::take(git)
+    };
+    // A submodule's remote isn't one of this repository's, so its questions are answered as before.
+    let op = session.broker.as_ref().map(|broker| if kind == "submodule-update" { broker.begin() } else { broker.begin_for(&remote_urls(git)) });
     let tied;
     let git = match op {
         Some(op) => {
@@ -354,7 +377,10 @@ fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> 
         // same way — partial, so "abort" is the undo — and the screens are refreshed to show the conflicts.
         // Only when a merge or rebase is in fact under way: the word alone can come from elsewhere (a hook's output).
         Err(e) if kind == "pull" && crate::merge::stopped_on_conflict(&e) && crate::merge::repo_state(session).kind != "none" => {
-            record_with(session, kind, &[], before, false, redact(&args.join(" ")), Extra { partial: true, ..Default::default() });
+            {
+                let _writing = writing();
+                record_with(session, kind, &[], before, false, redact(&args.join(" ")), Extra { partial: true, ..Default::default() });
+            }
             return finish(session, e.to_string());
         }
         other => other,
@@ -369,7 +395,10 @@ fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool) -> 
         }
         error
     })?;
-    record(session, kind, &[], before, irreversible, redact(&args.join(" ")));
+    {
+        let _writing = writing();
+        record(session, kind, &[], before, irreversible, redact(&args.join(" ")));
+    }
     // Drop the progress lines and return only the summary git left.
     let summary: Vec<&str> = out.stderr.lines().filter(|l| parse_progress(l).is_none()).collect();
     finish(session, summary.join("\n"))
@@ -395,7 +424,7 @@ pub fn submodule_update(session: &Session, input: SubmoduleIn) -> Api<Value> {
         _ => return Err(ApiError::new("bad-request", format!("{rel} isn't a submodule waiting to be checked out"))),
     }
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
-    let result = network(session, "submodule-update", &["--literal-pathspecs", "submodule", "update", "--init", "--progress", "--", rel], false);
+    let result = network(session, "submodule-update", &["--literal-pathspecs", "submodule", "update", "--init", "--progress", "--", rel], false, true);
     session.nested.clear();
     result
 }
@@ -419,7 +448,7 @@ pub fn fetch(session: &Session, input: FetchIn) -> Api<Value> {
         Some(remote) => return Err(ApiError::new("bad-request", format!("not a remote name: {remote}"))),
         None => args.push("--all"),
     }
-    network(session, "fetch", &args, false)
+    network(session, "fetch", &args, false, false)
 }
 
 #[derive(Deserialize)]
@@ -441,7 +470,7 @@ pub fn pull(session: &Session, input: PullIn) -> Api<Value> {
         Some(other) => return Err(ApiError::new("bad-request", format!("unknown mode: {other}"))),
         None => {}
     }
-    network(session, "pull", &args, false)
+    network(session, "pull", &args, false, true)
 }
 
 #[derive(Deserialize)]
@@ -489,7 +518,7 @@ pub fn auto_pull(session: &Session, input: AutoPullIn) -> Api<Value> {
         }
         let (key, value) = ctxcairn_write::askpass::Broker::quiet_env();
         let mut quiet = git.clone().with_envs(session.helper_envs.clone()).with_env(key, value);
-        let op = session.broker.as_ref().map(|broker| broker.begin());
+        let op = session.broker.as_ref().map(|broker| broker.begin_for(&remote_urls(git)));
         if let Some(op) = op {
             let (key, value) = ctxcairn_write::askpass::Broker::op_env(op);
             quiet = quiet.with_env(key, value);
@@ -568,7 +597,7 @@ pub fn push(session: &Session, input: PushIn) -> Api<Value> {
     let now = status::read(git).map_err(classify)?;
     let branch = now.branch.ok_or_else(|| ApiError::new("bad-request", "not on a branch (detached HEAD); cannot push"))?;
     if now.upstream.is_some() {
-        return network(session, "push", &["push", "--progress"], true);
+        return network(session, "push", &["push", "--progress"], true, false);
     }
     // First push of this branch. Set the upstream remote branch at the same time.
     let remotes = branch_list(session)?.remotes;
@@ -579,7 +608,7 @@ pub fn push(session: &Session, input: PushIn) -> Api<Value> {
         None if remotes.iter().any(|r| r.name == "origin") => "origin".to_owned(),
         None => return Err(ApiError::new("bad-request", "a remote to push to must be given")),
     };
-    network(session, "push", &["push", "--progress", "-u", &remote, &branch], true)
+    network(session, "push", &["push", "--progress", "-u", &remote, &branch], true, false)
 }
 
 pub fn cancel_job(session: &Session) -> Api<Value> {

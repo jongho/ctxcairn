@@ -1050,7 +1050,7 @@ export const ko = {
   "auth.asUser": "사용자: {user}",
   "auth.tokenHint": "GitHub · GitLab · Bitbucket은 암호 대신 개인 액세스 토큰을 입력합니다.",
   "auth.remember": "앱을 종료할 때까지 기억",
-  "auth.rememberHint": "메모리에만 보관하고 필요할 때 자동으로 사용합니다. 앱을 종료하면 지워집니다. 선택하지 않으면 필요할 때마다 묻습니다.",
+  "auth.rememberHint": "메모리에만 보관하고 필요할 때 자동으로 사용합니다. 앱을 종료하면 지워집니다. 선택하지 않으면 앱은 보관하지 않습니다. 다만 Git 자격 증명 도우미(credential.helper)를 설정해 두었다면 Git이 따로 저장할 수 있습니다.",
   "auth.login": "로그인",
   "auth.yes": "예",
   "auth.no": "아니요",

@@ -60,6 +60,8 @@ const RUNNABLE: &[&str] = &[
     "searchconnector-ms", "diagcab", "reg", "inf", "xll", "jar",
     // macOS: apps, installers, scripts the Terminal runs, and location files that can point at a program.
     "app", "command", "tool", "pkg", "mpkg", "terminal", "workflow", "action", "prefpane", "fileloc", "inetloc",
+    // Web, file-share, and FTP locations: a `file://` one leads to a program as `.fileloc` does.
+    "webloc", "afploc", "ftploc",
     // Linux and Unix shells.
     "sh", "bash", "zsh", "csh", "ksh", "fish", "run", "appimage", "desktop",
 ];
@@ -281,7 +283,7 @@ mod tests {
     #[test]
     fn may_run_flags_runnable_types_in_any_case() {
         let dir = scratch("types");
-        for name in ["setup.exe", "SETUP.EXE", "Build.Cmd", "home.fileloc", "run.sh", "notes.settingcontent-ms"] {
+        for name in ["setup.exe", "SETUP.EXE", "Build.Cmd", "home.fileloc", "run.sh", "notes.settingcontent-ms", "app.webloc"] {
             let path = dir.join(name);
             std::fs::write(&path, b"x").unwrap();
             assert!(may_run(&path), "{name}");
