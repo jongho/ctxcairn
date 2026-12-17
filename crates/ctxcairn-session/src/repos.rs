@@ -20,7 +20,9 @@ const PARALLEL: usize = 6;
 const MAX_FOUND: usize = 500;
 const MAX_DEPTH: usize = 4;
 
-fn badge(path: &str) -> RepoBadge {
+/// `inside`: a repository found inside the open folder rather than one the user added, whose config is not to run
+/// programs ([`foreign_repo_envs`](ctxcairn_write::git::foreign_repo_envs)).
+fn badge(path: &str, inside: bool) -> RepoBadge {
     let dir = Path::new(path);
     let name = dir.file_name().map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
     if !dir.is_dir() {
@@ -29,7 +31,8 @@ fn badge(path: &str) -> RepoBadge {
     if crate::folder::no_repository(dir) {
         return RepoBadge { path: path.to_owned(), name, ok: true, folder: true, ..Default::default() };
     }
-    match status::read(&Git::new(dir)) {
+    let git = if inside { Git::new(dir).with_envs(ctxcairn_write::git::foreign_repo_envs()) } else { Git::new(dir) };
+    match status::read(&git) {
         Ok(s) => RepoBadge {
             path: path.to_owned(),
             name,
@@ -125,11 +128,11 @@ fn main_of_linked(dir: &Path) -> Option<String> {
     list.iter().find(|w| w.main && !w.bare).map(|w| w.path.display().to_string())
 }
 
-fn badges(paths: Vec<String>) -> Vec<RepoBadge> {
+fn badges(paths: Vec<String>, inside: bool) -> Vec<RepoBadge> {
     let mut out: Vec<Option<RepoBadge>> = vec![None; paths.len()];
     for (chunk_at, chunk) in paths.chunks(PARALLEL).enumerate() {
         let done: Vec<RepoBadge> = std::thread::scope(|scope| {
-            let handles: Vec<_> = chunk.iter().map(|p| scope.spawn(move || badge(p))).collect();
+            let handles: Vec<_> = chunk.iter().map(|p| scope.spawn(move || badge(p, inside))).collect();
             handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
         });
         for (i, b) in done.into_iter().enumerate() {
@@ -278,6 +281,9 @@ pub(crate) fn handle(manager: &Manager, command: &str, input: &Value) -> Option<
     #[derive(Deserialize)]
     struct Paths {
         paths: Vec<String>,
+        /// Repositories inside the open folder: see [`badge`].
+        #[serde(default)]
+        inside: bool,
     }
     #[derive(Deserialize)]
     struct Dir {
@@ -292,7 +298,7 @@ pub(crate) fn handle(manager: &Manager, command: &str, input: &Value) -> Option<
         serde_json::from_value(input.clone()).map_err(|e| ApiError::new("bad-request", format!("invalid arguments: {e}")))
     }
     Some(match command {
-        "repo_badges" => parse::<Paths>(input).and_then(|i| json(badges(i.paths))),
+        "repo_badges" => parse::<Paths>(input).and_then(|i| json(badges(i.paths, i.inside))),
         "repo_heads" => parse::<Paths>(input).and_then(|i| json(light_badges(i.paths))),
         "repo_scan" => parse::<Dir>(input).and_then(|i| {
             let dir = PathBuf::from(&i.dir);

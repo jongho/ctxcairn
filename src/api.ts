@@ -162,7 +162,8 @@ export const api = {
     remote: string | null;
   }) => rpc<InitResult>("repo_init", input),
   folderCreate: (parent: string, name: string) => rpc<{ path: string }>("folder_create", { parent, name }),
-  repoBadges: (paths: string[]) => rpc<RepoBadge[]>("repo_badges", { paths }),
+  /// `inside`: repositories found inside the open folder, not ones the user added — their config runs no programs.
+  repoBadges: (paths: string[], inside = false) => rpc<RepoBadge[]>("repo_badges", { paths, inside }),
   /// Badges read from files only: branch, commit, and its time, without counting changes (`light`).
   repoHeads: (paths: string[]) => rpc<RepoBadge[]>("repo_heads", { paths }),
   repoScan: (dir: string) => rpc<string[]>("repo_scan", { dir }),
