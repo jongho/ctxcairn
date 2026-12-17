@@ -1,9 +1,12 @@
 // Browsing a remote repository: the whole folder tree of one commit, and the file chosen, view only.
 // The tree comes from the copy's structure (nothing fetched); a file's content is fetched when it is opened.
+// It floats over the main window as a dialog with its own close button, so closing it never reads as closing the app,
+// and its header is tinted in the remote color so it isn't taken for a local repository's files.
 
 import { createSignal, For, onMount, Show } from "solid-js";
 import { api, type TreeEntry } from "../api";
 import { t } from "../i18n";
+import FileIcon from "./FileIcon";
 import FileView from "./FileView";
 import Icon from "./Icon";
 import { modal } from "./dialogFocus";
@@ -26,6 +29,7 @@ export default function BrowseFiles(props: {
   const [loading, setLoading] = createSignal(new Set<string>());
   const [chosen, setChosen] = createSignal<string>();
   const [cursor, setCursor] = createSignal(0);
+  const [subject, setSubject] = createSignal("");
   let tree: HTMLDivElement | undefined;
 
   async function list(dir: string): Promise<TreeEntry[]> {
@@ -33,6 +37,11 @@ export default function BrowseFiles(props: {
   }
 
   onMount(async () => {
+    // The commit's subject, beside its id. The commit itself is in the copy, so nothing is fetched for it.
+    void api.commitDetail(props.session, props.commit).then(
+      (c) => setSubject(c.message.split("\n", 1)[0].trim()),
+      () => undefined,
+    );
     try {
       setRows((await list("")).map((e) => ({ ...e, depth: 0 })));
       tree?.focus();
@@ -101,67 +110,76 @@ export default function BrowseFiles(props: {
   }
 
   return (
-    <div
-      ref={modal}
-      class="browse-files"
-      role="dialog"
-      aria-label={t("browse.files")}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && !e.defaultPrevented) {
-          e.preventDefault();
-          props.onClose();
-        }
-      }}
-    >
-      <header class="browse-files-head">
-        <Icon name="cloud" size={15} />
-        <strong>{t("browse.files")}</strong>
-        <span class="dim mono">{props.label}</span>
-        <span class="dim">{t("browse.viewOnlyShort")}</span>
-        <span class="spacer" />
-        <button type="button" class="secondary small-button" onClick={props.onClose}>
-          {t("browse.closeFiles")}
-        </button>
-      </header>
-      <div class="browse-files-body">
-        <div
-          ref={tree}
-          class="browse-tree"
-          role="tree"
-          tabindex="0"
-          aria-label={t("browse.files")}
-          aria-activedescendant={rows().length > 0 ? `browse-row-${cursor()}` : undefined}
-          onKeyDown={onKey}
-        >
-          <For each={rows()}>
-            {(n, i) => (
-              <div
-                id={`browse-row-${i()}`}
-                data-i={i()}
-                role="treeitem"
-                aria-level={n.depth + 1}
-                aria-expanded={n.kind === "dir" ? open().has(n.path) : undefined}
-                aria-selected={chosen() === n.path}
-                class="browse-row"
-                classList={{ cursor: cursor() === i(), on: chosen() === n.path, dim: n.kind === "submodule" }}
-                style={{ "padding-left": `${8 + n.depth * 14}px` }}
-                title={n.kind === "submodule" ? t("browse.submodule") : n.path}
-                onClick={() => (setCursor(i()), void toggle(n))}
-              >
-                <span class="browse-caret">{n.kind === "dir" ? (open().has(n.path) ? "▾" : "▸") : ""}</span>
-                <Icon name={n.kind === "dir" ? "subfolder" : n.kind === "submodule" ? "submodule" : "file"} size={14} />
-                <span>{n.name}</span>
-                <Show when={loading().has(n.path)}>
-                  <span class="dim">…</span>
-                </Show>
-              </div>
-            )}
-          </For>
-        </div>
-        <div class="browse-view">
-          <Show when={chosen()} keyed fallback={<p class="dim browse-empty">{t("browse.pickFile")}</p>}>
-            {(path) => <FileView session={props.session} commit={props.commit} path={path} />}
-          </Show>
+    <div class="overlay browse-overlay" onClick={props.onClose}>
+      <div
+        ref={modal}
+        class="dialog browse-files"
+        role="dialog"
+        aria-label={t("browse.files")}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !e.defaultPrevented) {
+            e.preventDefault();
+            props.onClose();
+          }
+        }}
+      >
+        <header class="browse-files-head">
+          <Icon name="cloud" size={15} />
+          <h2>{t("browse.files")}</h2>
+          <span class="rb remote">{t("browse.viewOnlyShort")}</span>
+          <span class="browse-files-commit" title={subject() ? `${props.label} ${subject()}` : props.label}>
+            <span class="mono">{props.label}</span>
+            <Show when={subject()}>
+              <span class="browse-files-subject">{subject()}</span>
+            </Show>
+          </span>
+          <button type="button" class="icon head-close" title={t("browse.closeFiles")} aria-label={t("browse.closeFiles")} onClick={props.onClose}>
+            ×
+          </button>
+        </header>
+        <div class="browse-files-body">
+          <div
+            ref={tree}
+            class="browse-tree"
+            role="tree"
+            tabindex="0"
+            aria-label={t("browse.files")}
+            aria-activedescendant={rows().length > 0 ? `browse-row-${cursor()}` : undefined}
+            onKeyDown={onKey}
+          >
+            <For each={rows()}>
+              {(n, i) => (
+                <div
+                  id={`browse-row-${i()}`}
+                  data-i={i()}
+                  role="treeitem"
+                  aria-level={n.depth + 1}
+                  aria-expanded={n.kind === "dir" ? open().has(n.path) : undefined}
+                  aria-selected={chosen() === n.path}
+                  class="browse-row"
+                  classList={{ cursor: cursor() === i(), on: chosen() === n.path, dim: n.kind === "submodule" }}
+                  style={{ "padding-left": `${8 + n.depth * 14}px` }}
+                  title={n.kind === "submodule" ? t("browse.submodule") : n.path}
+                  onClick={() => (setCursor(i()), void toggle(n))}
+                >
+                  <span class="browse-caret">{n.kind === "dir" ? (open().has(n.path) ? "▾" : "▸") : ""}</span>
+                  <Show when={n.kind === "submodule"} fallback={<FileIcon name={n.name} dir={n.kind === "dir"} open={open().has(n.path)} />}>
+                    <Icon name="submodule" size={14} />
+                  </Show>
+                  <span>{n.name}</span>
+                  <Show when={loading().has(n.path)}>
+                    <span class="dim">…</span>
+                  </Show>
+                </div>
+              )}
+            </For>
+          </div>
+          <div class="browse-view">
+            <Show when={chosen()} keyed fallback={<p class="dim browse-empty">{t("browse.pickFile")}</p>}>
+              {(path) => <FileView session={props.session} commit={props.commit} path={path} />}
+            </Show>
+          </div>
         </div>
       </div>
     </div>
