@@ -597,6 +597,18 @@ pub struct RemoteDetail {
     pub branches: u32,
     /// Local branches that track it.
     pub tracking: Vec<String>,
+    /// Its other settings (`fetch` refspecs, `tagOpt`, `prune`, `proxy`, …), masked, to read only.
+    pub settings: Vec<RemoteSetting>,
+    /// Every push address, masked, when there are several.
+    pub all_push_urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RemoteSetting {
+    pub key: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
