@@ -533,7 +533,7 @@ export default function RepoManager(props: Props) {
   });
 
   const branchOf = (r: Row): string => {
-    if (r.kind === "browse") return props.summary?.browse ?? "";
+    if (r.kind === "browse") return props.summary?.refs.find((x) => x.head)?.name ?? "";
     if (r.kind === "remote") return r.remote?.url ?? "";
     if (r.kind === "remotes" || r.kind === "connection") return "";
     if (r.kind === "worktree") return r.worktree?.branch ?? r.worktree?.head?.slice(0, 8) ?? "";

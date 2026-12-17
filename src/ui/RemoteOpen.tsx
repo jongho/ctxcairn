@@ -113,7 +113,7 @@ export default function RemoteOpen(props: {
                 <Show when={a().protocol !== "local"} fallback={<span class="warn">{t("browse.localAddress")}</span>}>
                   {`${t(HOSTS[a().kind])} · ${t(PROTOCOLS[a().protocol])}`}
                   <Show when={a().protocol === "http"}>
-                    <span class="warn">{` · ⚠ ${t("manage.remoteInsecure")}`}</span>
+                    <span class="warn">{` · ${t("manage.remoteInsecure")}`}</span>
                   </Show>
                 </Show>
               )}
