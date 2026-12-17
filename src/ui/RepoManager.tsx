@@ -17,7 +17,7 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { api, type BranchList, type BrowseCopy, type OpResult, type RemoteDetail, type RemoteDetails, type Summary, type WorktreeInfo } from "../api";
 import { fold as foldText } from "../fold";
-import { describeUrl, type HostKind, otherProtocol, webPage } from "../remoteUrl";
+import { describeUrl, type HostKind, otherProtocol, webPage, withoutUser } from "../remoteUrl";
 import { formatBytes, formatNumber, formatTime, type MessageKey, t } from "../i18n";
 import { composing } from "../ime";
 import { type RepoSort, setSettings, settings } from "../settings";
@@ -130,7 +130,8 @@ interface Props {
   runOp: (run: (session: number) => Promise<OpResult>, kind?: MessageKey) => Promise<boolean>;
   /** An address to fill in when the window starts on Clone. */
   cloneUrl?: string;
-  /** Opens the window that browses a remote repository without cloning it, with an address filled in. */
+  /** Opens the window that browses a remote repository without cloning it. Given an address, it opens that one
+   *  right away (the window stays, showing progress and any failure). */
   onOpenRemote: (url?: string) => void;
   /** Browsing: shows the files of the selected commit (or the newest). */
   onBrowseFiles: () => void;
@@ -338,14 +339,18 @@ export default function RepoManager(props: Props) {
 
   // ── Remotes (addresses opened to browse) ───────────────
 
-  const recentRows = createMemo<Row[]>(() =>
-    settings.recentRemotes.map((url) => ({ key: `ru:${url}`, path: "", label: url, depth: 0, kind: "recent" as const, open: false, current: url === props.summary?.browse, missing: false, url })),
-  );
+  const recentRows = createMemo<Row[]>(() => {
+    // The address being browsed comes with its user info masked (`***@`); the list keeps addresses without it.
+    const browsing = props.summary?.browse ? withoutUser(props.summary.browse) : undefined;
+    return settings.recentRemotes.map((url) => ({ key: `ru:${url}`, path: "", label: url, depth: 0, kind: "recent" as const, open: false, current: url === browsing, missing: false, url }));
+  });
 
+  /// Undo puts back only this address, where it was: anything opened meanwhile stays in the list.
   function forgetRecent(url: string) {
-    const before = [...settings.recentRemotes];
+    const at = settings.recentRemotes.indexOf(url);
+    if (at < 0) return;
     setSettings("recentRemotes", (list) => list.filter((u) => u !== url));
-    showRemoved(url, () => setSettings("recentRemotes", before));
+    showRemoved(url, () => setSettings("recentRemotes", (list) => (list.includes(url) ? list : [...list.slice(0, at), url, ...list.slice(at)])));
   }
 
   // ── Folders ───────────────────────────────────────────
