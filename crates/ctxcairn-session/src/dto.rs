@@ -538,6 +538,41 @@ pub struct RemoteInfo {
     pub url: String,
 }
 
+/// One remote as the Manage window shows it.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RemoteDetail {
+    pub name: String,
+    /// The fetch address as set, with user info masked (`***@`).
+    pub url: String,
+    /// `https`, `http`, `ssh`, `git`, `local`, or `other`.
+    pub protocol: String,
+    /// The address holds user info (a name, password, or token) that the mask hides.
+    pub user_info: bool,
+    /// A separate push address, masked. None when pushing goes to the fetch address.
+    pub push_url: Option<String>,
+    pub push_protocol: Option<String>,
+    /// How many push addresses are set (git pushes to each).
+    pub push_urls: u32,
+    /// The remote's default branch as last fetched (`origin/HEAD` → `main`).
+    pub head: Option<String>,
+    /// Its branches here (`refs/remotes/<name>/…`), without `HEAD`.
+    pub branches: u32,
+    /// Local branches that track it.
+    pub tracking: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RemoteDetails {
+    pub remotes: Vec<RemoteDetail>,
+    /// When something was last fetched here (seconds), if ever.
+    #[ts(type = "number | null")]
+    pub fetched_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

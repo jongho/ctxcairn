@@ -2,6 +2,8 @@
 //
 // - Current: what is open now. The way into it (the trail), and the repository with its worktrees, submodules, and
 //   repositories of its own inside; or, for a plain folder, the repositories found in it.
+//   With a repository open, its remotes follow: their addresses, and adding, renaming, readdressing, and removing them.
+//   None of those changes is undone in the app (they are settings, recorded as irreversible).
 // - Folders: what is on this computer. The registered entries, and parent folders registered as a whole with the
 //   repositories found in each.
 //
@@ -10,9 +12,9 @@
 // that starts with it, as trees do.
 
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { api, type Summary, type WorktreeInfo } from "../api";
+import { api, type BranchList, type OpResult, type RemoteDetail, type RemoteDetails, type Summary, type WorktreeInfo } from "../api";
 import { fold as foldText } from "../fold";
-import { formatNumber, formatTime, t } from "../i18n";
+import { formatNumber, formatTime, type MessageKey, t } from "../i18n";
 import { composing } from "../ime";
 import { type RepoSort, setSettings, settings } from "../settings";
 import { keyOf, mac, shortcutKey, upKey } from "../shortcuts";
@@ -50,7 +52,7 @@ export type ManageSection = "current" | "folders";
 /** A way to add that the window starts right away, asked for from the Open window. */
 export type ManageStart = "addRoot" | "clone";
 
-type Kind = "repo" | "folder" | "worktree" | "submodule" | "submodule-missing" | "root";
+type Kind = "repo" | "folder" | "worktree" | "submodule" | "submodule-missing" | "root" | "remotes" | "remote";
 
 interface Row {
   key: string;
@@ -71,6 +73,8 @@ interface Row {
   worktree?: WorktreeInfo;
   /** Folders: a registered entry shown at the top level (it can be dragged and removed). */
   registered?: boolean;
+  /** Current: one of the open repository's remotes. */
+  remote?: RemoteDetail;
 }
 
 interface Props {
@@ -101,6 +105,14 @@ interface Props {
   onError: (e: unknown) => void;
   /** Cloning: closing waits until it ends or is cancelled. */
   onBusy: (busy: boolean) => void;
+  /** The open repository's branches and remotes; a new value means they may have changed. */
+  branches?: BranchList;
+  /** The current branch's upstream and how far apart they are. */
+  tracking?: { upstream: string | null; ahead: number; behind: number };
+  /** An operation on the open repository is running. */
+  opBusy: boolean;
+  /** Runs an operation on the open repository the way the main window does. True when it succeeded. */
+  runOp: (run: (session: number) => Promise<OpResult>, kind?: MessageKey) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -111,7 +123,21 @@ const KIND_ICON: Record<Kind, IconName> = {
   submodule: "submodule",
   "submodule-missing": "submoduleMissing",
   root: "repo",
+  remotes: "cloud",
+  remote: "cloud",
 };
+
+const PROTOCOLS: Record<string, MessageKey> = {
+  https: "protocol.https",
+  http: "protocol.http",
+  ssh: "protocol.ssh",
+  git: "protocol.git",
+  local: "protocol.local",
+  other: "protocol.other",
+};
+const protocolName = (p: string) => (PROTOCOLS[p] ? t(PROTOCOLS[p]) : p);
+
+type RemoteSheet = { mode: "add" | "edit" | "rename" | "remove"; remote?: RemoteDetail };
 
 export default function RepoManager(props: Props) {
   const [section, setSection] = createSignal<ManageSection>(props.section);
@@ -125,7 +151,17 @@ export default function RepoManager(props: Props) {
   /// What was just removed, with the way to put it back.
   const [removed, setRemoved] = createSignal<{ name: string; undo: () => void }>();
   /// A sheet over the list: what scanning a parent folder found, or the clone form.
-  const [sheet, setSheet] = createSignal<"scan" | "clone">();
+  const [sheet, setSheet] = createSignal<"scan" | "clone" | "remote">();
+  const [remoteInfo, setRemoteInfo] = createSignal<RemoteDetails>();
+  const [remoteSheet, setRemoteSheet] = createSignal<RemoteSheet>();
+  const [rName, setRName] = createSignal("");
+  const [rUrl, setRUrl] = createSignal("");
+  const [rPushOn, setRPushOn] = createSignal(false);
+  const [rPushUrl, setRPushUrl] = createSignal("");
+  const [rFetchAfter, setRFetchAfter] = createSignal(true);
+  const [rWorking, setRWorking] = createSignal(false);
+  /// A remote to put the cursor on once the list shows it (just added or renamed), or the group itself.
+  const [wantRemote, setWantRemote] = createSignal<string | undefined>(props.focus === "remotes" && props.section === "current" ? "" : undefined);
   const [scan, setScan] = createSignal<{ path: string; found: string[] }>();
   const [cloneUrl, setCloneUrl] = createSignal("");
   const [cloneParent, setCloneParent] = createSignal(settings.lastParent ?? "");
@@ -165,6 +201,18 @@ export default function RepoManager(props: Props) {
         if (!found || props.summary?.session !== session) return;
         rememberNested(s.path, found);
         setLists((m) => new Map(m).set(trimPath(s.path), knownNested.get(trimPath(s.path))!));
+      },
+    ),
+  );
+
+  /// The open repository's remotes, read again whenever its branches and remotes may have changed.
+  createEffect(
+    on(
+      () => [props.summary?.session, props.branches, isFolder()] as const,
+      async ([session, , folder]) => {
+        if (session == null || folder) return setRemoteInfo(undefined);
+        const got = await api.remoteList(session).catch(() => undefined);
+        if (props.summary?.session === session) setRemoteInfo(got);
       },
     ),
   );
@@ -233,6 +281,16 @@ export default function RepoManager(props: Props) {
       }
     };
     walk(top, inside, 1, around);
+    const info = remoteInfo();
+    if (info && !isFolder()) {
+      const open = !opened().has("closed:remotes");
+      out.push({ key: "g:remotes", path: "", label: t("manage.remotes"), depth: 0, kind: "remotes", children: info.remotes.length, open, current: false, missing: false });
+      if (open) {
+        for (const rm of info.remotes) {
+          out.push({ key: `rm:${rm.name}`, path: "", label: rm.name, depth: 1, kind: "remote", open: false, current: false, missing: false, remote: rm });
+        }
+      }
+    }
     return out;
   });
 
@@ -278,6 +336,15 @@ export default function RepoManager(props: Props) {
       });
     }),
   );
+  // The cursor goes to a remote just added or renamed, or to the remotes asked for, once the list shows it.
+  createEffect(() => {
+    const want = wantRemote();
+    if (want === undefined || section() !== "current") return;
+    const i = currentRows().findIndex((r) => (want === "" ? r.kind === "remotes" : r.key === `rm:${want}`));
+    if (i < 0) return;
+    untrack(() => setAt(i));
+    setWantRemote(undefined);
+  });
   // A list that got shorter keeps the cursor on a row.
   createEffect(() => {
     const n = rows().length;
@@ -298,6 +365,8 @@ export default function RepoManager(props: Props) {
   });
 
   const branchOf = (r: Row): string => {
+    if (r.kind === "remote") return r.remote?.url ?? "";
+    if (r.kind === "remotes") return "";
     if (r.kind === "worktree") return r.worktree?.branch ?? r.worktree?.head?.slice(0, 8) ?? "";
     if (section() === "current" && !r.current) return heads()[r.path] ?? "";
     if (r.current && section() === "current") {
@@ -309,6 +378,20 @@ export default function RepoManager(props: Props) {
   };
 
   const rowBadges = (r: Row): RowBadge[] => {
+    if (r.kind === "remotes") {
+      const out: RowBadge[] = [{ text: t("manage.remotesBadge", { count: formatNumber(r.children ?? 0) }) }];
+      const tr = props.tracking;
+      if (tr?.upstream && (tr.ahead > 0 || tr.behind > 0)) out.push({ text: `${tr.upstream} ↑${tr.ahead} ↓${tr.behind}` });
+      return out;
+    }
+    if (r.kind === "remote") {
+      const rm = r.remote!;
+      const out: RowBadge[] = [{ text: protocolName(rm.protocol) }];
+      if (rm.protocol === "http" || rm.pushProtocol === "http") out.push({ text: t("manage.remoteInsecure"), tone: "warn", title: t("manage.remoteInsecureTip") });
+      if (rm.pushUrl) out.push({ text: t("manage.remotePushSeparate") });
+      if (rm.head) out.push({ text: rm.head, title: t("manage.remoteHead") });
+      return out;
+    }
     if (r.kind === "root") {
       const when = settings.repoRoots.find((x) => x.path === r.path)?.scannedAt;
       const out: RowBadge[] = [];
@@ -348,11 +431,13 @@ export default function RepoManager(props: Props) {
   // ── Actions ───────────────────────────────────────────
 
   function setOpen(r: Row, open: boolean) {
-    if (r.kind === "root") {
+    if (r.kind === "root" || r.kind === "remotes") {
+      // These start unfolded, so what is kept is that they were folded.
+      const key = r.kind === "root" ? `closed:${r.path}` : "closed:remotes";
       setOpened((s) => {
         const next = new Set(s);
-        if (open) next.delete(`closed:${r.path}`);
-        else next.add(`closed:${r.path}`);
+        if (open) next.delete(key);
+        else next.add(key);
         return next;
       });
       return;
@@ -367,7 +452,7 @@ export default function RepoManager(props: Props) {
   }
 
   /// Parent folders fold, and so do the repositories inside the open one (what they hold is looked into on unfolding).
-  const canFold = (r: Row) => (r.kind === "root" || r.key.startsWith("n:")) && (r.children === undefined || r.children > 0);
+  const canFold = (r: Row) => (r.kind === "root" || r.kind === "remotes" || r.key.startsWith("n:")) && (r.children === undefined || r.children > 0);
 
   function showRemoved(name: string, undo: () => void) {
     setRemoved({ name, undo });
@@ -469,8 +554,90 @@ export default function RepoManager(props: Props) {
       .split(/[\\/:]/)
       .pop() ?? "";
 
+  // ── Remotes ───────────────────────────────────────────
+
+  const remoteBlocked = () => props.opBusy || props.busy || cloning() || rWorking();
+
+  function beginRemote(mode: RemoteSheet["mode"], rm?: RemoteDetail) {
+    const names = remoteInfo()?.remotes.map((x) => x.name) ?? [];
+    batch(() => {
+      setRemoteSheet({ mode, remote: rm });
+      setRName(mode === "add" ? (names.length === 0 ? "origin" : names.includes("upstream") ? "" : "upstream") : (rm?.name ?? ""));
+      setRUrl(mode === "edit" ? (rm?.url ?? "") : "");
+      setRPushOn(!!rm?.pushUrl);
+      setRPushUrl(rm?.pushUrl ?? "");
+      setRFetchAfter(true);
+      setSheet("remote");
+    });
+  }
+
+  const remoteReady = () => {
+    const m = remoteSheet();
+    if (!m || remoteBlocked()) return false;
+    if (m.mode === "add") return !!rName().trim() && !!rUrl().trim();
+    if (m.mode === "rename") return !!rName().trim() && rName().trim() !== m.remote?.name;
+    if (m.mode === "edit") return !!rUrl().trim() && (!rPushOn() || !!rPushUrl().trim());
+    return true;
+  };
+
+  async function submitRemote() {
+    const m = remoteSheet();
+    if (!m || !remoteReady()) return;
+    const name = rName().trim();
+    const url = rUrl().trim();
+    setRWorking(true);
+    let ok = true;
+    try {
+      if (m.mode === "add") {
+        ok = await props.runOp((s) => api.remoteAdd(s, name, url));
+        if (ok) setWantRemote(name);
+        // Fetching is its own step, with sign-in, progress, and cancel as any fetch has.
+        if (ok && rFetchAfter()) void props.runOp((s) => api.fetchRemote(s, name), "remote.fetch");
+      } else if (m.mode === "rename") {
+        ok = await props.runOp((s) => api.remoteRename(s, m.remote!.name, name));
+        if (ok) setWantRemote(name);
+      } else if (m.mode === "edit") {
+        const rm = m.remote!;
+        if (url !== rm.url) ok = await props.runOp((s) => api.remoteSetUrl(s, rm.name, url, false));
+        const push = rPushOn() ? rPushUrl().trim() : "";
+        if (ok && push !== (rm.pushUrl ?? "")) ok = await props.runOp((s) => api.remoteSetUrl(s, rm.name, push, true));
+      } else {
+        ok = await props.runOp((s) => api.remoteRemove(s, m.remote!.name));
+        if (ok) setWantRemote("");
+      }
+    } finally {
+      setRWorking(false);
+    }
+    if (!ok) return;
+    batch(() => {
+      setSheet(undefined);
+      setRemoteSheet(undefined);
+    });
+    tree?.focus();
+  }
+
+  function remoteActions(r: Row): (MenuItem | null)[] {
+    if (r.kind === "remotes") {
+      return [
+        { label: t("manage.remoteAdd"), run: () => beginRemote("add"), disabled: remoteBlocked() },
+        { label: t("manage.remoteFetchAll"), run: () => void props.runOp((s) => api.fetch(s), "remote.fetch"), disabled: remoteBlocked() || (r.children ?? 0) === 0 },
+      ];
+    }
+    const rm = r.remote!;
+    return [
+      { label: t("manage.remoteFetch", { name: rm.name }), run: () => void props.runOp((s) => api.fetchRemote(s, rm.name), "remote.fetch"), disabled: remoteBlocked() },
+      { label: t("manage.remoteEdit"), run: () => beginRemote("edit", rm), disabled: remoteBlocked() },
+      { label: t("manage.remoteRename"), run: () => beginRemote("rename", rm), disabled: remoteBlocked() },
+      { label: t("manage.remoteCopyUrl"), run: () => copyText(rm.url) },
+      null,
+      { label: t("manage.remoteRemove"), run: () => beginRemote("remove", rm), disabled: remoteBlocked(), danger: true },
+    ];
+  }
+
   function openRow(r: Row | undefined) {
     if (!r || props.busy) return;
+    if (r.kind === "remotes") return setOpen(r, !r.open);
+    if (r.kind === "remote") return;
     if (r.kind === "root") return setOpen(r, !r.open);
     if (r.kind === "submodule-missing" || r.missing) return;
     if (section() === "current") {
@@ -492,6 +659,7 @@ export default function RepoManager(props: Props) {
 
   /// What can be done to a row: the `⋯` menu and the detail pane's buttons. The first one is what Enter does.
   function actions(r: Row): (MenuItem | null)[] {
+    if (r.kind === "remotes" || r.kind === "remote") return remoteActions(r);
     const out: (MenuItem | null)[] = [];
     const s = props.summary;
     const b = badges()[r.path];
@@ -578,9 +746,10 @@ export default function RepoManager(props: Props) {
       else for (let i = at() - 1; i >= 0; i--) if (list[i].depth < r.depth) return void (setAt(i), e.preventDefault());
     } else if (e.key === "Enter" && !composing(e)) {
       const first = r && actions(r).find((a): a is MenuItem => !!a && !a.disabled);
-      if (r && (r.kind === "root" || !r.current)) openRow(r);
+      if (r && r.kind !== "remote" && r.kind !== "remotes" && (r.kind === "root" || !r.current)) openRow(r);
       else first?.run();
     } else if (e.key === "Delete" && r && section() === "folders" && (r.registered || r.kind === "root")) remove(r);
+    else if (e.key === "Delete" && r?.kind === "remote" && !remoteBlocked()) beginRemote("remove", r.remote);
     else if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
       const el = tree?.querySelector<HTMLElement>(".mrow.on");
       const box = el?.getBoundingClientRect();
@@ -595,7 +764,7 @@ export default function RepoManager(props: Props) {
     const mod = e.ctrlKey || e.metaKey;
     const key = shortcutKey(e);
     if (e.key === "Escape" || (mod && e.shiftKey && !e.altKey && key === "o")) {
-      if (sheet() && !cloning()) setSheet(undefined);
+      if (sheet() && !cloning() && !rWorking()) (setSheet(undefined), setRemoteSheet(undefined), tree?.focus());
       else if (!cloning()) props.onClose();
     } else if (mod && !e.shiftKey && !e.altKey && (e.key === "1" || e.key === "2")) {
       setSection(e.key === "1" ? "current" : "folders");
@@ -616,6 +785,8 @@ export default function RepoManager(props: Props) {
   const kindName = (r: Row): string => {
     const b = badges()[r.path];
     if (r.kind === "root") return t("manage.kindRoot");
+    if (r.kind === "remotes") return t("manage.remotes");
+    if (r.kind === "remote") return t("manage.remoteKind");
     if (r.kind === "worktree") return t("repos.worktreeTag");
     if (r.kind === "submodule" || r.kind === "submodule-missing") return t("work.submodule");
     if (r.kind === "folder") return t("folder.badge");
@@ -640,8 +811,47 @@ export default function RepoManager(props: Props) {
                 {kindName(r())}
                 {isWslPath(r().path) ? ` · ${t("repos.wsl")}` : ""}
               </dd>
-              <dt>{t("manage.path")}</dt>
-              <dd class="mono wrap">{r().path}</dd>
+              <Show when={r().path}>
+                <dt>{t("manage.path")}</dt>
+                <dd class="mono wrap">{r().path}</dd>
+              </Show>
+              <Show when={r().remote}>
+                {(rm) => (
+                  <>
+                    <dt>{t("manage.remoteUrl")}</dt>
+                    <dd class="mono wrap">{rm().url}</dd>
+                    <dt>{t("manage.remotePushUrl")}</dt>
+                    <dd class="mono wrap">{rm().pushUrl ?? <span class="dim">{t("manage.remotePushSame")}</span>}</dd>
+                    <dt>{t("manage.remoteProtocol")}</dt>
+                    <dd>
+                      {protocolName(rm().protocol)}
+                      {rm().protocol === "http" ? ` · ${t("manage.remoteInsecure")}` : ""}
+                    </dd>
+                    <Show when={rm().head}>
+                      <dt>{t("manage.remoteHead")}</dt>
+                      <dd class="mono">{rm().head}</dd>
+                    </Show>
+                    <dt>{t("manage.remoteBranches")}</dt>
+                    <dd>{t("manage.remoteBranchCount", { count: formatNumber(rm().branches) })}</dd>
+                    <dt>{t("manage.remoteTracking")}</dt>
+                    <dd class="mono wrap">{rm().tracking.length > 0 ? rm().tracking.join(", ") : <span class="dim">{t("manage.remoteTrackingNone")}</span>}</dd>
+                  </>
+                )}
+              </Show>
+              <Show when={r().kind === "remotes"}>
+                <dt>{t("manage.remoteLastFetch")}</dt>
+                <dd>{remoteInfo()?.fetchedAt ? formatTime(remoteInfo()!.fetchedAt!) : <span class="dim">{t("manage.remoteNeverFetched")}</span>}</dd>
+                <Show when={props.tracking?.upstream}>
+                  {(up) => (
+                    <>
+                      <dt>{t("manage.remoteCompare", { upstream: up() })}</dt>
+                      <dd class="mono">{`↑${props.tracking!.ahead} ↓${props.tracking!.behind}`}</dd>
+                    </>
+                  )}
+                </Show>
+                <dt />
+                <dd class="wrap dim">{(r().children ?? 0) === 0 ? t("manage.remoteNone") : t("manage.remoteHelp")}</dd>
+              </Show>
               <Show when={branchOf(r())}>
                 <dt>{t("manage.branch")}</dt>
                 <dd class="mono">{branchOf(r())}</dd>
@@ -713,7 +923,7 @@ export default function RepoManager(props: Props) {
           "has-path": isFolderTab(),
         }}
         style={{ "padding-left": `${6 + r().depth * 18}px` }}
-        title={displayPath()}
+        title={r().remote?.url ?? displayPath()}
         draggable={section() === "folders" && !!r().registered && settings.repoSort === "manual"}
         onDragStart={(e) => {
           setDragging(r().path);
@@ -903,7 +1113,110 @@ export default function RepoManager(props: Props) {
               </Show>
             </div>
             <Show when={sheet()}>
-              <div class="manage-sheet" role="group" aria-label={sheet() === "scan" ? t("manage.addRoot") : t("manage.clone")}>
+              <div class="manage-sheet" role="group" aria-label={sheet() === "scan" ? t("manage.addRoot") : sheet() === "remote" ? t("manage.remotes") : t("manage.clone")}>
+                <Show when={sheet() === "remote" && remoteSheet()}>
+                  {(m) => (
+                    <form
+                      class="manage-remote-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitRemote();
+                      }}
+                    >
+                      <h3>
+                        {m().mode === "add"
+                          ? t("manage.remoteAdd").replace(/…$/, "")
+                          : m().mode === "rename"
+                            ? t("manage.remoteRename").replace(/…$/, "")
+                            : m().mode === "edit"
+                              ? t("manage.remoteEdit").replace(/…$/, "")
+                              : t("manage.remoteRemoveTitle", { name: m().remote!.name })}
+                        {m().mode === "edit" || m().mode === "rename" ? ` · ${m().remote!.name}` : ""}
+                      </h3>
+                      <Show when={m().mode === "add" || m().mode === "rename"}>
+                        <label class="manage-field">
+                          <span>{t("manage.remoteName")}</span>
+                          <input
+                            type="text"
+                            value={rName()}
+                            spellcheck={false}
+                            autocomplete="off"
+                            disabled={rWorking()}
+                            ref={(el) => queueMicrotask(() => (m().mode === "rename" || !rName() ? el.focus() : undefined))}
+                            onInput={(e) => setRName(e.currentTarget.value)}
+                          />
+                        </label>
+                      </Show>
+                      <Show when={m().mode === "add" || m().mode === "edit"}>
+                        <label class="manage-field">
+                          <span>{t("manage.remoteUrl")}</span>
+                          <input
+                            type="text"
+                            value={rUrl()}
+                            placeholder="https://example.com/team/project.git"
+                            spellcheck={false}
+                            autocomplete="off"
+                            disabled={rWorking()}
+                            ref={(el) => queueMicrotask(() => (m().mode === "edit" || rName() ? el.focus() : undefined))}
+                            onInput={(e) => setRUrl(e.currentTarget.value)}
+                          />
+                        </label>
+                      </Show>
+                      <Show when={m().mode === "edit"}>
+                        <label class="manage-check">
+                          <input type="checkbox" checked={rPushOn()} disabled={rWorking()} onChange={(e) => setRPushOn(e.currentTarget.checked)} />
+                          <span>{t("manage.remotePushSeparate")}</span>
+                        </label>
+                        <Show when={rPushOn()}>
+                          <label class="manage-field">
+                            <span>{t("manage.remotePushUrl")}</span>
+                            <input type="text" value={rPushUrl()} spellcheck={false} autocomplete="off" disabled={rWorking()} onInput={(e) => setRPushUrl(e.currentTarget.value)} />
+                          </label>
+                        </Show>
+                        <Show when={m().remote?.userInfo || rUrl().includes("***@") || rPushUrl().includes("***@")}>
+                          <p class="dim">{t("manage.remoteMasked")}</p>
+                        </Show>
+                      </Show>
+                      <Show when={m().mode === "add"}>
+                        <label class="manage-check">
+                          <input type="checkbox" checked={rFetchAfter()} disabled={rWorking()} onChange={(e) => setRFetchAfter(e.currentTarget.checked)} />
+                          <span>{t("manage.remoteFetchAfter")}</span>
+                        </label>
+                      </Show>
+                      <Show when={m().mode === "remove"}>
+                        <p>{t("manage.remoteRemoveBody")}</p>
+                        <Show when={m().remote!.branches > 0}>
+                          <p>{t("manage.remoteRemoveBranches", { count: formatNumber(m().remote!.branches) })}</p>
+                        </Show>
+                        <Show when={m().remote!.tracking.length > 0}>
+                          <p>{t("manage.remoteRemoveTracking", { names: m().remote!.tracking.join(", ") })}</p>
+                        </Show>
+                      </Show>
+                      <p class="dim">{t("manage.remoteNoUndo")}</p>
+                      <div class="row manage-sheet-buttons">
+                        <span class="spacer" />
+                        <button
+                          type="button"
+                          class="secondary"
+                          disabled={rWorking()}
+                          ref={(el) => m().mode === "remove" && queueMicrotask(() => el.focus())}
+                          onClick={() => (setSheet(undefined), setRemoteSheet(undefined), tree?.focus())}
+                        >
+                          {t("remote.cancel")}
+                        </button>
+                        <button type="submit" classList={{ danger: m().mode === "remove" }} disabled={!remoteReady()}>
+                          {m().mode === "add"
+                            ? t("manage.remoteAddDo")
+                            : m().mode === "rename"
+                              ? t("manage.remoteRenameDo")
+                              : m().mode === "edit"
+                                ? t("manage.remoteSave")
+                                : t("manage.remoteRemoveDo")}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </Show>
                 <Show when={sheet() === "scan" && scan()}>
                   {(s) => (
                     <>

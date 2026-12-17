@@ -3004,6 +3004,26 @@ button.icon.head-close {
   min-height: 18px;
 }
 
+.manage-remote-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* A checkbox under the fields, lined up with their inputs. */
+.dialog .manage-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 98px;
+  font-size: 12px;
+}
+
+.mrow-icon.k-remotes,
+.mrow-icon.k-remote {
+  color: var(--ref-remote, var(--accent));
+}
+
 .manage-sheet-buttons {
   display: flex;
   align-items: center;
