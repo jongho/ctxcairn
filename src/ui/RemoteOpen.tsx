@@ -3,7 +3,7 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { api, onEvent } from "../api";
 import { formatNumber, type MessageKey, t } from "../i18n";
-import { describeUrl, type HostKind } from "../remoteUrl";
+import { describeUrl, type HostKind, remoteKey } from "../remoteUrl";
 import { settings } from "../settings";
 import { modal } from "./dialogFocus";
 import Icon from "./Icon";
@@ -161,7 +161,7 @@ export default function RemoteOpen(props: {
                 <button
                   type="button"
                   class="open-row remote-recent-row"
-                  classList={{ on: url().trim() === r }}
+                  classList={{ on: !!url().trim() && remoteKey(url()) === remoteKey(r) }}
                   title={r}
                   onClick={() => (setUrl(r), setError(undefined))}
                   onDblClick={() => (setUrl(r), void go())}
