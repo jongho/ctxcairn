@@ -18,6 +18,7 @@ mod patch;
 mod query;
 mod remote;
 mod remotes;
+mod connections;
 mod repos;
 mod session;
 mod texts;

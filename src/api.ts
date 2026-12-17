@@ -21,6 +21,8 @@ import type { SearchResult } from "./bindings/SearchResult";
 import type { Summary } from "./bindings/Summary";
 import type { BranchList } from "./bindings/BranchList";
 import type { RemoteDetails } from "./bindings/RemoteDetails";
+import type { RepoRemotes } from "./bindings/RepoRemotes";
+import type { ConnectionCheck } from "./bindings/ConnectionCheck";
 import type { CommitResult } from "./bindings/CommitResult";
 import type { ConflictFile } from "./bindings/ConflictFile";
 import type { MergePreview } from "./bindings/MergePreview";
@@ -58,7 +60,7 @@ import type { PatchText } from "./bindings/PatchText";
 
 export type { BinaryDetail } from "./bindings/BinaryDetail";
 export type { RemoteDetail } from "./bindings/RemoteDetail";
-export type { RemoteDetails };
+export type { RemoteDetails, RepoRemotes, ConnectionCheck };
 export type { PatchInfo, PatchText };
 /** What a patch is made of: a commit (or one of its files), or changes not committed yet (all, or some files). */
 export type PatchOf = { kind: "commit"; id: string; path?: string } | { kind: "work"; staged: boolean; paths?: string[] };
@@ -241,6 +243,10 @@ export const api = {
   fetch: (session: number) => rpc<OpResult>("fetch", { session, remote: null, prune: true }),
   /** Fetch from one remote only. */
   fetchRemote: (session: number, remote: string) => rpc<OpResult>("fetch", { session, remote, prune: true }),
+  /** The remotes of each repository (no session), to gather the servers they reach. */
+  repoRemotes: (paths: string[]) => rpc<RepoRemotes[]>("repo_remotes", { paths }),
+  /** Asks the server behind a repository's remote for its default branch, with remembered sign-ins only. */
+  connectionCheck: (path: string, remote: string) => rpc<ConnectionCheck>("connection_check", { path, remote }),
   remoteList: (session: number) => rpc<RemoteDetails>("remote_list", { session }),
   remoteAdd: (session: number, name: string, url: string) => rpc<OpResult>("remote_add", { session, name, url }),
   remoteRename: (session: number, name: string, to: string) => rpc<OpResult>("remote_rename", { session, name, to }),

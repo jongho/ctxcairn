@@ -538,6 +538,42 @@ pub struct RemoteInfo {
     pub url: String,
 }
 
+/// One remote of a repository, for gathering connections.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RepoRemote {
+    pub name: String,
+    /// As git uses it (`insteadOf` applied), with user info masked.
+    pub url: String,
+    /// The server it reaches: `https://host[:port]` or `ssh:host`. None for a local path.
+    pub site: Option<String>,
+    /// The push address's server, when it is another one.
+    pub push_site: Option<String>,
+    pub protocol: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RepoRemotes {
+    pub path: String,
+    pub remotes: Vec<RepoRemote>,
+}
+
+/// What checking a connection found.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConnectionCheck {
+    /// `ok`, `auth` (no remembered sign-in works), `unreachable`, or `error`.
+    pub status: String,
+    /// The repository's default branch, when it answered.
+    pub head: Option<String>,
+    /// What git said, masked, when it failed.
+    pub message: Option<String>,
+}
+
 /// One remote as the Manage window shows it.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

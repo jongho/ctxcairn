@@ -4,6 +4,8 @@
 //   repositories of its own inside; or, for a plain folder, the repositories found in it.
 //   With a repository open, its remotes follow: their addresses, and adding, renaming, readdressing, and removing them.
 //   None of those changes is undone in the app (they are settings, recorded as irreversible).
+// - Remotes: the servers the repositories' remotes reach (connections), gathered from those remotes each time and
+//   checked quietly. No hosting service's API is used, and nothing about a connection is stored.
 // - Folders: what is on this computer. The registered entries, and parent folders registered as a whole with the
 //   repositories found in each.
 //
@@ -12,7 +14,7 @@
 // that starts with it, as trees do.
 
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
-import { api, type BranchList, type OpResult, type RemoteDetail, type RemoteDetails, type Summary, type WorktreeInfo } from "../api";
+import { api, type BranchList, type ConnectionCheck, type OpResult, type RepoRemotes, type RemoteDetail, type RemoteDetails, type Summary, type WorktreeInfo } from "../api";
 import { fold as foldText } from "../fold";
 import { formatNumber, formatTime, type MessageKey, t } from "../i18n";
 import { composing } from "../ime";
@@ -48,11 +50,11 @@ import {
   wslBadge,
 } from "./repoStore";
 
-export type ManageSection = "current" | "folders";
+export type ManageSection = "current" | "folders" | "remotes";
 /** A way to add that the window starts right away, asked for from the Open window. */
 export type ManageStart = "addRoot" | "clone";
 
-type Kind = "repo" | "folder" | "worktree" | "submodule" | "submodule-missing" | "root" | "remotes" | "remote";
+type Kind = "repo" | "folder" | "worktree" | "submodule" | "submodule-missing" | "root" | "remotes" | "remote" | "connection";
 
 interface Row {
   key: string;
@@ -75,7 +77,72 @@ interface Row {
   registered?: boolean;
   /** Current: one of the open repository's remotes. */
   remote?: RemoteDetail;
+  /** Remotes: a server, with the repositories that reach it. */
+  connection?: Connection;
+  /** Remotes: a repository's remote that reaches the connection above it. */
+  use?: Use;
 }
+
+interface Use {
+  path: string;
+  remote: string;
+  url: string;
+}
+
+type HostKind = "github" | "gitlab" | "bitbucket" | "forgejo" | "git";
+
+/** A server reached one way: `https://host[:port]` or `ssh:host`. */
+interface Connection {
+  site: string;
+  host: string;
+  kind: HostKind;
+  protocol: string;
+  uses: Use[];
+}
+
+/// What kind of server a host name is, for the hosts known by name. Anything else is a plain Git server.
+function hostKind(host: string): HostKind {
+  const h = host.split(":")[0].toLowerCase();
+  if (h === "github.com") return "github";
+  if (h === "gitlab.com" || h.startsWith("gitlab.")) return "gitlab";
+  if (h === "bitbucket.org") return "bitbucket";
+  if (h === "codeberg.org" || h.startsWith("gitea.") || h.startsWith("forgejo.")) return "forgejo";
+  return "git";
+}
+
+const HOST_KINDS: Record<HostKind, MessageKey> = {
+  github: "host.github",
+  gitlab: "host.gitlab",
+  bitbucket: "host.bitbucket",
+  forgejo: "host.forgejo",
+  git: "host.git",
+};
+
+/// The servers the repositories' remotes reach, each with the remotes reaching it. A push address on another server
+/// counts there too.
+function gather(list: RepoRemotes[]): Connection[] {
+  const map = new Map<string, Connection>();
+  const add = (site: string, use: Use) => {
+    let c = map.get(site);
+    if (!c) {
+      const host = site.replace(/^https?:\/\//, "").replace(/^ssh:/, "");
+      c = { site, host, kind: hostKind(host), protocol: site.startsWith("ssh:") ? "ssh" : site.split(":")[0], uses: [] };
+      map.set(site, c);
+    }
+    if (!c.uses.some((u) => u.path === use.path && u.remote === use.remote)) c.uses.push(use);
+  };
+  for (const repo of list) {
+    for (const r of repo.remotes) {
+      const use = { path: repo.path, remote: r.name, url: r.url };
+      if (r.site) add(r.site, use);
+      if (r.pushSite) add(r.pushSite, use);
+    }
+  }
+  return [...map.values()].sort((a, b) => a.host.localeCompare(b.host) || a.protocol.localeCompare(b.protocol));
+}
+
+/// What checking each connection found, kept while the app runs.
+const [checks, setChecks] = createSignal<Record<string, ConnectionCheck & { at: number }>>({});
 
 interface Props {
   section: ManageSection;
@@ -125,6 +192,7 @@ const KIND_ICON: Record<Kind, IconName> = {
   root: "repo",
   remotes: "cloud",
   remote: "cloud",
+  connection: "cloud",
 };
 
 const PROTOCOLS: Record<string, MessageKey> = {
@@ -160,6 +228,10 @@ export default function RepoManager(props: Props) {
   const [rPushUrl, setRPushUrl] = createSignal("");
   const [rFetchAfter, setRFetchAfter] = createSignal(true);
   const [rWorking, setRWorking] = createSignal(false);
+  const [conns, setConns] = createSignal<Connection[]>();
+  const [checking, setChecking] = createSignal(new Set<string>());
+  /// A connection to put the cursor on once the list shows it: by its server, or by a remote that reaches it.
+  const [wantConn, setWantConn] = createSignal<{ site?: string; path?: string; remote?: string }>();
   /// A remote to put the cursor on once the list shows it (just added or renamed), or the group itself.
   const [wantRemote, setWantRemote] = createSignal<string | undefined>(props.focus === "remotes" && props.section === "current" ? "" : undefined);
   const [scan, setScan] = createSignal<{ path: string; found: string[] }>();
@@ -294,6 +366,84 @@ export default function RepoManager(props: Props) {
     return out;
   });
 
+  // ── Remotes (connections) ─────────────────────────────
+
+  async function loadConnections() {
+    const paths = new Set<string>();
+    for (const r of settings.repos) paths.add(r.path);
+    for (const root of settings.repoRoots) for (const p of root.found) paths.add(p);
+    const s = props.summary;
+    if (s && !isFolder()) paths.add(s.linked && s.main ? s.main : s.path);
+    try {
+      setConns(gather(await api.repoRemotes([...paths])));
+    } catch (e) {
+      setConns([]);
+      props.onError(e);
+    }
+  }
+  createEffect(on(section, (now) => now === "remotes" && void loadConnections()));
+
+  async function checkConnection(c: Connection) {
+    const use = c.uses[0];
+    if (!use || checking().has(c.site)) return;
+    setChecking((s) => new Set(s).add(c.site));
+    try {
+      const found = await api.connectionCheck(use.path, use.remote);
+      setChecks((m) => ({ ...m, [c.site]: { ...found, at: Math.floor(Date.now() / 1000) } }));
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setChecking((s) => {
+        const next = new Set(s);
+        next.delete(c.site);
+        return next;
+      });
+    }
+  }
+
+  const connRows = createMemo<Row[]>(() => {
+    const out: Row[] = [];
+    for (const c of conns() ?? []) {
+      const open = opened().has(`conn:${c.site}`);
+      out.push({ key: `cn:${c.site}`, path: "", label: c.host, depth: 0, kind: "connection", children: c.uses.length, open, current: false, missing: false, connection: c });
+      if (open) {
+        for (const u of c.uses) {
+          out.push({ key: `cu:${c.site}:${u.path}:${u.remote}`, path: u.path, label: nameOf(u.path), depth: 1, kind: "repo", open: false, current: false, missing: false, use: u });
+        }
+      }
+    }
+    return out;
+  });
+
+  // The cursor goes to the connection asked for once the list shows it.
+  createEffect(() => {
+    const want = wantConn();
+    if (!want || section() !== "remotes" || !conns()) return;
+    const i = connRows().findIndex(
+      (r) => r.kind === "connection" && (want.site ? r.connection!.site === want.site : r.connection!.uses.some((u) => u.path === want.path && u.remote === want.remote)),
+    );
+    untrack(() => setAt(Math.max(0, i)));
+    setWantConn(undefined);
+  });
+
+  function showConnectionOf(remote: string) {
+    const s = props.summary;
+    if (!s) return;
+    setWantConn({ path: s.linked && s.main ? s.main : s.path, remote });
+    setSection("remotes");
+    tree?.focus();
+  }
+
+  const connStatus = (c: Connection): RowBadge => {
+    if (checking().has(c.site)) return { text: t("manage.connectionChecking") };
+    const found = checks()[c.site];
+    if (!found) return { text: t("manage.connectionUnchecked") };
+    if (found.status === "ok") return { text: t("manage.connectionOk"), tone: "accent" };
+    if (found.status === "auth") return { text: t("manage.connectionAuth"), tone: "warn" };
+    if (found.status === "unreachable") return { text: t("manage.connectionUnreachable"), tone: "danger" };
+    return { text: t("manage.connectionError"), tone: "danger", title: found.message ?? undefined };
+  };
+
   // ── Folders ───────────────────────────────────────────
 
   const folderRows = createMemo<Row[]>(() => {
@@ -323,7 +473,7 @@ export default function RepoManager(props: Props) {
     return out;
   });
 
-  const rows = () => (section() === "current" ? currentRows() : folderRows());
+  const rows = () => (section() === "current" ? currentRows() : section() === "remotes" ? connRows() : folderRows());
   const row = () => rows()[at()];
 
   // The cursor starts on the open one, or on the row asked for.
@@ -366,7 +516,7 @@ export default function RepoManager(props: Props) {
 
   const branchOf = (r: Row): string => {
     if (r.kind === "remote") return r.remote?.url ?? "";
-    if (r.kind === "remotes") return "";
+    if (r.kind === "remotes" || r.kind === "connection") return "";
     if (r.kind === "worktree") return r.worktree?.branch ?? r.worktree?.head?.slice(0, 8) ?? "";
     if (section() === "current" && !r.current) return heads()[r.path] ?? "";
     if (r.current && section() === "current") {
@@ -378,6 +528,15 @@ export default function RepoManager(props: Props) {
   };
 
   const rowBadges = (r: Row): RowBadge[] => {
+    if (r.kind === "connection") {
+      const c = r.connection!;
+      const out: RowBadge[] = [{ text: t(HOST_KINDS[c.kind]) }, { text: protocolName(c.protocol) }];
+      if (c.protocol === "http") out.push({ text: t("manage.remoteInsecure"), tone: "warn", title: t("manage.remoteInsecureTip") });
+      out.push({ text: t("manage.connectionRepoCount", { count: formatNumber(c.uses.length) }) });
+      out.push(connStatus(c));
+      return out;
+    }
+    if (r.use) return [{ text: t("manage.connectionVia", { name: r.use.remote }) }];
     if (r.kind === "remotes") {
       const out: RowBadge[] = [{ text: t("manage.remotesBadge", { count: formatNumber(r.children ?? 0) }) }];
       const tr = props.tracking;
@@ -431,6 +590,16 @@ export default function RepoManager(props: Props) {
   // ── Actions ───────────────────────────────────────────
 
   function setOpen(r: Row, open: boolean) {
+    if (r.kind === "connection") {
+      const key = `conn:${r.connection!.site}`;
+      setOpened((s) => {
+        const next = new Set(s);
+        if (open) next.add(key);
+        else next.delete(key);
+        return next;
+      });
+      return;
+    }
     if (r.kind === "root" || r.kind === "remotes") {
       // These start unfolded, so what is kept is that they were folded.
       const key = r.kind === "root" ? `closed:${r.path}` : "closed:remotes";
@@ -452,7 +621,7 @@ export default function RepoManager(props: Props) {
   }
 
   /// Parent folders fold, and so do the repositories inside the open one (what they hold is looked into on unfolding).
-  const canFold = (r: Row) => (r.kind === "root" || r.kind === "remotes" || r.key.startsWith("n:")) && (r.children === undefined || r.children > 0);
+  const canFold = (r: Row) => (r.kind === "root" || r.kind === "remotes" || r.kind === "connection" || r.key.startsWith("n:")) && (r.children === undefined || r.children > 0);
 
   function showRemoved(name: string, undo: () => void) {
     setRemoved({ name, undo });
@@ -629,6 +798,7 @@ export default function RepoManager(props: Props) {
       { label: t("manage.remoteEdit"), run: () => beginRemote("edit", rm), disabled: remoteBlocked() },
       { label: t("manage.remoteRename"), run: () => beginRemote("rename", rm), disabled: remoteBlocked() },
       { label: t("manage.remoteCopyUrl"), run: () => copyText(rm.url) },
+      { label: t("manage.connectionShow"), run: () => showConnectionOf(rm.name) },
       null,
       { label: t("manage.remoteRemove"), run: () => beginRemote("remove", rm), disabled: remoteBlocked(), danger: true },
     ];
@@ -636,7 +806,7 @@ export default function RepoManager(props: Props) {
 
   function openRow(r: Row | undefined) {
     if (!r || props.busy) return;
-    if (r.kind === "remotes") return setOpen(r, !r.open);
+    if (r.kind === "remotes" || r.kind === "connection") return setOpen(r, !r.open);
     if (r.kind === "remote") return;
     if (r.kind === "root") return setOpen(r, !r.open);
     if (r.kind === "submodule-missing" || r.missing) return;
@@ -660,6 +830,34 @@ export default function RepoManager(props: Props) {
   /// What can be done to a row: the `⋯` menu and the detail pane's buttons. The first one is what Enter does.
   function actions(r: Row): (MenuItem | null)[] {
     if (r.kind === "remotes" || r.kind === "remote") return remoteActions(r);
+    if (r.kind === "connection") {
+      const c = r.connection!;
+      return [
+        { label: t("manage.connectionCheck"), run: () => void checkConnection(c), disabled: checking().has(c.site) },
+        { label: r.open ? t("manage.fold") : t("manage.unfold"), run: () => setOpen(r, !r.open) },
+        { label: t("manage.connectionReload"), run: () => void loadConnections() },
+      ];
+    }
+    if (r.use) {
+      const u = r.use;
+      const registered = settings.repos.some((x) => x.path === u.path) || settings.repoRoots.some((x) => x.found.includes(u.path));
+      return [
+        { label: t("manage.open"), run: () => openRow(r), disabled: props.busy },
+        ...(registered
+          ? [
+              {
+                label: t("manage.connectionShowInFolders"),
+                run: () => {
+                  setSection("folders");
+                  queueMicrotask(() => setAt(folderRows().findIndex((x) => x.path === u.path)));
+                },
+              },
+            ]
+          : []),
+        { label: t("manage.remoteCopyUrl"), run: () => copyText(u.url) },
+        { label: t("manage.copyPath"), run: () => copyText(u.path) },
+      ];
+    }
     const out: (MenuItem | null)[] = [];
     const s = props.summary;
     const b = badges()[r.path];
@@ -766,8 +964,8 @@ export default function RepoManager(props: Props) {
     if (e.key === "Escape" || (mod && e.shiftKey && !e.altKey && key === "o")) {
       if (sheet() && !cloning() && !rWorking()) (setSheet(undefined), setRemoteSheet(undefined), tree?.focus());
       else if (!cloning()) props.onClose();
-    } else if (mod && !e.shiftKey && !e.altKey && (e.key === "1" || e.key === "2")) {
-      setSection(e.key === "1" ? "current" : "folders");
+    } else if (mod && !e.shiftKey && !e.altKey && (e.key === "1" || e.key === "2" || e.key === "3")) {
+      setSection(e.key === "1" ? "current" : e.key === "2" ? "folders" : "remotes");
       tree?.focus();
     } else if (upKey(e) && section() === "current" && props.trail.length > 0 && !props.busy) props.onBack(props.trail.length - 1);
     else return;
@@ -780,6 +978,7 @@ export default function RepoManager(props: Props) {
   const SECTIONS: { id: ManageSection; label: () => string; key: string }[] = [
     { id: "current", label: () => t("manage.current"), key: "1" },
     { id: "folders", label: () => t("manage.folders"), key: "2" },
+    { id: "remotes", label: () => t("manage.connections"), key: "3" },
   ];
 
   const kindName = (r: Row): string => {
@@ -787,6 +986,7 @@ export default function RepoManager(props: Props) {
     if (r.kind === "root") return t("manage.kindRoot");
     if (r.kind === "remotes") return t("manage.remotes");
     if (r.kind === "remote") return t("manage.remoteKind");
+    if (r.kind === "connection") return t(HOST_KINDS[r.connection!.kind]);
     if (r.kind === "worktree") return t("repos.worktreeTag");
     if (r.kind === "submodule" || r.kind === "submodule-missing") return t("work.submodule");
     if (r.kind === "folder") return t("folder.badge");
@@ -835,6 +1035,48 @@ export default function RepoManager(props: Props) {
                     <dd>{t("manage.remoteBranchCount", { count: formatNumber(rm().branches) })}</dd>
                     <dt>{t("manage.remoteTracking")}</dt>
                     <dd class="mono wrap">{rm().tracking.length > 0 ? rm().tracking.join(", ") : <span class="dim">{t("manage.remoteTrackingNone")}</span>}</dd>
+                  </>
+                )}
+              </Show>
+              <Show when={r().use}>
+                {(u) => (
+                  <>
+                    <dt>{t("manage.remoteKind")}</dt>
+                    <dd class="mono">{u().remote}</dd>
+                    <dt>{t("manage.remoteUrl")}</dt>
+                    <dd class="mono wrap">{u().url}</dd>
+                  </>
+                )}
+              </Show>
+              <Show when={r().connection}>
+                {(c) => (
+                  <>
+                    <dt>{t("manage.connectionServer")}</dt>
+                    <dd class="mono wrap">{c().host}</dd>
+                    <dt>{t("manage.remoteProtocol")}</dt>
+                    <dd>
+                      {protocolName(c().protocol)}
+                      {c().protocol === "http" ? ` · ${t("manage.remoteInsecure")}` : ""}
+                    </dd>
+                    <dt>{t("manage.connectionRepos")}</dt>
+                    <dd>{t("manage.connectionRepoCount", { count: formatNumber(c().uses.length) })}</dd>
+                    <dt>{t("manage.connectionStatus")}</dt>
+                    <dd>
+                      {connStatus(c()).text}
+                      {checks()[c().site] ? ` · ${t("manage.connectionCheckedAt", { time: formatTime(checks()[c().site].at) })}` : ""}
+                    </dd>
+                    <Show when={checks()[c().site]?.head}>
+                      <dt>{t("manage.remoteHead")}</dt>
+                      <dd class="mono">{checks()[c().site].head}</dd>
+                    </Show>
+                    <Show when={checks()[c().site]?.status !== "ok" && checks()[c().site]?.message}>
+                      <dt />
+                      <dd class="mono wrap dim">{checks()[c().site].message}</dd>
+                    </Show>
+                    <dt />
+                    <dd class="wrap dim">
+                      {checks()[c().site]?.status === "auth" ? t("manage.connectionAuthHelp") : t("manage.connectionCheckHelp", { name: `${nameOf(c().uses[0].path)} · ${c().uses[0].remote}` })}
+                    </dd>
                   </>
                 )}
               </Show>
@@ -1027,12 +1269,14 @@ export default function RepoManager(props: Props) {
                   onKeyDown={(e) => {
                     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
                     e.preventDefault();
-                    const next = s.id === "current" ? "folders" : "current";
+                    const order = SECTIONS.map((x) => x.id);
+                    const step = e.key === "ArrowDown" ? 1 : order.length - 1;
+                    const next = order[(order.indexOf(s.id) + step) % order.length];
                     setSection(next);
                     dialog.querySelector<HTMLElement>(`#manage-tab-${next}`)?.focus();
                   }}
                 >
-                  <Icon name={s.id === "current" ? "eye" : "repo"} size={14} />
+                  <Icon name={s.id === "current" ? "eye" : s.id === "remotes" ? "cloud" : "repo"} size={14} />
                   <span>{s.label()}</span>
                   <kbd class="manage-nav-key">{`${mac ? "⌘" : "Ctrl+"}${s.key}`}</kbd>
                 </button>
@@ -1064,6 +1308,15 @@ export default function RepoManager(props: Props) {
                 )}
               </Show>
             </Show>
+            <Show when={section() === "remotes"}>
+              <div class="manage-trail">
+                <span class="dim manage-group">{t("manage.connectionsTitle")}</span>
+                <span class="spacer" />
+                <button type="button" class="secondary small-button" onClick={() => void loadConnections()}>
+                  {t("manage.connectionReload")}
+                </button>
+              </div>
+            </Show>
             <Show when={section() === "folders"}>
               <div class="manage-trail">
                 <span class="dim manage-group">{t("manage.folders")}</span>
@@ -1087,7 +1340,7 @@ export default function RepoManager(props: Props) {
               class="manage-tree"
               role="tree"
               tabIndex={0}
-              aria-label={section() === "current" ? t("manage.current") : t("manage.folders")}
+              aria-label={section() === "current" ? t("manage.current") : section() === "remotes" ? t("manage.connections") : t("manage.folders")}
               aria-activedescendant={at() >= 0 ? `mrow-${at()}` : undefined}
               onKeyDown={onTreeKey}
             >
@@ -1107,6 +1360,11 @@ export default function RepoManager(props: Props) {
                     </button>
                   </div>
                 </div>
+              </Show>
+              <Show when={section() === "remotes"}>
+                <Show when={conns()} fallback={<p class="dim manage-none-inside">{t("manage.connectionsLoading")}</p>}>
+                  <p class="dim manage-none-inside">{rows().length === 0 ? t("manage.connectionsEmpty") : t("manage.connectionsHelp")}</p>
+                </Show>
               </Show>
               <Show when={section() === "current" && props.summary && rows().length === 1 && lists().has(here())}>
                 <p class="dim manage-none-inside">{t("manage.noneInside")}</p>

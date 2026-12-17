@@ -1738,6 +1738,7 @@ export default function App() {
     { title: "manage.openCurrent", icon: "repo", run: () => setManage({ section: "current" }) },
     { title: "manage.openFolders", icon: "repo", run: () => setManage({ section: "folders" }) },
     { title: "manage.openRemotes", icon: "cloud", run: () => setManage({ section: "current", focus: "remotes" }) },
+    { title: "manage.openConnections", icon: "cloud", run: () => setManage({ section: "remotes" }) },
     { title: "tree.up", icon: "repo", run: goUp },
     { title: "branch.switchTitle", icon: "branch", run: () => !switchBlocked() && setShowBranches(true) },
     ...MODES.map((m) => ({ title: m.command, icon: (m.id === "git" ? "branch" : "editor") as IconName, run: () => setSettings("mode", m.id) })),
