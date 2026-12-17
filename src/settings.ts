@@ -108,10 +108,14 @@ export interface Settings {
   repoRoots: RootEntry[];
   /** Order of the registered list in the Manage window. `manual` is the list's own order. */
   repoSort: RepoSort;
+  /** Order of the recent remotes in the Manage window. The list itself stays newest first. */
+  remoteSort: RemoteSort;
 }
 
 export type RepoSort = "manual" | "recent" | "name";
 const REPO_SORTS: RepoSort[] = ["manual", "recent", "name"];
+export type RemoteSort = "recent" | "name";
+const REMOTE_SORTS: RemoteSort[] = ["recent", "name"];
 
 /** A folder that holds repositories, registered as a whole. */
 export interface RootEntry {
@@ -226,6 +230,7 @@ function load(): Settings {
     recentRemotes: [],
     repoRoots: [],
     repoSort: "manual",
+    remoteSort: "recent",
   };
   try {
     // Even if the stored value is corrupt or storage is unavailable, it starts with defaults.
@@ -247,6 +252,7 @@ function load(): Settings {
     // Lists kept before addresses were matched loosely may hold one repository twice (`…/repo` and `…/repo.git`).
     saved.recentRemotes = uniqueRemotes(saved.recentRemotes.filter((u: unknown): u is string => typeof u === "string").map(cleanRemote));
     if (!REPO_SORTS.includes(saved.repoSort)) saved.repoSort = defaults.repoSort;
+    if (!REMOTE_SORTS.includes(saved.remoteSort)) saved.remoteSort = defaults.remoteSort;
     if (saved.dateFormat !== "locale") saved.dateFormat = "iso";
     // If a start mode is set, open in that mode regardless of the last mode.
     if (saved.startMode !== "last") saved.mode = saved.startMode;
