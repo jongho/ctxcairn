@@ -109,15 +109,13 @@ export default function OpenRepo(props: {
     const lower = q.toLowerCase();
     const pathHit = (entry: RepoEntry) =>
       entry.path.toLowerCase().includes(lower) || (entry.lastWorktree?.toLowerCase().includes(lower) ?? false);
-    const rank = (p: string) => {
-      const i = settings.recentRepos.indexOf(p);
-      return i < 0 ? Number.MAX_SAFE_INTEGER : i;
-    };
+    // Equal matches keep the recent list's order (repositories and remotes by when they were opened). A remote keeps
+    // its address, so picking it browses it rather than opening the address as a folder.
     return all()
-      .map(({ entry }) => ({ entry, score: Math.max(fuzzy(entry.name, q), pathHit(entry) ? 50 : 0) }))
+      .map(({ entry, remote }, order) => ({ entry, remote, order, score: Math.max(fuzzy(entry.name, q), pathHit(entry) ? 50 : 0) }))
       .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score || rank(a.entry.path) - rank(b.entry.path))
-      .map(({ entry }) => ({ entry }));
+      .sort((a, b) => b.score - a.score || a.order - b.order)
+      .map(({ entry, remote }) => ({ entry, remote }));
   });
 
   function pick(item: Item | undefined) {
