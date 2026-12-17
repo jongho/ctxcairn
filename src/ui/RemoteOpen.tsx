@@ -3,7 +3,7 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { api, onEvent } from "../api";
 import { formatNumber, type MessageKey, t } from "../i18n";
-import { describeUrl, type HostKind, remoteKey } from "../remoteUrl";
+import { describeUrl, type HostKind, remoteKey, remoteName } from "../remoteUrl";
 import { settings } from "../settings";
 import { modal } from "./dialogFocus";
 import Icon from "./Icon";
@@ -22,12 +22,6 @@ const PROTOCOLS: Record<string, MessageKey> = {
   ssh: "protocol.ssh",
   git: "protocol.git",
 };
-
-/// A recent address's short name: the repository, without `.git`.
-function repoName(url: string): string {
-  const last = url.replace(/[\\/]+$/, "").split(/[/:]/).pop() ?? url;
-  return last.replace(/\.git$/i, "") || url;
-}
 
 /// What kind of server a recent address is on and how it is reached, as the Open window marks its rows.
 /// `git@host:…` reads as SSH, and `http://` stands out as unencrypted.
@@ -171,7 +165,7 @@ export default function RemoteOpen(props: {
                   </span>
                   <span class="repo-body">
                     <span class="repo-top">
-                      <span class="repo-name">{repoName(r)}</span>
+                      <span class="repo-name">{remoteName(r)}</span>
                       <span class="spacer" />
                       <RecentBadges url={r} />
                     </span>

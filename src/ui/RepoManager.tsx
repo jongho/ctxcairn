@@ -17,10 +17,10 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { api, type BranchList, type BrowseCopy, type OpResult, type RemoteDetail, type RemoteDetails, type Summary, type WorktreeInfo } from "../api";
 import { fold as foldText } from "../fold";
-import { describeUrl, type HostKind, otherProtocol, remoteKey, webPage } from "../remoteUrl";
+import { describeUrl, type HostKind, otherProtocol, remoteKey, remoteName, webPage } from "../remoteUrl";
 import { formatBytes, formatNumber, formatTime, type MessageKey, t } from "../i18n";
 import { composing } from "../ime";
-import { type RepoSort, setSettings, settings } from "../settings";
+import { type RemoteSort, type RepoSort, setSettings, settings } from "../settings";
 import { keyOf, mac, shortcutKey, upKey } from "../shortcuts";
 import ContextMenu, { copyText, type MenuItem, type MenuRequest } from "./ContextMenu";
 import { modal } from "./dialogFocus";
@@ -343,7 +343,9 @@ export default function RepoManager(props: Props) {
     // The address being browsed comes with its user info masked (`***@`) and maybe another spelling (`.git` or not);
     // matched as the cache matches them.
     const browsing = props.summary?.browse ? remoteKey(props.summary.browse) : undefined;
-    return settings.recentRemotes.map((url) => ({ key: `ru:${url}`, path: "", label: url, depth: 0, kind: "recent" as const, open: false, current: remoteKey(url) === browsing, missing: false, url }));
+    const rows = settings.recentRemotes.map((url) => ({ key: `ru:${url}`, path: "", label: remoteName(url), depth: 0, kind: "recent" as const, open: false, current: remoteKey(url) === browsing, missing: false, url }));
+    if (settings.remoteSort === "name") rows.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base", numeric: true }) || a.url.localeCompare(b.url));
+    return rows;
   });
 
   /// Undo puts back only this address, where it was: anything opened meanwhile stays in the list.
@@ -784,7 +786,7 @@ export default function RepoManager(props: Props) {
         { label: t("manage.remoteCopyUrl"), run: () => copyText(url) },
         ...(web ? [{ label: t("manage.remoteWeb"), run: () => void api.openUrl(web).catch(props.onError) }] : []),
         null,
-        { label: t("manage.recentForget"), run: () => forgetRecent(url), danger: true },
+        { label: t("manage.removeFromList"), run: () => forgetRecent(url) },
       ];
     }
     const out: (MenuItem | null)[] = [];
@@ -797,7 +799,7 @@ export default function RepoManager(props: Props) {
       out.push(null, { label: t("manage.removeFromList"), run: () => remove(r) });
       return out;
     }
-    if (!r.current && r.kind !== "submodule-missing" && !r.missing) out.push({ label: t("manage.open"), run: () => openRow(r), disabled: props.busy });
+    if ((!r.current || section() === "folders") && r.kind !== "submodule-missing" && !r.missing) out.push({ label: t("manage.open"), run: () => openRow(r), disabled: props.busy });
     if (r.kind === "submodule-missing" && r.rel) out.push({ label: t("nested.submoduleUpdate"), run: () => (props.onClose(), props.onUpdateSubmodule(r.rel!)) });
     if (section() === "current" && r.current) {
       if (props.trail.length > 0) out.push({ label: t("tree.up"), run: () => props.onBack(props.trail.length - 1), disabled: props.busy });
@@ -1088,6 +1090,8 @@ export default function RepoManager(props: Props) {
   const RowView = (p: { r: Row; i: number }) => {
     const r = () => p.r;
     const isFolderTab = () => section() === "folders";
+    /// Folders and Remotes rows have a second line: the path, or the whole address.
+    const twoLine = () => isFolderTab() || r().kind === "recent";
     const lastWt = () => (isFolderTab() && r().kind !== "root" ? entryFor(r().path).lastWorktree : undefined);
     const displayPath = () => lastWt() ?? r().path;
     return (
@@ -1105,7 +1109,7 @@ export default function RepoManager(props: Props) {
           missing: r().missing,
           dim: r().kind === "submodule-missing",
           over: dragging() !== "" && dragging() !== r().path && !!r().registered,
-          "has-path": isFolderTab(),
+          "has-path": twoLine(),
         }}
         style={{ "padding-left": `${6 + r().depth * 18}px` }}
         title={r().remote?.url ?? r().url ?? displayPath()}
@@ -1139,7 +1143,7 @@ export default function RepoManager(props: Props) {
             setOpen(r(), !r().open);
           }}
         >
-          {loading().has(r().path) || scanning() === r().path ? "…" : canFold(r()) ? (r().open ? "▾" : "▸") : ""}
+          {r().path && (loading().has(r().path) || scanning() === r().path) ? "…" : canFold(r()) ? (r().open ? "▾" : "▸") : ""}
         </span>
         <span class={`mrow-icon k-${lastWt() ? "worktree" : r().kind}`} aria-hidden="true">
           <Icon name={lastWt() ? "branch" : KIND_ICON[r().kind]} size={14} />
@@ -1166,6 +1170,13 @@ export default function RepoManager(props: Props) {
           </div>
           <Show when={isFolderTab()}>
             <ShortPath path={displayPath()} />
+          </Show>
+          <Show when={r().kind === "recent" && r().url}>
+            {(url) => (
+              <span class="repo-path mono">
+                <span class="repo-path-tail">{url()}</span>
+              </span>
+            )}
           </Show>
         </div>
         <button
@@ -1253,11 +1264,18 @@ export default function RepoManager(props: Props) {
             </Show>
             <Show when={section() === "remotes"}>
               <div class="manage-trail">
-                <span class="dim manage-group">{t("manage.recentTitle")}</span>
+                <span class="dim manage-group">{t("manage.connections")}</span>
                 <span class="spacer" />
                 <button type="button" class="secondary small-button" disabled={props.busy} onClick={() => props.onOpenRemote()}>
                   {t("browse.openRemote")}
                 </button>
+                <label class="manage-sort">
+                  <span class="dim">{t("manage.sort")}</span>
+                  <select value={settings.remoteSort} onChange={(e) => setSettings("remoteSort", e.currentTarget.value as RemoteSort)}>
+                    <option value="recent">{t("manage.sortRecent")}</option>
+                    <option value="name">{t("manage.sortName")}</option>
+                  </select>
+                </label>
               </div>
             </Show>
             <Show when={section() === "folders"}>

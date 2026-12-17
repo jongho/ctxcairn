@@ -2604,7 +2604,7 @@ button.icon.head-close {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 168px minmax(0, 1fr) 300px;
+  grid-template-columns: 196px minmax(0, 1fr) 300px;
 }
 
 .manage-nav {
@@ -2643,7 +2643,9 @@ button.icon.head-close {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
+/* The section's name never shrinks: the shortcut beside it gives way first. */
 .manage-nav button > span {
+  flex: none;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2651,6 +2653,8 @@ button.icon.head-close {
 }
 
 .manage-nav-key {
+  min-width: 0;
+  overflow: hidden;
   margin-left: auto;
   font-size: 10px;
   font-weight: var(--font-w);
