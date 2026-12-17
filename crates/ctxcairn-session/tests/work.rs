@@ -810,3 +810,35 @@ fn a_change_past_the_diff_limit_reports_its_sizes_without_a_diff() {
     assert_ne!(d["tooLarge"], true);
     assert_eq!(d["added"], 500_000);
 }
+
+#[test]
+fn all_lines_of_a_deleted_file_stage_unstage_and_discard_the_deletion() {
+    let r = open("w-lines-deleted");
+    std::fs::remove_file(r.fixture.dir.join("digits.txt")).unwrap();
+    let all = |d: &Value| r.pick(d, |_, k, _| k == "-");
+
+    // Staging every line stages the deletion, not an empty file.
+    let d = r.diff("digits.txt", false);
+    let status = r.apply("stage", "digits.txt", &d, all(&d)).unwrap();
+    assert!(codes(&status, "staged").contains(&"Ddigits.txt".to_owned()), "{status}");
+    assert!(r.fixture.git_text(&["ls-files", "--", "digits.txt"]).is_empty());
+
+    // Unstaging every line puts it back in the index.
+    let d = r.diff("digits.txt", true);
+    r.apply("unstage", "digits.txt", &d, all(&d)).unwrap();
+    assert_eq!(r.index("digits.txt"), DIGITS_HEAD);
+
+    // Part of it can't be brought back; all of it brings the file back.
+    let d = r.diff("digits.txt", false);
+    let some = r.pick(&d, |_, k, t| k == "-" && t == "two");
+    assert_eq!(r.apply("discard", "digits.txt", &d, some).unwrap_err().code, "bad-request");
+    r.apply("discard", "digits.txt", &d, all(&d)).unwrap();
+    assert_eq!(r.worktree("digits.txt"), DIGITS_HEAD);
+
+    // Part of it can be staged: the file stays, without those lines.
+    std::fs::remove_file(r.fixture.dir.join("digits.txt")).unwrap();
+    let d = r.diff("digits.txt", false);
+    let some = r.pick(&d, |_, k, t| k == "-" && t == "two");
+    r.apply("stage", "digits.txt", &d, some).unwrap();
+    assert_eq!(r.index("digits.txt"), DIGITS_HEAD.replace("two\n", ""));
+}
