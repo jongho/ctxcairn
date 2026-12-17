@@ -517,7 +517,7 @@ export default function EditMode(props: Props) {
     if (rels.length === 0) return;
     const session = props.session;
     const root = props.root.replace(/[\\/]+$/, "");
-    const counted = await api.repoBadges(rels.map((r) => `${root}/${r}`)).catch(() => []);
+    const counted = await api.repoBadges(rels.map((r) => `${root}/${r}`), true).catch(() => []);
     if (session !== props.session) return;
     batch(() => counted.forEach((b, i) => setRepoChanges(rels[i], b.ok ? b.changes : undefined)));
   }
