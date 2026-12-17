@@ -1317,7 +1317,6 @@ export const en: Messages = {
   "browse.open": "Open",
   "browse.badAddress": "This is not a repository address.",
   "browse.localAddress": "Open a local path with Open Folder….",
-  "browse.recent": "Recent",
   "browse.viewOnly": "Opens view only, without cloning. Clone it to make changes.",
   "browse.opening": "Opening…",
   "browse.cancelled": "Opening was cancelled.",

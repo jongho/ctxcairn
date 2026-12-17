@@ -126,12 +126,12 @@ export default function OpenRepo(props: {
     props.onOpen(item.entry.lastWorktree ?? item.entry.path);
   }
 
+  /// The Open window gives way to the folder picker, as it does to Open Remote: it closes first, so a cancelled pick
+  /// leaves the main window, with focus back where it was before the Open window, not this window over it.
   async function openFolder() {
-    const path = await askFolder(t("open.folderPrompt"));
-    if (!path) return;
-    // Straight there: the window doesn't wait for the folder to open, nor come back to it.
     props.onClose();
-    props.onOpenFolder(path);
+    const path = await askFolder(t("open.folderPrompt"));
+    if (path) props.onOpenFolder(path);
   }
 
   const isToggleKey = (e: KeyboardEvent) => {
