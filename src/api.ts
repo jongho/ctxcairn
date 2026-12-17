@@ -19,6 +19,8 @@ import type { Filter } from "./bindings/Filter";
 import type { Rows } from "./bindings/Rows";
 import type { SearchResult } from "./bindings/SearchResult";
 import type { Summary } from "./bindings/Summary";
+import type { BrowseCopy } from "./bindings/BrowseCopy";
+import type { TreeEntry } from "./bindings/TreeEntry";
 import type { BranchList } from "./bindings/BranchList";
 import type { RemoteDetails } from "./bindings/RemoteDetails";
 import type { RepoRemotes } from "./bindings/RepoRemotes";
@@ -72,6 +74,7 @@ export type { BinaryInfo } from "./bindings/BinaryInfo";
 export type { FontInfo } from "./bindings/FontInfo";
 export type { InitPreview } from "./bindings/InitPreview";
 export type { InitResult } from "./bindings/InitResult";
+export type { BrowseCopy, TreeEntry };
 export type { CommitDto, CommitFiles, DiffTokens, EventDto, FileDiffDto, FileInfo, FileKey, FileLines, FileSearch, Filter, Rows, SearchResult, Summary };
 export type { DiffHunk } from "./bindings/DiffHunk";
 export type { DiffLine } from "./bindings/DiffLine";
@@ -176,6 +179,12 @@ export const api = {
   nestedScan: (dir: string) => rpc<string[]>("nested_scan", { dir }),
   repoClone: (url: string, dir: string) => rpc<string>("repo_clone", { url, dir }),
   repoCloneCancel: () => rpc<boolean>("repo_clone_cancel", {}),
+  /** Makes (or finds) the cache copy of a remote repository to browse; returns its path for `openRepo`. */
+  browseOpen: (url: string) => rpc<string>("browse_open", { url }),
+  browseList: () => rpc<BrowseCopy[]>("browse_list", {}),
+  browseRemove: (dir: string) => rpc<boolean>("browse_remove", { dir }),
+  browseFetch: (session: number, deepen: boolean) => rpc<Summary>("browse_fetch", { session, deepen }),
+  treeList: (session: number, commit: string, dir: string) => rpc<TreeEntry[]>("tree_list", { session, commit, dir }),
   closeRepo: (session: number) => rpc<null>("close_repo", { session }),
   summary: (session: number) => rpc<Summary>("summary", { session }),
   setView: (session: number, hidden: string[], filter: Filter) => rpc<Summary>("set_view", { session, hidden, filter }),

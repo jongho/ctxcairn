@@ -184,3 +184,78 @@ fn remotes_are_gathered_by_server_and_a_connection_is_checked_without_asking() {
     assert!(!gone.to_string().contains("secret"), "{gone}");
     let _ = std::fs::remove_dir_all(&bare);
 }
+
+#[test]
+fn a_browsing_copy_fetches_contents_when_shown_and_changes_nothing() {
+    let fixture = support::Fixture::new("browse");
+    let tmp = std::env::temp_dir().join(format!("ctxcairn-browse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let source = tmp.join("source.git");
+    let cache = tmp.join("cache");
+    std::fs::create_dir_all(cache.join("browse")).unwrap();
+    fixture.git(&["clone", "-q", "--bare", ".", source.to_str().unwrap()]);
+    let git = |args: &[&str], at: &std::path::Path| {
+        let out = std::process::Command::new("git").current_dir(at).env("GIT_CONFIG_GLOBAL", "/dev/null").args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["config", "uploadpack.allowFilter", "true"], &source);
+    git(&["config", "uploadpack.allowAnySHA1InWant", "true"], &source);
+    // As browse_open makes it, but from a file:// address (which browse_open itself turns away as local).
+    let copy = cache.join("browse").join("0000000000000000.git");
+    let url = format!("file://{}", source.display());
+    git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", &url, copy.to_str().unwrap()], &tmp);
+    git(&["config", "ctxcairn.browseurl", "https://example.test/team/x"], &copy);
+    git(&["config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"], &copy);
+    let head = git(&["rev-parse", "HEAD"], &copy);
+    let missing = |c: &str| git(&["rev-list", "--objects", "--missing=print", c], &copy).lines().filter(|l| l.starts_with('?')).count();
+    let before = missing(&head);
+    assert!(before > 0);
+
+    let manager = Manager::new(|_| {});
+    manager.set_cache_dir(cache.clone());
+    let summary = dispatch(&manager, "open_repo", json!({ "path": copy })).unwrap();
+    assert_eq!(summary["browse"], "https://example.test/team/x");
+    assert_eq!(summary["name"], "x");
+    let session = summary["session"].as_u64().unwrap();
+    let call = |command: &str, mut input: Value| {
+        input["session"] = json!(session);
+        dispatch(&manager, command, input)
+    };
+
+    let files = call("commit_files", json!({ "id": head })).unwrap();
+    let first = files["files"][0]["path"].as_str().unwrap().to_owned();
+    assert!(missing(&head) < before, "contents of the commit's changes were fetched");
+    let diff = call("file_diff", json!({ "id": head, "path": first })).unwrap();
+    assert!(diff.is_object());
+    let tracked = git(&["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", &head], &copy);
+    let changed: Vec<&str> = files["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
+    let any = tracked.lines().find(|l| l.is_ascii() && !changed.contains(l)).unwrap().to_owned();
+    let still = missing(&head);
+    call("file_open", json!({ "file": { "commit": head, "path": any } })).unwrap();
+    assert_eq!(missing(&head), still - 1, "one file's content fetched");
+    let lines = call("file_lines", json!({ "file": { "commit": head, "path": any }, "start": 0, "count": 5 })).unwrap();
+    assert!(lines["lines"].is_array(), "{lines}");
+
+    // Folders list without fetching anything; changes are turned away.
+    let still = missing(&head);
+    let top = call("tree_list", json!({ "commit": head })).unwrap();
+    assert!(top.as_array().unwrap().iter().any(|e| e["kind"] == "file"));
+    if let Some(dir) = top.as_array().unwrap().iter().find(|e| e["kind"] == "dir") {
+        let inner = call("tree_list", json!({ "commit": head, "dir": dir["path"] })).unwrap();
+        assert!(inner.as_array().unwrap().iter().all(|e| e["path"].as_str().unwrap().starts_with(dir["path"].as_str().unwrap())));
+    }
+    assert_eq!(missing(&head), still);
+    assert_eq!(call("branch_create", json!({ "name": "x", "start": head })).unwrap_err().code, "read-only");
+
+    // Listed, and kept while open.
+    let list = dispatch(&manager, "browse_list", json!({})).unwrap();
+    assert_eq!(list[0]["url"], "https://example.test/team/x");
+    assert!(list[0]["size"].as_u64().unwrap() > 0);
+    assert_eq!(dispatch(&manager, "browse_remove", json!({ "dir": copy })).unwrap_err().code, "busy");
+    // Updating from the server goes through.
+    call("browse_fetch", json!({})).unwrap();
+    // Local addresses are opened as folders, not browsed.
+    assert_eq!(dispatch(&manager, "browse_open", json!({ "url": url })).unwrap_err().code, "bad-request");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -48,4 +48,9 @@ loading: boolean,
 /**
  * Number of rows on screen (after filtering). None for a folder.
  */
-rows: number | null, maxLanes: number | null, refs: Array<RefDto>, filter: Filter, refsMs: number, walkMs: number, topoMs: number, layoutMs: number, filterMs: number, totalMs: number, };
+rows: number | null, maxLanes: number | null, refs: Array<RefDto>, filter: Filter, 
+/**
+ * A remote repository browsed without cloning (view only): its address, masked. Its copy lacks file contents
+ * until they are shown, and nothing in it is changed.
+ */
+browse: string | null, refsMs: number, walkMs: number, topoMs: number, layoutMs: number, filterMs: number, totalMs: number, };

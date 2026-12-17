@@ -1,0 +1,167 @@
+// Browsing a remote repository: the whole folder tree of one commit, and the file chosen, view only.
+// The tree comes from the copy's structure (nothing fetched); a file's content is fetched when it is opened.
+
+import { createSignal, For, onMount, Show } from "solid-js";
+import { api, type TreeEntry } from "../api";
+import { t } from "../i18n";
+import FileView from "./FileView";
+import Icon from "./Icon";
+
+interface Node extends TreeEntry {
+  depth: number;
+}
+
+export default function BrowseFiles(props: {
+  session: number;
+  /** The commit whose files show. */
+  commit: string;
+  /** Says which commit it is: a branch name or a short id. */
+  label: string;
+  onError: (e: unknown) => void;
+  onClose: () => void;
+}) {
+  const [rows, setRows] = createSignal<Node[]>([]);
+  const [open, setOpen] = createSignal(new Set<string>());
+  const [loading, setLoading] = createSignal(new Set<string>());
+  const [chosen, setChosen] = createSignal<string>();
+  const [cursor, setCursor] = createSignal(0);
+  let tree: HTMLDivElement | undefined;
+
+  async function list(dir: string): Promise<TreeEntry[]> {
+    return api.treeList(props.session, props.commit, dir);
+  }
+
+  onMount(async () => {
+    try {
+      setRows((await list("")).map((e) => ({ ...e, depth: 0 })));
+      tree?.focus();
+    } catch (e) {
+      props.onError(e);
+    }
+  });
+
+  async function toggle(n: Node) {
+    if (n.kind !== "dir") {
+      if (n.kind === "file" || n.kind === "link") setChosen(n.path);
+      return;
+    }
+    const at = rows().findIndex((r) => r.path === n.path);
+    if (open().has(n.path)) {
+      // Fold: everything below it goes.
+      const prefix = `${n.path}/`;
+      setRows((list) => list.filter((r) => !r.path.startsWith(prefix)));
+      setOpen((s) => {
+        const next = new Set(s);
+        for (const p of next) if (p === n.path || p.startsWith(prefix)) next.delete(p);
+        return next;
+      });
+      return;
+    }
+    if (loading().has(n.path)) return;
+    setLoading((s) => new Set(s).add(n.path));
+    try {
+      const inside = (await list(n.path)).map((e) => ({ ...e, depth: n.depth + 1 }));
+      setRows((list) => {
+        const i = list.findIndex((r) => r.path === n.path);
+        return i < 0 ? list : [...list.slice(0, i + 1), ...inside, ...list.slice(i + 1)];
+      });
+      setOpen((s) => new Set(s).add(n.path));
+      if (at >= 0) setCursor(at);
+    } catch (e) {
+      props.onError(e);
+    } finally {
+      setLoading((s) => {
+        const next = new Set(s);
+        next.delete(n.path);
+        return next;
+      });
+    }
+  }
+
+  function onKey(e: KeyboardEvent) {
+    const list = rows();
+    const n = list[cursor()];
+    if (e.key === "ArrowDown") setCursor((c) => Math.min(list.length - 1, c + 1));
+    else if (e.key === "ArrowUp") setCursor((c) => Math.max(0, c - 1));
+    else if (e.key === "Home") setCursor(0);
+    else if (e.key === "End") setCursor(list.length - 1);
+    else if (e.key === "ArrowRight" && n?.kind === "dir" && !open().has(n.path)) void toggle(n);
+    else if (e.key === "ArrowLeft" && n) {
+      if (n.kind === "dir" && open().has(n.path)) void toggle(n);
+      else {
+        const parent = n.path.includes("/") ? n.path.slice(0, n.path.lastIndexOf("/")) : undefined;
+        const i = parent ? list.findIndex((r) => r.path === parent) : -1;
+        if (i >= 0) setCursor(i);
+      }
+    } else if ((e.key === "Enter" || e.key === " ") && n) void toggle(n);
+    else return;
+    e.preventDefault();
+    tree?.querySelector<HTMLElement>(`[data-i="${cursor()}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  return (
+    <div
+      class="browse-files"
+      role="region"
+      aria-label={t("browse.files")}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !e.defaultPrevented) {
+          e.preventDefault();
+          props.onClose();
+        }
+      }}
+    >
+      <header class="browse-files-head">
+        <Icon name="cloud" size={15} />
+        <strong>{t("browse.files")}</strong>
+        <span class="dim mono">{props.label}</span>
+        <span class="dim">{t("browse.viewOnlyShort")}</span>
+        <span class="spacer" />
+        <button type="button" class="secondary small-button" onClick={props.onClose}>
+          {t("browse.closeFiles")}
+        </button>
+      </header>
+      <div class="browse-files-body">
+        <div
+          ref={tree}
+          class="browse-tree"
+          role="tree"
+          tabindex="0"
+          aria-label={t("browse.files")}
+          aria-activedescendant={rows().length > 0 ? `browse-row-${cursor()}` : undefined}
+          onKeyDown={onKey}
+        >
+          <For each={rows()}>
+            {(n, i) => (
+              <div
+                id={`browse-row-${i()}`}
+                data-i={i()}
+                role="treeitem"
+                aria-level={n.depth + 1}
+                aria-expanded={n.kind === "dir" ? open().has(n.path) : undefined}
+                aria-selected={chosen() === n.path}
+                class="browse-row"
+                classList={{ cursor: cursor() === i(), on: chosen() === n.path, dim: n.kind === "submodule" }}
+                style={{ "padding-left": `${8 + n.depth * 14}px` }}
+                title={n.kind === "submodule" ? t("browse.submodule") : n.path}
+                onClick={() => (setCursor(i()), void toggle(n))}
+              >
+                <span class="browse-caret">{n.kind === "dir" ? (open().has(n.path) ? "▾" : "▸") : ""}</span>
+                <Icon name={n.kind === "dir" ? "subfolder" : n.kind === "submodule" ? "submodule" : "file"} size={14} />
+                <span>{n.name}</span>
+                <Show when={loading().has(n.path)}>
+                  <span class="dim">…</span>
+                </Show>
+              </div>
+            )}
+          </For>
+        </div>
+        <div class="browse-view">
+          <Show when={chosen()} keyed fallback={<p class="dim browse-empty">{t("browse.pickFile")}</p>}>
+            {(path) => <FileView session={props.session} commit={props.commit} path={path} />}
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}

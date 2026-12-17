@@ -171,7 +171,7 @@ fn valid_remote_name(git: &Git, name: &str) -> Api<()> {
 }
 
 /// An address that can't be read as an option and doesn't run a program (`ext::…` and other `<helper>::` forms).
-fn valid_url(url: &str) -> Api<()> {
+pub(crate) fn valid_url(url: &str) -> Api<()> {
     let helper = url.split_once("::").is_some_and(|(scheme, _)| {
         !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
