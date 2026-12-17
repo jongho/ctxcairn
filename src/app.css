@@ -6489,11 +6489,23 @@ kbd {
 .remote-open .warn { color: var(--danger-fg); }
 .remote-open .error-line { color: var(--danger-fg); background: var(--danger-bg); padding: 6px 8px; border-radius: 6px; }
 .remote-open-recent { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-bottom: 8px; }
+.remote-open-recent button { display: inline-flex; align-items: center; gap: 6px; line-height: 1; }
+.remote-open-recent .rb { font-family: var(--font); }
 .browse-strip .work-main { cursor: default; display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .browse-strip .work-main .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.browse-files { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--bg); }
-.browse-files-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.browse-files-body { flex: 1; display: flex; min-height: 0; }
+/* Remote file browsing floats as a large dialog. Its top band and header are tinted teal — a mid-brightness hue that
+   reads in light and dark themes and isn't used by local windows — so it is plain at a glance that these are a
+   remote repository's files. */
+.browse-overlay { --remote-tint: #1fa3a3; z-index: 40; align-items: center; padding: 3vh 0; }
+.dialog.browse-files { width: min(1400px, 94vw); height: 94vh; max-height: none; padding: 0; gap: 0; overflow: hidden; border-top-color: var(--remote-tint); }
+.browse-files-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 7px 0 14px; background: color-mix(in srgb, var(--remote-tint) 22%, var(--raised)); border-bottom: 1px solid color-mix(in srgb, var(--remote-tint) 40%, var(--raised-border)); }
+.browse-files-head > svg.icon { flex: none; color: var(--remote-tint); }
+.browse-files-head h2 { margin: 0; font-size: 15px; white-space: nowrap; }
+.browse-files-head .rb.remote { color: var(--fg); background: color-mix(in srgb, var(--remote-tint) 30%, transparent); font-weight: var(--font-w-medium); }
+.browse-files-commit { flex: 1; min-width: 0; display: inline-flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
+.browse-files-commit .mono { flex: none; font-family: var(--mono); color: var(--dim); }
+.browse-files-subject { overflow: hidden; text-overflow: ellipsis; }
+.browse-files-body { flex: 1; display: flex; min-height: 0; background: var(--bg); }
 .browse-tree { width: min(340px, 40vw); overflow: auto; border-right: 1px solid var(--border); padding: 4px 0; outline: none; }
 .browse-tree:focus-visible .browse-row.cursor { outline: 2px solid var(--accent); outline-offset: -2px; }
 .browse-row { display: flex; align-items: center; gap: 5px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }

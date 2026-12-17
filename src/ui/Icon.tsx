@@ -10,6 +10,8 @@ const PATHS = {
   branch: [{ circle: [4.5, 3.5, 1.7] }, { circle: [4.5, 12.5, 1.7] }, { circle: [11.5, 5.5, 1.7] }, { d: "M4.5 5.2v5.6M11.5 7.2c0 2.9-7 1.5-7 3.6" }],
   /** Tag — a label with a hole. */
   tag: [{ d: "M2 2.6v4.6l6.6 6.6a.9.9 0 0 0 1.3 0l3.9-3.9a.9.9 0 0 0 0-1.3L7.2 2H2.6a.6.6 0 0 0-.6.6z" }, { circle: [5, 5, 1.1] }],
+  /** Git remote — two chain links: a repository's configured link to a server, drawn apart from the browsing cloud. */
+  link: [{ d: "M7 4.6l1.3-1.3a2.6 2.6 0 0 1 3.7 3.7L10.7 8.3M9 11.4l-1.3 1.3a2.6 2.6 0 0 1-3.7-3.7L5.3 7.7M6.3 9.7l3.4-3.4" }],
   /** Remote — a cloud. */
   cloud: [{ d: "M4.6 12.6a3 3 0 0 1-.4-6 4.2 4.2 0 0 1 8.1 1.1 2.5 2.5 0 0 1-.2 4.9z" }],
   /** Repository — a folder. */
