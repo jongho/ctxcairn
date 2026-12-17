@@ -1,6 +1,6 @@
 // "Open Remote" dialog: an address, opened to browse without cloning (view only).
 
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { api, onEvent } from "../api";
 import { formatNumber, type MessageKey, t } from "../i18n";
 import { describeUrl, type HostKind } from "../remoteUrl";
@@ -23,7 +23,7 @@ const PROTOCOLS: Record<string, MessageKey> = {
 };
 
 /// The protocol beside a recent address, so `git@host:…` reads as SSH and `http://` stands out as unencrypted.
-export function RecentProtocol(props: { url: string }) {
+function RecentProtocol(props: { url: string }) {
   const p = () => describeUrl(props.url)?.protocol;
   return (
     <Show when={p() && p() !== "local" ? p() : undefined}>
@@ -51,6 +51,8 @@ function failure(e: unknown): { text: string; clone: boolean } {
 
 export default function RemoteOpen(props: {
   url?: string;
+  /** Opens `url` right away, as when it was picked from a list of addresses opened before. */
+  start?: boolean;
   /** Opens the copy at `path`, made from `url`. */
   onOpened: (path: string, url: string) => Promise<void> | void;
   /** Goes to Clone with this address instead. */
@@ -69,6 +71,10 @@ export default function RemoteOpen(props: {
     if (busy() && e.type === "jobProgress" && e.session === 0) setPhase(e.percent != null ? `${e.phase} ${formatNumber(e.percent)}%` : e.phase);
   });
   onCleanup(stop);
+
+  onMount(() => {
+    if (props.start) void go();
+  });
 
   async function go() {
     if (!ready()) return;
@@ -139,8 +145,8 @@ export default function RemoteOpen(props: {
             <p class="dim">{t("browse.recent")}</p>
             <For each={settings.recentRemotes.slice(0, 6)}>
               {(r) => (
-                <button type="button" class="link mono" onClick={() => setUrl(r)} onDblClick={() => (setUrl(r), void go())}>
-                  ☁ {r}
+                <button type="button" class="link mono" title={r} onClick={() => setUrl(r)} onDblClick={() => (setUrl(r), void go())}>
+                  <span class="recent-url">☁ {r}</span>
                   <RecentProtocol url={r} />
                 </button>
               )}

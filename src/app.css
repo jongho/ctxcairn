@@ -6488,15 +6488,19 @@ kbd {
 .remote-open .remote-open-about { min-height: 1.4em; margin: 4px 0 8px; }
 .remote-open .warn { color: var(--danger-fg); }
 .remote-open .error-line { color: var(--danger-fg); background: var(--danger-bg); padding: 6px 8px; border-radius: 6px; }
-.remote-open-recent { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-bottom: 8px; }
-.remote-open-recent button { display: inline-flex; align-items: center; gap: 6px; line-height: 1; }
+.remote-open-recent { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-bottom: 8px; min-width: 0; }
+/* One line each: a long address is cut short with an ellipsis (the whole of it in the tooltip), and the protocol stays. */
+.remote-open-recent button { display: inline-flex; align-items: center; gap: 6px; line-height: 1; max-width: 100%; min-width: 0; }
+.remote-open-recent .recent-url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-open-recent .rb { flex: none; }
 .remote-open-recent .rb { font-family: var(--font); }
 .browse-strip .work-main { cursor: default; display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .browse-strip .work-main .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Remote file browsing floats as a large dialog. Its top band and header are tinted teal — a mid-brightness hue that
    reads in light and dark themes and isn't used by local windows — so it is plain at a glance that these are a
    remote repository's files. */
-.browse-overlay { --remote-tint: #1fa3a3; z-index: 40; align-items: center; padding: 3vh 0; }
+/* The overlay's usual stacking (10) keeps error banners, toasts, and context menus above it. */
+.browse-overlay { --remote-tint: #1fa3a3; align-items: center; padding: 3vh 0; }
 .dialog.browse-files { width: min(1400px, 94vw); height: 94vh; max-height: none; padding: 0; gap: 0; overflow: hidden; border-top-color: var(--remote-tint); }
 .browse-files-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 7px 0 14px; background: color-mix(in srgb, var(--remote-tint) 22%, var(--raised)); border-bottom: 1px solid color-mix(in srgb, var(--remote-tint) 40%, var(--raised-border)); }
 .browse-files-head > svg.icon { flex: none; color: var(--remote-tint); }
