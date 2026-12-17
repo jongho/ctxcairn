@@ -18,7 +18,7 @@ import RepoManager, { type ManageSection, type ManageStart } from "./ui/RepoMana
 import OpenRepo from "./ui/OpenRepo";
 import RemoteOpen from "./ui/RemoteOpen";
 import BrowseFiles from "./ui/BrowseFiles";
-import { withoutUser } from "./remoteUrl";
+import { cleanRemote, uniqueRemotes, withoutUser } from "./remoteUrl";
 import NoRepo from "./ui/NoRepo";
 import InitRepo from "./ui/InitRepo";
 import NewFolder from "./ui/NewFolder";
@@ -280,7 +280,8 @@ export default function App() {
 
   async function remoteOpened(path: string, url: string) {
     if (await open(path, { register: false })) {
-      setSettings("recentRemotes", (list) => [withoutUser(url), ...list.filter((u) => u !== withoutUser(url))].slice(0, 20));
+      // `…/repo` and `…/repo.git` are one entry: the address opened last replaces the other.
+      setSettings("recentRemotes", (list) => uniqueRemotes([cleanRemote(url), ...list]).slice(0, 20));
       setRemoteOpen(undefined);
     }
   }
