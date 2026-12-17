@@ -33,6 +33,7 @@ import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine 
 import { fuzzy } from "./repoStore";
 import { followCursor } from "./followCursor";
 import { modal } from "./dialogFocus";
+import { drawDiagrams, toggleDiagramCode } from "./mermaid";
 
 const ROW_H = 22;
 const AUTOSAVE_MS = 1500;
@@ -1785,6 +1786,10 @@ export default function EditMode(props: Props) {
     if (!box) return;
     box.innerHTML = html ?? "";
     for (const pre of box.querySelectorAll<HTMLPreElement>("pre.md-code")) addCopyButton(pre);
+    if (box.querySelector('pre.md-code[data-lang="mermaid" i]')) {
+      // Diagrams change the height of what is below them: remeasure the scroll-sync positions as each is drawn.
+      void drawDiagrams(box, () => box === previewBox && sync.invalidate());
+    }
     if (box === previewBox) sync.invalidate();
     // Inserting new text removes match marks. If the find box is open, search again.
     if (box === viewBox() && mdFindOpen()) queueMicrotask(() => runMdFind(false));
@@ -1839,6 +1844,8 @@ export default function EditMode(props: Props) {
   function onDocClick(e: MouseEvent) {
     const copy = (e.target as HTMLElement).closest<HTMLButtonElement>("button.md-code-copy");
     if (copy) return copyCode(copy);
+    const toggle = (e.target as HTMLElement).closest<HTMLButtonElement>("button.md-code-toggle");
+    if (toggle) return toggleDiagramCode(toggle);
     const anchor = (e.target as HTMLElement).closest<HTMLElement>("a");
     if (!anchor) return;
     e.preventDefault();

@@ -4148,6 +4148,45 @@ button.outline-row {
   overflow-x: auto;
 }
 
+/* A ```mermaid block drawn as a diagram: the diagram shows, its code is hidden until "Show code". */
+.md-body .md-mermaid {
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  text-align: center;
+}
+
+.md-body .md-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.md-body .md-code-box.md-diagram > pre.md-code,
+.md-body .md-code-box.md-diagram > .md-code-copy,
+.md-body .md-code-box.md-diagram.show-code > .md-mermaid {
+  display: none;
+}
+
+.md-body .md-code-box.md-diagram.show-code > pre.md-code,
+.md-body .md-code-box.md-diagram.show-code > .md-code-copy {
+  display: revert;
+}
+
+.md-body .md-code-box.md-diagram.show-code > .md-code-copy {
+  display: inline-flex;
+}
+
+.md-body .md-code-toggle {
+  margin-top: 6px;
+}
+
+.md-body .md-mermaid-error {
+  margin: 4px 0 0;
+  color: var(--danger-fg);
+  font-size: 0.9em;
+}
+
 /* Holds a code block and its copy button. The block scrolls sideways inside it; the button stays at the top right. */
 .md-body .md-code-box {
   position: relative;
