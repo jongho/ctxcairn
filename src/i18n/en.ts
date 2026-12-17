@@ -824,6 +824,7 @@ export const en: Messages = {
   "edit.showCode": "Show code",
   "edit.showDiagram": "Show diagram",
   "edit.diagramError": "Couldn't draw the diagram: {message}",
+  "edit.diagramStale": "Couldn't draw the diagram, so the last drawing is shown: {message}",
   "edit.copiedCode": "Copied",
   "edit.linkMissing": "Could not find the document this link points to: {target}",
   "edit.symlinkBadge": "Symbolic link",
