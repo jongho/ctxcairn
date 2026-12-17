@@ -150,9 +150,18 @@ fn copies(manager: &Manager) -> Vec<(PathBuf, BrowseCopy)> {
         .collect()
 }
 
+/// The same folder however it is written (symbolic links, `..`), for telling which copies are open.
+fn same(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    a == b || real(a) == real(b)
+}
+
+fn is_open(manager: &Manager, path: &Path) -> bool {
+    manager.open_paths().iter().any(|o| same(Path::new(o), path))
+}
+
 /// Removes the copies opened longest ago until all fit the limit. Never `keep`, nor one that is open.
 fn evict(manager: &Manager, keep: &Path) {
-    let open = manager.open_paths();
     let mut list = copies(manager);
     let mut total: u64 = list.iter().map(|(_, c)| c.size).sum();
     list.sort_by_key(|(_, c)| c.opened_at);
@@ -160,7 +169,7 @@ fn evict(manager: &Manager, keep: &Path) {
         if total <= CACHE_LIMIT {
             break;
         }
-        if path == keep || open.iter().any(|o| Path::new(o) == path) {
+        if same(&path, keep) || is_open(manager, &path) {
             continue;
         }
         if std::fs::remove_dir_all(&path).is_ok() {
@@ -213,11 +222,11 @@ pub(crate) fn list(manager: &Manager) -> Api<Value> {
 /// Removes one copy, unless it is open.
 pub(crate) fn remove(manager: &Manager, path: &str) -> Api<Value> {
     let path = PathBuf::from(path);
-    let inside = path.parent().is_some_and(|p| p == root(manager)) && path.extension().is_some_and(|x| x == "git");
+    let inside = path.parent().is_some_and(|p| same(p, &root(manager))) && path.extension().is_some_and(|x| x == "git");
     if !inside || url_of(&path).is_none() {
         return Err(ApiError::new("bad-request", "not a browsing copy"));
     }
-    if manager.open_paths().iter().any(|o| Path::new(o) == path) {
+    if is_open(manager, &path) {
         return Err(ApiError::new("busy", "the copy is open"));
     }
     std::fs::remove_dir_all(&path).map_err(|e| ApiError::new("git", e.to_string()))?;
