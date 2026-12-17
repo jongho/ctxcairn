@@ -54,7 +54,7 @@ export default function NestedRepos(props: Props) {
     const root = props.root;
     setCounting(root);
     try {
-      const full = await api.repoBadges(rels.map((r) => join(root, r)));
+      const full = await api.repoBadges(rels.map((r) => join(root, r)), true);
       // Another folder opened in the meantime.
       if (root !== props.root) return;
       setBadges((b) => ({ ...b, ...Object.fromEntries(full.map((x, i) => [rels[i], x])) }));
