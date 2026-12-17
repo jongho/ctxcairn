@@ -1,12 +1,11 @@
-// "Open Remote" dialog: an address, opened to browse without cloning (view only).
+// "Open Remote" dialog: an address, opened to browse without cloning (view only). Addresses opened before are picked
+// from the Open window's Recent list and the Manage window's Remotes, so this dialog holds only the address.
 
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { api, onEvent } from "../api";
 import { formatNumber, type MessageKey, t } from "../i18n";
-import { describeUrl, type HostKind, remoteKey, remoteName } from "../remoteUrl";
-import { settings } from "../settings";
+import { describeUrl, type HostKind } from "../remoteUrl";
 import { modal } from "./dialogFocus";
-import Icon from "./Icon";
 
 const HOSTS: Record<HostKind, MessageKey> = {
   github: "host.github",
@@ -22,24 +21,6 @@ const PROTOCOLS: Record<string, MessageKey> = {
   ssh: "protocol.ssh",
   git: "protocol.git",
 };
-
-/// What kind of server a recent address is on and how it is reached, as the Open window marks its rows.
-/// `git@host:…` reads as SSH, and `http://` stands out as unencrypted.
-function RecentBadges(props: { url: string }) {
-  const about = () => describeUrl(props.url);
-  return (
-    <Show when={about()?.protocol !== "local" ? about() : undefined}>
-      {(a) => (
-        <span class="row-badges">
-          <span class="rb">{t(HOSTS[a().kind])}</span>
-          <span class="rb" classList={{ warn: a().protocol === "http" }}>
-            {t(PROTOCOLS[a().protocol])}
-          </span>
-        </span>
-      )}
-    </Show>
-  );
-}
 
 /// Why an address didn't open, in words the user can act on. `clone`: cloning may still work.
 function failure(e: unknown): { text: string; clone: boolean } {
@@ -147,37 +128,6 @@ export default function RemoteOpen(props: {
             autocomplete="off"
           />
         </label>
-        <Show when={settings.recentRemotes.length > 0 && !busy()}>
-          <div class="remote-open-recent" role="group" aria-label={t("browse.recent")}>
-            <div class="open-section">{t("browse.recent")}</div>
-            <For each={settings.recentRemotes.slice(0, 6)}>
-              {(r) => (
-                <button
-                  type="button"
-                  class="open-row remote-recent-row"
-                  classList={{ on: !!url().trim() && remoteKey(url()) === remoteKey(r) }}
-                  title={r}
-                  onClick={() => (setUrl(r), setError(undefined))}
-                  onDblClick={() => (setUrl(r), void go())}
-                >
-                  <span class="repo-icon" aria-hidden="true">
-                    <Icon name="cloud" size={14} />
-                  </span>
-                  <span class="repo-body">
-                    <span class="repo-top">
-                      <span class="repo-name">{remoteName(r)}</span>
-                      <span class="spacer" />
-                      <RecentBadges url={r} />
-                    </span>
-                    <span class="repo-path mono">
-                      <span class="repo-path-tail">{r}</span>
-                    </span>
-                  </span>
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
         <Show when={error()}>
           {(e) => (
             <p class="error-line" role="alert">
