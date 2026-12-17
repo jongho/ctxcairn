@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::api::{Api, ApiError, json};
 use crate::dto::{RemoteDetail, RemoteDetails};
-use crate::remote::{Job, classify, finish};
+use crate::remote::{Job, classify, finish, network, valid_name};
 use crate::session::Session;
 use crate::work::{Before, record};
 
@@ -307,6 +307,90 @@ pub fn remote_remove(session: &Session, input: NameIn) -> Api<Value> {
         let out = git.run(&["remote", "remove", "--", &input.name], None).map_err(classify)?;
         Ok(out.stderr)
     })
+}
+
+/// Points the remote's default branch (`<name>/HEAD`) at the one the server names now. Asks the server.
+pub fn remote_set_head(session: &Session, input: NameIn) -> Api<Value> {
+    if input.name.starts_with('-') || input.name.is_empty() {
+        return Err(ApiError::new("bad-request", format!("not a remote name: {}", input.name)));
+    }
+    network(session, "remote-set-head", &["remote", "set-head", &input.name, "--auto"], false, false)
+}
+
+#[derive(Deserialize)]
+pub struct UpstreamIn {
+    branch: String,
+    /// A remote branch (`origin/main`), or none to stop tracking.
+    upstream: Option<String>,
+}
+
+/// Sets or clears the remote branch a local branch tracks.
+pub fn branch_set_upstream(session: &Session, input: UpstreamIn) -> Api<Value> {
+    let git = &crate::worktrees::runner(session);
+    valid_name(git, &input.branch)?;
+    if input.upstream.as_deref().is_some_and(|u| u.is_empty() || u.starts_with('-')) {
+        return Err(ApiError::new("bad-request", "not a remote branch"));
+    }
+    let summary = format!("{} → {}", input.branch, input.upstream.as_deref().unwrap_or("-"));
+    change(session, "branch-upstream", &summary, |git| {
+        let set;
+        let args: Vec<&str> = match &input.upstream {
+            Some(up) => {
+                set = format!("--set-upstream-to=refs/remotes/{up}");
+                vec!["branch", &set, &input.branch]
+            }
+            None => vec!["branch", "--unset-upstream", &input.branch],
+        };
+        let out = git.run(&args, None).map_err(classify)?;
+        Ok(out.stderr)
+    })
+}
+
+#[derive(Deserialize)]
+pub struct RemoteRefIn {
+    remote: String,
+    /// A branch or tag name, without `refs/…`.
+    name: String,
+    #[serde(default)]
+    tag: bool,
+}
+
+fn full_ref(git: &Git, input: &RemoteRefIn) -> Api<String> {
+    if input.remote.is_empty() || input.remote.starts_with('-') {
+        return Err(ApiError::new("bad-request", format!("not a remote name: {}", input.remote)));
+    }
+    let full = format!("refs/{}/{}", if input.tag { "tags" } else { "heads" }, input.name);
+    match git.run_raw(&["check-ref-format", &full], None) {
+        Ok((Some(0), _)) if !input.name.starts_with('-') => Ok(full),
+        _ => Err(ApiError::new("bad-request", format!("not a valid name: {}", input.name))),
+    }
+}
+
+/// Deletes a branch or tag on the remote. **This cannot be undone** from here.
+pub fn remote_ref_delete(session: &Session, input: RemoteRefIn) -> Api<Value> {
+    let full = full_ref(&crate::worktrees::runner(session), &input)?;
+    network(session, "push-delete", &["push", "--progress", &input.remote, "--delete", &full], true, false)
+}
+
+#[derive(Deserialize)]
+pub struct PushToIn {
+    #[serde(flatten)]
+    target: RemoteRefIn,
+    /// For a branch: track the remote branch too (`-u`).
+    #[serde(default)]
+    upstream: bool,
+}
+
+/// Pushes one branch or tag to the remote named. **This cannot be undone** — recorded as such.
+pub fn push_to(session: &Session, input: PushToIn) -> Api<Value> {
+    let full = full_ref(&crate::worktrees::runner(session), &input.target)?;
+    let spec = format!("{full}:{full}");
+    let mut args = vec!["push", "--progress"];
+    if input.upstream && !input.target.tag {
+        args.push("-u");
+    }
+    args.extend([input.target.remote.as_str(), spec.as_str()]);
+    network(session, "push", &args, true, false)
 }
 
 #[cfg(test)]

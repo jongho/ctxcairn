@@ -17,6 +17,12 @@ export interface BranchActions {
   remove: (name: string) => void;
   /** Merges this branch into the current branch (opens the dialog to choose merge or rebase). */
   combine: (name: string) => void;
+  /** Pushes one branch or tag to a remote; a branch with no upstream tracks the one it makes. */
+  pushTo?: (remote: string, name: string, tag: boolean, upstream: boolean) => void;
+  /** Sets the remote branch a branch tracks (`origin/main`), or stops tracking with null. */
+  setUpstream?: (branch: string, upstream: string | null) => void;
+  /** Deletes a branch or tag on a remote, after asking. */
+  deleteOnRemote?: (remote: string, name: string, tag: boolean) => void;
 }
 
 interface Props {
@@ -212,6 +218,7 @@ export default function Sidebar(props: Props) {
       items.push({ label: t("branch.rename"), disabled: !can, run: () => begin(ref.name) });
       items.push({ label: t("branch.delete"), disabled: !can || ref.head || !!elsewhere(ref), danger: true, run: () => props.actions.remove(ref.name) });
     }
+    remoteItems(ref, items);
     items.push(null);
     items.push({ label: ref.hidden ? t("menu.show") : t("menu.hide"), run: () => toggle(ref) });
     // Hide everything except this one. To undo, "Show all" right below (or at the top).
@@ -222,6 +229,36 @@ export default function Sidebar(props: Props) {
     items.push({ label: t("refs.showAll"), disabled: hidden().length === 0, run: () => props.onHidden([]) });
     items.push({ label: t("menu.copyName"), run: () => copyText(ref.name) });
     props.menu(event, items);
+  }
+
+  /// What can be done with a ref on the remotes: push it to one, track one, delete it on one.
+  function remoteItems(ref: RefDto, items: (MenuItem | null)[]) {
+    const remotes = props.branches?.remotes.map((r) => r.name) ?? [];
+    if (remotes.length === 0 || !props.branches) return;
+    const disabled = props.busy;
+    if (ref.kind === "branch") {
+      const info = props.branches.branches.find((b) => b.name === ref.name);
+      items.push(null);
+      for (const r of remotes) {
+        items.push({ label: t("remote.pushTo", { remote: r }), disabled, run: () => props.actions.pushTo?.(r, ref.name, false, !info?.upstream) });
+      }
+      for (const r of remotes) {
+        const up = `${r}/${ref.name}`;
+        if (info?.upstream === up || !props.summary.refs.some((x) => x.kind === "remote" && x.name === up)) continue;
+        items.push({ label: t("branch.trackRemote", { upstream: up }), disabled, run: () => props.actions.setUpstream?.(ref.name, up) });
+      }
+      if (info?.upstream) items.push({ label: t("branch.untrack"), disabled, run: () => props.actions.setUpstream?.(ref.name, null) });
+    } else if (ref.kind === "tag") {
+      items.push(null);
+      for (const r of remotes) items.push({ label: t("tag.pushTo", { remote: r }), disabled, run: () => props.actions.pushTo?.(r, ref.name, true, false) });
+      for (const r of remotes) items.push({ label: t("tag.deleteOn", { remote: r }), disabled, danger: true, run: () => props.actions.deleteOnRemote?.(r, ref.name, true) });
+    } else if (ref.kind === "remote") {
+      // The remote's own name may hold `/`: the longest one the ref starts with is it.
+      const remote = remotes.filter((r) => ref.name.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+      const branch = remote && ref.name.slice(remote.length + 1);
+      if (!remote || !branch || branch === "HEAD") return;
+      items.push(null, { label: t("remoteRef.delete"), disabled, danger: true, run: () => props.actions.deleteOnRemote?.(remote, branch, false) });
+    }
   }
 
   function submit(doSwitch: boolean) {
