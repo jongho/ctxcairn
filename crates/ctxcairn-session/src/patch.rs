@@ -74,6 +74,16 @@ fn make(git: &Git, of: &PatchOf) -> Api<(Vec<u8>, String)> {
     Ok(out)
 }
 
+/// Diff options that keep a patch in the form `git apply` and `git am` take, whatever the user's git config says:
+/// `a/` and `b/` prefixes (not `diff.noprefix` or `diff.mnemonicPrefix`), whole-repository paths (not `diff.relative`),
+/// git's own diff (not `diff.external`), and no color codes.
+const PATCH_FORM: &[&str] = &["--no-ext-diff", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/// A path as a pathspec that means that path alone: `a[1].txt` would otherwise also match `a1.txt`.
+fn literal(path: &str) -> String {
+    format!(":(literal){path}")
+}
+
 fn text(git: &Git, args: &[&str]) -> Api<String> {
     Ok(String::from_utf8_lossy(&git.run(args, None).map_err(git_error)?.stdout).trim().to_owned())
 }
@@ -91,6 +101,7 @@ fn commit_patch(git: &Git, id: &str, path: Option<&str>) -> Api<(Vec<u8>, String
     // A merge has no such form: its changes against the first parent, as the screen shows them.
     if path.is_none() && parents.len() <= 1 {
         let mut args = vec!["format-patch", "-1", "--stdout", "--binary", "-M"];
+        args.extend_from_slice(PATCH_FORM);
         if parents.is_empty() {
             args.push("--root");
         }
@@ -100,9 +111,12 @@ fn commit_patch(git: &Git, id: &str, path: Option<&str>) -> Api<(Vec<u8>, String
         return Ok((out, format!("0001-{}.patch", slug(&subject).unwrap_or_else(|| short.to_owned()))));
     }
     let base = parents.first().copied().unwrap_or(EMPTY_TREE);
-    let mut args = vec!["diff", "--binary", "-M", base, &full, "--"];
-    if let Some(path) = path {
-        args.push(path);
+    let spec = path.map(literal);
+    let mut args = vec!["diff", "--binary", "-M"];
+    args.extend_from_slice(PATCH_FORM);
+    args.extend([base, &full, "--"]);
+    if let Some(spec) = &spec {
+        args.push(spec);
     }
     let out = git.run(&args, None).map_err(git_error)?.stdout;
     let name = match path {
@@ -113,17 +127,19 @@ fn commit_patch(git: &Git, id: &str, path: Option<&str>) -> Api<(Vec<u8>, String
 }
 
 fn work_patch(git: &Git, staged: bool, paths: &[String]) -> Api<(Vec<u8>, String)> {
+    let specs: Vec<String> = paths.iter().map(|p| literal(p)).collect();
     let mut args = vec!["diff", "--binary", "-M"];
+    args.extend_from_slice(PATCH_FORM);
     if staged {
         args.push("--cached");
     }
     args.push("--");
-    args.extend(paths.iter().map(String::as_str));
+    args.extend(specs.iter().map(String::as_str));
     let mut out = git.run(&args, None).map_err(git_error)?.stdout;
     if !staged {
         // Files git doesn't track yet show as changes too, but `git diff` leaves them out: each is written as new.
         let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
-        args.extend(paths.iter().map(String::as_str));
+        args.extend(specs.iter().map(String::as_str));
         let listed = git.run(&args, None).map_err(git_error)?.stdout;
         for new in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             let new = String::from_utf8_lossy(new).into_owned();
@@ -131,8 +147,11 @@ fn work_patch(git: &Git, staged: bool, paths: &[String]) -> Api<(Vec<u8>, String
             if new.ends_with('/') {
                 continue;
             }
+            let mut args = vec!["diff", "--no-index", "--binary"];
+            args.extend_from_slice(PATCH_FORM);
+            args.extend(["--", "/dev/null", &new]);
             // Exit 1 means "there are differences", which there always are.
-            match git.run_raw(&["diff", "--no-index", "--binary", "--", "/dev/null", &new], None) {
+            match git.run_raw(&args, None) {
                 Ok((Some(0 | 1), part)) => out.extend_from_slice(&part.stdout),
                 Ok((_, part)) => return Err(ApiError::new("git", part.stderr)),
                 Err(e) => return Err(git_error(e)),

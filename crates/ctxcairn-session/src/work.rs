@@ -671,14 +671,28 @@ pub fn apply_lines(session: &Session, input: LinesIn) -> Api<Value> {
     }
     let d = diff::diff_lines(&sides.old, &sides.new, input.context);
     let path = &input.path;
+    let picked = |h: usize, l: usize| input.lines.contains(&(h, l));
+    // A deleted file: every line is a deletion. Taking all of them is the deletion itself, which a patch must say as
+    // such — written as a plain change, staging it would leave an empty file in the index, and unstaging or discarding
+    // it would look for a file that isn't there. Only staging can take part of it: the file stays, without those lines.
+    let deleted = !sides.untracked && sides.code == 'D';
+    let all = d.hunks.iter().enumerate().all(|(h, hunk)| {
+        hunk.lines.iter().enumerate().all(|(l, line)| line.kind != diff::LineKind::Del || picked(h, l))
+    });
+    if deleted && !all && input.action != "stage" {
+        return Err(ApiError::new("bad-request", "part of a deleted file cannot be brought back line by line; select all its lines or use the whole file"));
+    }
     let mut patch = format!("diff --git a/{path} b/{path}\n").into_bytes();
     if sides.untracked {
         // Stage part of a file not in the index — it goes in as a new file containing only the selected lines.
         patch.extend_from_slice(format!("new file mode {}\n--- /dev/null\n+++ b/{path}\n", mode(git, path)).as_bytes());
+    } else if deleted && all {
+        // The mode it had: in the index while the deletion isn't staged, in HEAD once it is.
+        let had = recorded_mode(git, path, staged);
+        patch.extend_from_slice(format!("deleted file mode {had}\n--- a/{path}\n+++ /dev/null\n").as_bytes());
     } else {
         patch.extend_from_slice(format!("--- a/{path}\n+++ b/{path}\n").as_bytes());
     }
-    let picked = |h: usize, l: usize| input.lines.contains(&(h, l));
     if !d.write_partial(&sides.old, &sides.new, &picked, direction, &mut patch) {
         return Err(ApiError::new("bad-request", "none of the selected lines are changes"));
     }
@@ -691,6 +705,25 @@ pub fn apply_lines(session: &Session, input: LinesIn) -> Api<Value> {
     let summary = format!("{} ({} lines)", input.path, input.lines.len());
     record(session, &format!("{}-lines", input.action), &paths, before, input.action == "discard", summary);
     status(session)
+}
+
+/// The mode git recorded for `path`: in HEAD if `in_head`, otherwise in the index. `100644` if it can't be read.
+fn recorded_mode(git: &Git, path: &str, in_head: bool) -> String {
+    let out = if in_head {
+        git.run(&["ls-tree", "-z", "HEAD", "--", path], None)
+    } else {
+        git.run(&["ls-files", "-z", "--stage", "--", &format!(":(literal){path}")], None)
+    };
+    // "<mode> <type or id> …\t<path>" for each.
+    out.ok()
+        .and_then(|o| {
+            o.stdout.split(|&b| b == 0).find_map(|rec| {
+                let (head, name) = rec.split_at(rec.iter().position(|&b| b == b'\t')?);
+                (&name[1..] == path.as_bytes()).then(|| String::from_utf8_lossy(head.split(|&b| b == b' ').next().unwrap_or_default()).into_owned())
+            })
+        })
+        .filter(|m| m.len() == 6 && m.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or_else(|| "100644".to_owned())
 }
 
 /// Mode for a new file. `100755` for executables.

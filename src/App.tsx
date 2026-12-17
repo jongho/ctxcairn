@@ -417,8 +417,16 @@ export default function App() {
   /// Same status, apart from how long it took to read (`readMs` differs every time).
   const sameWork = (a: WorkStatus | undefined, b: WorkStatus) => !!a && JSON.stringify({ ...a, readMs: 0 }) === JSON.stringify({ ...b, readMs: 0 });
 
+  /// Order of status reads. A status read started before another status was taken in (an operation's result, which
+  /// is read after the operation) is older than it: if it arrives late it must not show staged files as unstaged again.
+  let workTicket = 0;
+  let adoptedTicket = 0;
+
   /// Updates the working-folder status. If the selected file disappeared from the list, the selection is cleared.
-  function adoptWork(next: WorkStatus) {
+  /// `ticket` is taken when a status read starts; one with no ticket is read now, after an operation.
+  function adoptWork(next: WorkStatus, ticket = ++workTicket) {
+    if (ticket <= adoptedTicket) return;
+    adoptedTicket = ticket;
     refreshHistory();
     batch(() => {
       setWork(next);
@@ -470,9 +478,10 @@ export default function App() {
     // Answers that come after another repository was opened belong to the one left; they change nothing now.
     const here = () => summary()?.session === s.session;
     try {
+      const ticket = ++workTicket;
       const status = await api.status(s.session);
       if (!here()) return;
-      adoptWork(status);
+      adoptWork(status, ticket);
       const branches = await api.branches(s.session);
       if (here()) setBranches(branches);
     } catch (e) {
