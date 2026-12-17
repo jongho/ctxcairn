@@ -1278,6 +1278,7 @@ export const ko = {
   "browse.noFilter": "이 서버는 Clone 없이 보기를 지원하지 않습니다. Clone해서 여세요.",
   "browse.empty": "빈 저장소입니다. 볼 커밋이 없습니다.",
   "browse.authFailed": "로그인하지 못했습니다. 계정과 권한을 확인하세요.",
+  "browse.notFound": "저장소를 찾지 못했습니다. 주소가 맞는지, 비공개 저장소라면 접근 권한이 있는지 확인하세요.",
   "browse.unreachable": "서버에 연결하지 못했습니다. 주소와 네트워크를 확인하세요.",
   "browse.kind": "원격 저장소 (보기 전용)",
   "browse.viewOnlyShort": "원격 · 보기 전용",

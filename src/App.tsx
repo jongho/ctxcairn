@@ -286,11 +286,16 @@ export default function App() {
   }
 
   /// The commit whose files the browser shows: the one selected, else what HEAD names.
-  const browseCommit = () => {
-    const s = summary();
-    const head = s?.refs.find((r) => r.head) ?? s?.refs.find((r) => r.kind === "branch");
-    return { id: selected()?.id ?? head?.target ?? "HEAD", label: selected()?.id ? selected()!.id.slice(0, 8) : (head?.name ?? "HEAD") };
-  };
+  /// Kept by value: the summary is replaced on every history step, and the file browser must not start over then.
+  const browseCommit = createMemo(
+    () => {
+      const s = summary();
+      const head = s?.refs.find((r) => r.head) ?? s?.refs.find((r) => r.kind === "branch");
+      return { id: selected()?.id ?? head?.target ?? "HEAD", label: selected()?.id ? selected()!.id.slice(0, 8) : (head?.name ?? "HEAD") };
+    },
+    undefined,
+    { equals: (a, b) => a.id === b.id && a.label === b.label },
+  );
 
   createEffect(() => {
     if (!updateCheckOn()) return;
@@ -535,7 +540,8 @@ export default function App() {
       // creating and removing worktrees needs them, and a bare repository is the usual base of worktrees.
       setWork(undefined);
       setWorkPending(false);
-      const bare = e instanceof Error && "code" in e && e.code === "no-worktree";
+      // A remote being browsed is view only: without the list, no menu offers to change a branch.
+      const bare = e instanceof Error && "code" in e && e.code === "no-worktree" && !s.browse;
       const branches = bare ? await api.branches(s.session).catch(() => undefined) : undefined;
       if (here()) setBranches(branches);
       if (!bare) console.error("status", e);

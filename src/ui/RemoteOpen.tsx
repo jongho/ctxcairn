@@ -29,6 +29,7 @@ function failure(e: unknown): { text: string; clone: boolean } {
   if (err?.code === "cancelled") return { text: t("browse.cancelled"), clone: false };
   if (/filter|partial clone|does not support|not support/i.test(msg)) return { text: t("browse.noFilter"), clone: true };
   if (/empty repository|cloned an empty/i.test(msg)) return { text: t("browse.empty"), clone: true };
+  if (/repository not found|404/i.test(msg)) return { text: t("browse.notFound"), clone: false };
   if (err?.code === "auth" || /Authentication failed|could not read Username|Permission denied/i.test(msg)) return { text: t("browse.authFailed"), clone: false };
   if (err?.code === "network" || /Could not resolve|unable to access|Connection (refused|timed out)|not found/i.test(msg)) return { text: t("browse.unreachable"), clone: false };
   return { text: msg, clone: false };

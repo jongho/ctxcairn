@@ -1319,6 +1319,7 @@ export const en: Messages = {
   "browse.noFilter": "This server can't be browsed without cloning. Clone it to open it.",
   "browse.empty": "The repository is empty: there are no commits to show.",
   "browse.authFailed": "Sign-in failed. Check the account and its access.",
+  "browse.notFound": "Repository not found. Check the address, and for a private repository, your access to it.",
   "browse.unreachable": "Couldn't reach the server. Check the address and the network.",
   "browse.kind": "Remote repository (view only)",
   "browse.viewOnlyShort": "Remote · view only",

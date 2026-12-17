@@ -391,7 +391,7 @@ export default function RepoManager(props: Props) {
     for (const r of settings.repos) paths.add(r.path);
     for (const root of settings.repoRoots) for (const p of root.found) paths.add(p);
     const s = props.summary;
-    if (s && !isFolder()) paths.add(s.linked && s.main ? s.main : s.path);
+    if (s && !isFolder() && !s.browse) paths.add(s.linked && s.main ? s.main : s.path);
     try {
       setConns(gather(await api.repoRemotes([...paths])));
     } catch (e) {
