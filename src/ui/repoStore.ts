@@ -155,6 +155,7 @@ export function registerRepo(path: string) {
 
 export function touchRepo(path: string) {
   setSettings("recentRepos", (list) => [path, ...list.filter((p) => p !== path)].slice(0, 50));
+  setSettings("recentAt", `r:${path}`, Date.now());
 }
 
 /// Takes an entry off the list. Returns what puts it back where it was.
@@ -202,32 +203,17 @@ export function topEntries(sort = settings.repoSort): RepoEntry[] {
   const held = underRoots();
   const list = settings.repos.filter((r) => !held.has(r.path));
   if (sort === "name") return [...list].sort((a, b) => compareText(a.name, b.name));
-  if (sort === "recent") {
-    const rank = (p: string) => {
-      const i = settings.recentRepos.indexOf(p);
-      return i < 0 ? Number.MAX_SAFE_INTEGER : i;
-    };
-    return [...list].sort((a, b) => rank(a.path) - rank(b.path));
-  }
-  return list;
+  // Most recently opened first; entries never opened keep the order they were added in, after the rest.
+  const rank = (p: string) => {
+    const i = settings.recentRepos.indexOf(p);
+    return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  return [...list].sort((a, b) => rank(a.path) - rank(b.path));
 }
 
 /// The entry for a path, registered or found under a parent folder. One found there has no entry until it is opened.
 export const entryFor = (path: string): RepoEntry =>
   settings.repos.find((r) => r.path === path) ?? { path, name: nameOf(path), group: "", favorite: false };
-
-/// Moves `from` to `to`'s place among the entries shown: dragged down, it goes after `to`; dragged up, before it.
-export function moveEntry(from: string, to: string) {
-  if (from === to) return;
-  setSettings("repos", (list) => {
-    const moving = list.find((r) => r.path === from);
-    if (!moving || !list.some((r) => r.path === to)) return list;
-    const down = list.indexOf(moving) < list.findIndex((r) => r.path === to);
-    const rest = list.filter((r) => r.path !== from);
-    rest.splice(rest.findIndex((r) => r.path === to) + (down ? 1 : 0), 0, moving);
-    return rest;
-  });
-}
 
 /// Moves entries saved for linked worktrees into their main worktree's entry. The recent list names the main entry
 /// instead, so nothing points at the folded ones. Returns the main entries it had to create, which have no badge yet.

@@ -25,7 +25,7 @@ import DiffView from "./DiffView";
 import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
-import Icon, { iconElement } from "./Icon";
+import Icon from "./Icon";
 import NestedRepos from "./NestedRepos";
 import { findFolded } from "../fold";
 import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
@@ -34,6 +34,7 @@ import { fuzzy } from "./repoStore";
 import { followCursor } from "./followCursor";
 import { modal } from "./dialogFocus";
 import { drawDiagrams, hiddenFromFind, keepDiagrams, toggleDiagramCode } from "./mermaid";
+import { addCopyButton, copyCode } from "./mdCode";
 
 const ROW_H = 22;
 const AUTOSAVE_MS = 1500;
@@ -319,8 +320,8 @@ function openReplace(view: EditorView): boolean {
   return true;
 }
 
-const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
-const isHtml = (path: string) => /\.(html?|xhtml)$/i.test(path);
+export const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
+export const isHtml = (path: string) => /\.(html?|xhtml)$/i.test(path);
 /// Markdown, and web pages cleaned up the same way, open in a rendered view first.
 const hasRenderedView = (path: string) => isMarkdown(path) || isHtml(path);
 const dirOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
@@ -349,7 +350,7 @@ const slug = (text: string) =>
 
 /// Decodes `%xx` in a link, or leaves it as written when it isn't valid escaping (`growth_100%.png`), instead of
 /// throwing and stopping the image or link from loading.
-function safeDecode(text: string, decode: (s: string) => string): string {
+export function safeDecode(text: string, decode: (s: string) => string): string {
   try {
     return decode(text);
   } catch {
@@ -1747,41 +1748,6 @@ export default function EditMode(props: Props) {
     if (x.mode === "view" && whole() && viewer) return void openSearchPanel(viewer);
     // Text over 5 MB and PDFs show in the file viewer — open that viewer's find box. Images and binaries have none.
     fileFind?.();
-  }
-
-  /// Wraps a code block so a copy button can sit at its top right. The button stays put when the block scrolls sideways,
-  /// because it belongs to the wrapper, not to the scrolling `pre`. It holds only an icon, so find-in-page never matches it.
-  function addCopyButton(pre: HTMLPreElement) {
-    const wrap = document.createElement("div");
-    wrap.className = "md-code-box";
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "md-code-copy";
-    button.title = t("edit.copyCode");
-    button.setAttribute("aria-label", t("edit.copyCode"));
-    button.append(iconElement("copy"));
-    pre.replaceWith(wrap);
-    wrap.append(pre, button);
-  }
-
-  /// Copies the code of the block whose copy button was pressed — the plain text, without highlight tags.
-  /// For 1.5 s the icon turns into a check and the tooltip says it was copied.
-  function copyCode(button: HTMLButtonElement) {
-    const code = button.parentElement?.querySelector("pre.md-code code");
-    if (!code) return;
-    copyText(code.textContent ?? "");
-    const done = t("edit.copiedCode");
-    button.replaceChildren(iconElement("check"));
-    button.classList.add("done");
-    button.title = done;
-    button.setAttribute("aria-label", done);
-    window.setTimeout(() => {
-      if (!button.isConnected) return;
-      button.replaceChildren(iconElement("copy"));
-      button.classList.remove("done");
-      button.title = t("edit.copyCode");
-      button.setAttribute("aria-label", t("edit.copyCode"));
-    }, 1500);
   }
 
   /// Inserts the rendered HTML and fills in images from the repository. The core has already turned internet images into text.
