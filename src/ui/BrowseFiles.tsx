@@ -2,10 +2,17 @@
 // The tree comes from the copy's structure (nothing fetched); a file's content is fetched when it is opened.
 // It floats over the main window as a dialog with its own close button, so closing it never reads as closing the app,
 // and its header is tinted in the remote color so it isn't taken for a local repository's files.
+// Markdown and HTML files can be read rendered, as in edit mode: code, rendered, or both side by side, starting as the
+// "Markdown · HTML default" setting says. Images in a document are read from the same commit.
 
-import { createSignal, For, onMount, Show } from "solid-js";
-import { api, type TreeEntry } from "../api";
-import { t } from "../i18n";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { api, type MdRendered, type TreeEntry } from "../api";
+import { contentLang, t } from "../i18n";
+import { settings } from "../settings";
+import type { ConfirmRequest } from "./Confirm";
+import { isHtml, isMarkdown, resolvePath, safeDecode } from "./EditMode";
+import { addCopyButton, copyCode } from "./mdCode";
+import { drawDiagrams, keepDiagrams, toggleDiagramCode } from "./mermaid";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
 import Icon from "./Icon";
@@ -15,6 +22,13 @@ interface Node extends TreeEntry {
   depth: number;
 }
 
+/// How a rendered-capable file shows: its code (the file viewer), rendered, or both side by side.
+type DocMode = "code" | "view" | "split";
+
+/// The starting mode, from the edit-mode setting (its "edit" is this window's "code": nothing is edited here).
+const startMode = (): DocMode => (settings.defaultMdView === "edit" ? "code" : settings.defaultMdView);
+const rendersAsDoc = (path: string) => isMarkdown(path) || isHtml(path);
+
 export default function BrowseFiles(props: {
   session: number;
   /** The commit whose files show. */
@@ -22,6 +36,8 @@ export default function BrowseFiles(props: {
   /** Says which commit it is: a branch name or a short id. */
   label: string;
   onError: (e: unknown) => void;
+  /** Asks before a link in a document opens outside the app. */
+  confirm: (request: ConfirmRequest) => void;
   onClose: () => void;
 }) {
   const [rows, setRows] = createSignal<Node[]>([]);
@@ -30,6 +46,10 @@ export default function BrowseFiles(props: {
   const [chosen, setChosen] = createSignal<string>();
   const [cursor, setCursor] = createSignal(0);
   const [subject, setSubject] = createSignal("");
+  const [mode, setMode] = createSignal<DocMode>(startMode());
+  const [doc, setDoc] = createSignal<{ path: string; rendered?: MdRendered; error?: string }>();
+  /// The rendered view, once it is on screen: a signal, so a document already fetched fills a view shown later.
+  const [docBox, setDocBox] = createSignal<HTMLDivElement>();
   /// The press began on the backdrop. A click ending there after a drag from inside (selecting text in the file and
   /// letting go outside) lands on the backdrop too, and must not close the window.
   let pressedOutside = false;
@@ -88,6 +108,120 @@ export default function BrowseFiles(props: {
         next.delete(n.path);
         return next;
       });
+    }
+  }
+
+  // Each file starts in the mode the setting gives, as a newly opened tab does in edit mode.
+  createEffect(on(chosen, () => setMode(startMode()), { defer: true }));
+
+  const showsDoc = () => {
+    const path = chosen();
+    return !!path && rendersAsDoc(path) && mode() !== "code";
+  };
+
+  // The rendered document, fetched (with what it needs from the server) when it is first shown.
+  createEffect(
+    on([chosen, showsDoc], ([path, shown]) => {
+      if (!path || !shown || doc()?.path === path) return;
+      setDoc({ path });
+      // Kept only while it is still the file asked for. Switching modes meanwhile doesn't drop it: the request for
+      // this file was already made, and it is not made again.
+      api.mdRenderAt(props.session, props.commit, path).then(
+        (rendered) => doc()?.path === path && setDoc({ path, rendered }),
+        (e: unknown) => doc()?.path === path && setDoc({ path, error: errorText(e) }),
+      );
+    }),
+  );
+
+  const errorText = (e: unknown) => {
+    const err = e as { code?: string; message?: string };
+    return err?.code === "too-large" ? t("browse.docTooLarge") : (err?.message ?? String(e));
+  };
+
+  /// Puts the rendered HTML in, with copy buttons on code, diagrams drawn, and images read from the same commit.
+  function fill(box: HTMLDivElement, html: string, from: string) {
+    const kept = box.dataset.from === from ? keepDiagrams(box) : [];
+    box.dataset.from = from;
+    box.innerHTML = html;
+    for (const pre of box.querySelectorAll<HTMLPreElement>("pre.md-code")) addCopyButton(pre);
+    if (box.querySelector('pre.md-code[data-lang="mermaid" i]')) void drawDiagrams(box, kept, () => undefined);
+    for (const img of box.querySelectorAll<HTMLImageElement>("img.md-image")) {
+      const path = resolvePath(from, safeDecode(img.dataset.path ?? "", decodeURI).split("#")[0]);
+      const missing = () => img.replaceWith(document.createTextNode(`[${img.alt || path || ""}]`));
+      if (!path) {
+        missing();
+        continue;
+      }
+      void api.fileOpen(props.session, { commit: props.commit, path, encoding: null }).then(
+        (info) => (info.image ? (img.src = info.image) : missing()),
+        missing,
+      );
+    }
+  }
+
+  createEffect(() => {
+    const d = doc();
+    const box = docBox();
+    if (box && d?.rendered && d.path === chosen() && box.dataset.shown !== d.path) {
+      box.dataset.shown = d.path;
+      fill(box, d.rendered.html, d.path);
+    }
+  });
+
+  /// Goes to a heading in the document: by its id, or by a name made from its text.
+  function jump(fragment: string) {
+    const box = docBox();
+    if (!box || !fragment) return;
+    const wanted = safeDecode(fragment, decodeURIComponent);
+    const headings = doc()?.rendered?.headings ?? [];
+    const slug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s+/g, "-");
+    const id = headings.find((h) => h.id === fragment)?.id ?? headings.find((h) => slug(h.text) === slug(wanted))?.id ?? fragment;
+    box.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView({ block: "start" });
+  }
+
+  function onDocClick(e: MouseEvent) {
+    const target = e.target as HTMLElement;
+    const copy = target.closest<HTMLButtonElement>("button.md-code-copy");
+    if (copy) return copyCode(copy);
+    const toggle = target.closest<HTMLButtonElement>("button.md-code-toggle");
+    if (toggle) return toggleDiagramCode(toggle);
+    const anchor = target.closest<HTMLElement>("a");
+    if (!anchor) return;
+    e.preventDefault();
+    if (!anchor.classList.contains("md-link")) return;
+    const outside = anchor.dataset.href;
+    if (outside) {
+      // Not opened right away as the document says: where it goes is shown first.
+      return props.confirm({
+        title: t("edit.openOutsideTitle"),
+        body: outside,
+        safe: true,
+        ok: t("edit.openOutside"),
+        run: () => void api.openExternal(props.session, outside).catch(props.onError),
+      });
+    }
+    const from = chosen();
+    const link = anchor.dataset.path;
+    if (!from || !link) return;
+    const [raw, fragment] = link.split("#");
+    if (!raw) return jump(fragment ?? "");
+    void follow(from, safeDecode(raw, decodeURI));
+  }
+
+  /// Opens another file of the same commit here, as picking it in the tree would: as written, or with `.md` added
+  /// (as edit mode does). A link to nothing there says so instead of opening an empty view.
+  async function follow(from: string, target: string) {
+    const direct = resolvePath(from, target);
+    const missing = () => props.onError(new Error(t("edit.linkMissing", { target })));
+    if (!direct) return missing();
+    const dir = direct.includes("/") ? direct.slice(0, direct.lastIndexOf("/")) : "";
+    try {
+      const names = new Set((await list(dir)).filter((e) => e.kind === "file" || e.kind === "link").map((e) => e.path));
+      const found = [direct, `${direct}.md`].find((p) => names.has(p));
+      if (found) setChosen(found);
+      else missing();
+    } catch {
+      missing();
     }
   }
 
@@ -184,7 +318,56 @@ export default function BrowseFiles(props: {
           </div>
           <div class="browse-view">
             <Show when={chosen()} keyed fallback={<p class="dim browse-empty">{t("browse.pickFile")}</p>}>
-              {(path) => <FileView session={props.session} commit={props.commit} path={path} />}
+              {(path) => (
+                <>
+                  <Show when={rendersAsDoc(path)}>
+                    <header class="viewer-bar browse-doc-bar">
+                      <span class="viewer-path" title={path}>
+                        {path}
+                      </span>
+                      <span class="spacer" />
+                      <div class="segmented" role="group" aria-label={t("browse.docMode")}>
+                        <button type="button" classList={{ on: mode() === "code" }} aria-pressed={mode() === "code"} onClick={() => setMode("code")}>
+                          <Icon name="file" size={12} />
+                          <span>{t("browse.code")}</span>
+                        </button>
+                        <button type="button" classList={{ on: mode() === "view" }} aria-pressed={mode() === "view"} onClick={() => setMode("view")}>
+                          <Icon name="eye" size={12} />
+                          <span>{t("edit.view")}</span>
+                        </button>
+                        <button type="button" classList={{ on: mode() === "split" }} aria-pressed={mode() === "split"} onClick={() => setMode("split")}>
+                          <Icon name="columns" size={12} />
+                          <span>{t("edit.split")}</span>
+                        </button>
+                      </div>
+                    </header>
+                  </Show>
+                  <div class="browse-stage" classList={{ split: mode() === "split" && rendersAsDoc(path) }}>
+                    <Show when={!showsDoc() || mode() === "split"}>
+                      <FileView session={props.session} commit={props.commit} path={path} hidePath={rendersAsDoc(path)} />
+                    </Show>
+                    <Show when={showsDoc()}>
+                      <Show
+                        when={!doc()?.error}
+                        fallback={<p class="error-line browse-doc-error">{doc()?.error}</p>}
+                      >
+                        <div
+                          ref={(el) => {
+                            setDocBox(el);
+                            onCleanup(() => docBox() === el && setDocBox(undefined));
+                          }}
+                          class="md-body"
+                          classList={{ "md-html": isHtml(path) }}
+                          lang={contentLang()}
+                          tabIndex={0}
+                          aria-busy={!doc()?.rendered}
+                          onClick={onDocClick}
+                        />
+                      </Show>
+                    </Show>
+                  </div>
+                </>
+              )}
             </Show>
           </div>
         </div>

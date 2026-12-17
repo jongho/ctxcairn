@@ -18,7 +18,7 @@ import RepoManager, { type ManageSection, type ManageStart } from "./ui/RepoMana
 import OpenRepo from "./ui/OpenRepo";
 import RemoteOpen from "./ui/RemoteOpen";
 import BrowseFiles from "./ui/BrowseFiles";
-import { cleanRemote, uniqueRemotes, withoutUser } from "./remoteUrl";
+import { cleanRemote, remoteKey, uniqueRemotes, withoutUser } from "./remoteUrl";
 import NoRepo from "./ui/NoRepo";
 import InitRepo from "./ui/InitRepo";
 import NewFolder from "./ui/NewFolder";
@@ -282,6 +282,7 @@ export default function App() {
     if (await open(path, { register: false })) {
       // `…/repo` and `…/repo.git` are one entry: the address opened last replaces the other.
       setSettings("recentRemotes", (list) => uniqueRemotes([cleanRemote(url), ...list]).slice(0, 20));
+      setSettings("recentAt", `u:${remoteKey(url)}`, Date.now());
       setRemoteOpen(undefined);
     }
   }
@@ -3296,7 +3297,7 @@ export default function App() {
           onOpen={(p) => void openEntry(p)}
           onOpenFolder={(p) => void open(p, { register: false })}
           onManage={(path, start) => (setShowRepos(false), setManage({ section: "folders", focus: path, start }))}
-          onOpenRemote={() => (setShowRepos(false), setRemoteOpen({}))}
+          onOpenRemote={(url) => (setShowRepos(false), setRemoteOpen({ url, start: !!url }))}
           onNewFolder={() => setNewFolder(true)}
           onClose={() => setShowRepos(false)}
         />
@@ -3315,7 +3316,7 @@ export default function App() {
       <Show when={browseFiles() && browsing() && sessionId()}>
         {(session) => (
           <Show when={browseCommit()} keyed>
-            {(c) => <BrowseFiles session={session()} commit={c.id} label={c.label} onError={fail} onClose={() => setBrowseFiles(false)} />}
+            {(c) => <BrowseFiles session={session()} commit={c.id} label={c.label} onError={fail} confirm={setConfirming} onClose={() => setBrowseFiles(false)} />}
           </Show>
         )}
       </Show>
