@@ -267,7 +267,7 @@ impl Broker {
 
 /// What a remote URL lets remembered answers go to: `https://host[:port]` for HTTP(S), `ssh:host` for SSH (either
 /// `ssh://user@host:port/path` or `user@host:path`). None for a local path, which asks for nothing.
-fn site(url: &str) -> Option<String> {
+pub fn site(url: &str) -> Option<String> {
     if let Some(i) = url.find("://") {
         let scheme = url[..i].to_ascii_lowercase();
         let rest = &url[i + 3..];
