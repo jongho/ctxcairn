@@ -20,6 +20,7 @@ import type { Rows } from "./bindings/Rows";
 import type { SearchResult } from "./bindings/SearchResult";
 import type { Summary } from "./bindings/Summary";
 import type { BranchList } from "./bindings/BranchList";
+import type { RemoteDetails } from "./bindings/RemoteDetails";
 import type { CommitResult } from "./bindings/CommitResult";
 import type { ConflictFile } from "./bindings/ConflictFile";
 import type { MergePreview } from "./bindings/MergePreview";
@@ -56,6 +57,8 @@ import type { PatchInfo } from "./bindings/PatchInfo";
 import type { PatchText } from "./bindings/PatchText";
 
 export type { BinaryDetail } from "./bindings/BinaryDetail";
+export type { RemoteDetail } from "./bindings/RemoteDetail";
+export type { RemoteDetails };
 export type { PatchInfo, PatchText };
 /** What a patch is made of: a commit (or one of its files), or changes not committed yet (all, or some files). */
 export type PatchOf = { kind: "commit"; id: string; path?: string } | { kind: "work"; staged: boolean; paths?: string[] };
@@ -236,6 +239,14 @@ export const api = {
   branchDelete: (session: number, name: string, force: boolean) => rpc<OpResult>("branch_delete", { session, name, force }),
   branchRename: (session: number, name: string, to: string) => rpc<OpResult>("branch_rename", { session, name, to }),
   fetch: (session: number) => rpc<OpResult>("fetch", { session, remote: null, prune: true }),
+  /** Fetch from one remote only. */
+  fetchRemote: (session: number, remote: string) => rpc<OpResult>("fetch", { session, remote, prune: true }),
+  remoteList: (session: number) => rpc<RemoteDetails>("remote_list", { session }),
+  remoteAdd: (session: number, name: string, url: string) => rpc<OpResult>("remote_add", { session, name, url }),
+  remoteRename: (session: number, name: string, to: string) => rpc<OpResult>("remote_rename", { session, name, to }),
+  /** `push` with an empty `url`: the separate push address goes. A `***@` left in `url` keeps the hidden user info. */
+  remoteSetUrl: (session: number, name: string, url: string, push: boolean) => rpc<OpResult>("remote_set_url", { session, name, url, push }),
+  remoteRemove: (session: number, name: string) => rpc<OpResult>("remote_remove", { session, name }),
   pull: (session: number, mode: "merge" | "rebase" | null) => rpc<OpResult>("pull", { session, mode }),
   /** One Auto Pull round: quiet fetch, then fast-forward if nothing here is in the way. `unsaved` lists files with unsaved edits. */
   autoPull: (session: number, unsaved: string[]) => rpc<AutoPullResult>("auto_pull", { session, unsaved }),
