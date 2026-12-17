@@ -362,6 +362,8 @@ fn remotes_are_listed_added_renamed_readdressed_and_removed_none_undoably() {
     assert_eq!(origin["protocol"], "local");
     assert_eq!(origin["pushUrl"], Value::Null);
     assert!(origin["branches"].as_u64().unwrap() >= 1, "{list}");
+    let settings = origin["settings"].as_array().unwrap();
+    assert!(settings.iter().any(|s| s["key"] == "fetch" && s["value"] == "+refs/heads/*:refs/remotes/origin/*"), "{list}");
 
     // Adding: only the setting. Fetching from it is the separate `fetch` with its name.
     let other = repo.remote.to_str().unwrap().to_owned();

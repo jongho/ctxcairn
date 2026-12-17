@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api::{Api, ApiError, json};
-use crate::dto::{RemoteDetail, RemoteDetails};
+use crate::dto::{RemoteDetail, RemoteDetails, RemoteSetting};
 use crate::remote::{Job, classify, finish, network, valid_name};
 use crate::session::Session;
 use crate::work::{Before, record};
@@ -86,12 +86,18 @@ pub fn remote_list(session: &Session) -> Api<Value> {
         .collect();
     let mut urls: HashMap<String, String> = HashMap::new();
     let mut push_urls: HashMap<String, Vec<String>> = HashMap::new();
-    for (key, value) in config_values(git, r"^remote\..*\.(url|pushurl)$") {
+    let mut settings: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let all = config_values(git, r"^remote\.");
+    for (key, value) in all {
         if let Some(name) = middle(&key, "remote.", ".url") {
             // The first is the one git fetches from.
             urls.entry(name.to_owned()).or_insert(value);
         } else if let Some(name) = middle(&key, "remote.", ".pushurl") {
             push_urls.entry(name.to_owned()).or_default().push(value);
+        } else if let Some(name) = names.iter().filter(|n| key.starts_with(&format!("remote.{n}."))).max_by_key(|n| n.len()) {
+            // The rest (refspecs, tag and prune options, proxy, …), shown as they are, masked.
+            let rest = key[format!("remote.{name}.").len()..].to_owned();
+            settings.entry(name.clone()).or_default().push((rest, redact(&value)));
         }
     }
     let mut tracking: HashMap<String, Vec<String>> = HashMap::new();
@@ -136,6 +142,8 @@ pub fn remote_list(session: &Session) -> Api<Value> {
                 head: heads.get(name.as_str()).cloned(),
                 branches: branches.get(name.as_str()).copied().unwrap_or(0),
                 tracking: tracked,
+                settings: settings.get(name).cloned().unwrap_or_default().into_iter().map(|(key, value)| RemoteSetting { key, value }).collect(),
+                all_push_urls: pushes.iter().map(|p| redact(p)).collect(),
             }
         })
         .collect();
