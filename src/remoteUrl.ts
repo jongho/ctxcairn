@@ -97,3 +97,9 @@ export function uniqueRemotes(list: string[]): string[] {
     return true;
   });
 }
+
+/// An address's short name: the repository, without `.git`.
+export function remoteName(url: string): string {
+  const last = url.replace(/[\\/]+$/, "").split(/[/:]/).pop() ?? url;
+  return last.replace(/\.git$/i, "") || url;
+}
