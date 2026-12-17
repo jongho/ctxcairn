@@ -321,6 +321,9 @@ export default function App() {
   let sidebar: { beginCreate: () => void } | undefined;
   // The running remote operation. The core sends progress as events.
   const [job, setJob] = createSignal<{ kind: MessageKey; phase: string; percent: number | null }>();
+  /// Browsing: how many fetches of file contents are running for the session shown (see `browseFetching`).
+  const [contentFetches, setContentFetches] = createSignal(0);
+  createEffect(on(() => summary()?.session, () => setContentFetches(0)));
   const [opBusy, setOpBusy] = createSignal(false);
   // Auto Pull. A round runs in the background and doesn't take `opBusy`, so typing and committing aren't interrupted
   // every minute; remote operations started meanwhile wait for the round instead (see `afterAutoRound`).
@@ -364,6 +367,7 @@ export default function App() {
     "nested-repository": "error.nestedRepository",
     submodule: "error.submodule",
     busy: "error.busy",
+    timeout: "error.timeout",
     changed: "error.changed",
     "no-worktree": "error.noWorktree",
     "no-repository": "error.noRepository",
@@ -1947,6 +1951,10 @@ export default function App() {
         );
       }
       if (event.type === "jobProgress") return void setJob((j) => j && { ...j, phase: event.phase, percent: event.percent });
+      if (event.type === "browseFetching") {
+        if (event.session === summary()?.session) setContentFetches((n) => Math.max(0, n + (event.active ? 1 : -1)));
+        return;
+      }
       if (event.type !== "repoChanged" || event.generation <= s.generation) return;
       try {
         const next = await api.summary(s.session);
@@ -2778,6 +2786,12 @@ export default function App() {
                                 <strong>{t("browse.viewOnlyShort")}</strong>
                                 <span class="dim mono">{url()}</span>
                               </span>
+                              <Show when={!job() && contentFetches() > 0}>
+                                <span class="dim">{t("browse.fetchingContents")}</span>
+                                <button class="quiet" onClick={() => void api.cancelJob(summary()!.session).catch(() => undefined)}>
+                                  {t("remote.cancel")}
+                                </button>
+                              </Show>
                               <Show
                                 when={job()}
                                 fallback={
@@ -2801,9 +2815,14 @@ export default function App() {
                                 }
                               >
                                 {(j) => (
-                                  <span class="dim">
-                                    {t(j().kind)} {j().phase} {j().percent != null ? `${j().percent}%` : ""}
-                                  </span>
+                                  <>
+                                    <span class="dim">
+                                      {t(j().kind)} {j().phase} {j().percent != null ? `${j().percent}%` : ""}
+                                    </span>
+                                    <button class="quiet" onClick={() => void api.cancelJob(summary()!.session).catch(() => undefined)}>
+                                      {t("remote.cancel")}
+                                    </button>
+                                  </>
                                 )}
                               </Show>
                             </div>
