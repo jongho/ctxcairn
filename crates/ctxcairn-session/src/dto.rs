@@ -1123,6 +1123,10 @@ pub enum EventDto {
         /// 0–100. None if unknown.
         percent: Option<u8>,
     },
+    /// A remote repository being browsed started (`active`) or ended fetching file contents a read needs. One event of
+    /// each per fetch, so several at once are counted.
+    #[serde(rename_all = "camelCase")]
+    BrowseFetching { session: u32, active: bool },
 }
 
 /// Unsaved edits of a file kept between runs (see `drafts`).

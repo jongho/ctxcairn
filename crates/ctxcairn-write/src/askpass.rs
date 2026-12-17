@@ -263,6 +263,11 @@ impl Broker {
         lock(&self.inner.used).remove(&op);
         lock(&self.inner.sites).remove(&op);
     }
+
+    /// Whether a question of operation `op` is waiting for an answer: the operation waits on a person, it isn't stuck.
+    pub fn asking(&self, op: Op) -> bool {
+        lock(&self.inner.waiting).values().any(|(o, _)| *o == op)
+    }
 }
 
 /// What a remote URL lets remembered answers go to: `https://host[:port]` for HTTP(S), `ssh:host` for SSH (either

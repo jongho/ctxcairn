@@ -1235,11 +1235,19 @@ impl Manager {
     }
 
     pub fn close(&self, id: u32) {
+        // Contents being fetched for a remote repository being browsed are no longer wanted.
+        if let Some(session) = self.get(id) {
+            crate::browse::cancel_reads(&session);
+        }
         self.recent.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != id);
         // Dropped after the locks are let go: dropping a session stops its watchers, which can wait on their threads.
         let session = self.sessions.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
         let folder = self.folders.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        let path = session.as_ref().map(|s| s.path.clone());
         drop((session, folder));
+        if let Some(path) = path {
+            crate::browse::closed(self, &path);
+        }
     }
 }
 

@@ -6,6 +6,7 @@ import { api, type TreeEntry } from "../api";
 import { t } from "../i18n";
 import FileView from "./FileView";
 import Icon from "./Icon";
+import { modal } from "./dialogFocus";
 
 interface Node extends TreeEntry {
   depth: number;
@@ -61,10 +62,10 @@ export default function BrowseFiles(props: {
     setLoading((s) => new Set(s).add(n.path));
     try {
       const inside = (await list(n.path)).map((e) => ({ ...e, depth: n.depth + 1 }));
-      setRows((list) => {
-        const i = list.findIndex((r) => r.path === n.path);
-        return i < 0 ? list : [...list.slice(0, i + 1), ...inside, ...list.slice(i + 1)];
-      });
+      // The folder may have gone meanwhile (a folder above it was folded): then it stays folded.
+      const i = rows().findIndex((r) => r.path === n.path);
+      if (i < 0) return;
+      setRows((list) => [...list.slice(0, i + 1), ...inside, ...list.slice(i + 1)]);
       setOpen((s) => new Set(s).add(n.path));
       if (at >= 0) setCursor(at);
     } catch (e) {
@@ -101,8 +102,9 @@ export default function BrowseFiles(props: {
 
   return (
     <div
+      ref={modal}
       class="browse-files"
-      role="region"
+      role="dialog"
       aria-label={t("browse.files")}
       onKeyDown={(e) => {
         if (e.key === "Escape" && !e.defaultPrevented) {
