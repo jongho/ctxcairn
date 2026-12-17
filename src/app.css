@@ -3020,7 +3020,8 @@ button.icon.head-close {
 }
 
 .mrow-icon.k-remotes,
-.mrow-icon.k-remote {
+.mrow-icon.k-remote,
+.mrow-icon.k-connection {
   color: var(--ref-remote, var(--accent));
 }
 

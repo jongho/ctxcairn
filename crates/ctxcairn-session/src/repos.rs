@@ -290,6 +290,11 @@ pub(crate) fn handle(manager: &Manager, command: &str, input: &Value) -> Option<
         dir: String,
     }
     #[derive(Deserialize)]
+    struct CheckIn {
+        path: String,
+        remote: String,
+    }
+    #[derive(Deserialize)]
     struct CloneIn {
         url: String,
         dir: String,
@@ -313,6 +318,8 @@ pub(crate) fn handle(manager: &Manager, command: &str, input: &Value) -> Option<
             }
             json(crate::nested::own_repos(&crate::edit::real(&dir), &std::collections::HashSet::new()))
         }),
+        "repo_remotes" => parse::<Paths>(input).and_then(|i| json(crate::connections::repo_remotes(i.paths))),
+        "connection_check" => parse::<CheckIn>(input).and_then(|i| crate::connections::check(manager, &i.path, &i.remote)),
         "repo_clone" => parse::<CloneIn>(input).and_then(|i| clone(manager, &i.url, &i.dir)),
         "repo_clone_cancel" => {
             let job = manager.clone_job.lock().unwrap_or_else(|e| e.into_inner()).clone();
