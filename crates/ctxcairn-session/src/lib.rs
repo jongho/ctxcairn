@@ -17,6 +17,7 @@ mod nav;
 mod patch;
 mod query;
 mod remote;
+mod remotes;
 mod repos;
 mod session;
 mod texts;

@@ -88,6 +88,8 @@ fn plan(op: &Operation) -> Result<Plan, &'static str> {
         // Removing a worktree can lose files, so neither direction is undone.
         // Undoing it would mean deleting `.git`, and with it the whole history.
         "repo-init" => Err("init"),
+        // A remote's settings, and its branches here that renaming and removing move or delete, are not kept.
+        "remote-add" | "remote-rename" | "remote-set-url" | "remote-remove" => Err("remote"),
         "worktree-add" | "worktree-remove" | "worktree-prune" | "worktree-lock" | "worktree-unlock" | "worktree-repair" => Err("worktree"),
         _ => Err("unsupported"),
     }
