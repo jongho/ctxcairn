@@ -68,3 +68,32 @@ export function describeUrl(raw: string): { protocol: "https" | "http" | "ssh" |
 export function withoutUser(url: string): string {
   return url.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
 }
+
+/// The address as kept in the recent list: no user info, no trailing `/`, the scheme and host in lower case. The path
+/// keeps its case and its `.git` as given, since some servers tell paths apart by case or don't take `.git`.
+export function cleanRemote(url: string): string {
+  const plain = withoutUser(url).replace(/\/+$/, "");
+  const scheme = /^([a-z][a-z0-9+.-]*:\/\/)([^/]*)(.*)$/i.exec(plain);
+  if (scheme) return `${scheme[1].toLowerCase()}${scheme[2].toLowerCase()}${scheme[3]}`;
+  const scp = /^((?:[^@/]+@)?)([^/:\\]{2,})(:(?!\/\/).+)$/.exec(plain);
+  return scp ? `${scp[1]}${scp[2].toLowerCase()}${scp[3]}` : plain;
+}
+
+/// What makes two addresses the same repository: as `cleanRemote`, without a trailing `.git`. The app's cache of
+/// browsed copies matches addresses the same way, so `…/repo` and `…/repo.git` are one entry and one copy.
+export function remoteKey(url: string): string {
+  return cleanRemote(url)
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+}
+
+/// The list with each repository once, the first of its addresses kept.
+export function uniqueRemotes(list: string[]): string[] {
+  const seen = new Set<string>();
+  return list.filter((u) => {
+    const k = remoteKey(u);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
