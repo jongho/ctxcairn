@@ -89,7 +89,9 @@ fn plan(op: &Operation) -> Result<Plan, &'static str> {
         // Undoing it would mean deleting `.git`, and with it the whole history.
         "repo-init" => Err("init"),
         // A remote's settings, and its branches here that renaming and removing move or delete, are not kept.
-        "remote-add" | "remote-rename" | "remote-set-url" | "remote-remove" => Err("remote"),
+        "remote-add" | "remote-rename" | "remote-set-url" | "remote-remove" | "remote-set-head" | "branch-upstream" => Err("remote"),
+        // A branch or tag deleted on the remote stays deleted there.
+        "push-delete" => Err("pushed-out"),
         "worktree-add" | "worktree-remove" | "worktree-prune" | "worktree-lock" | "worktree-unlock" | "worktree-repair" => Err("worktree"),
         _ => Err("unsupported"),
     }

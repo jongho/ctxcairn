@@ -327,7 +327,7 @@ fn remote_urls(git: &Git) -> Vec<String> {
 /// `held`: the caller holds `session.writing`. Otherwise it is taken here only around reading and recording the
 /// index (`git write-tree` writes the index, so it would race staging for `index.lock`), not while the network is
 /// waited on — a fetch must not keep staging waiting.
-fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool, held: bool) -> Api<Value> {
+pub(crate) fn network(session: &Session, kind: &str, args: &[&str], irreversible: bool, held: bool) -> Api<Value> {
     let git = runner(session)?;
     let job = Job::claim(session)?;
     let cancel = job.cancel.clone();

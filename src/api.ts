@@ -253,6 +253,12 @@ export const api = {
   /** `push` with an empty `url`: the separate push address goes. A `***@` left in `url` keeps the hidden user info. */
   remoteSetUrl: (session: number, name: string, url: string, push: boolean) => rpc<OpResult>("remote_set_url", { session, name, url, push }),
   remoteRemove: (session: number, name: string) => rpc<OpResult>("remote_remove", { session, name }),
+  /** Points `<remote>/HEAD` at the default branch the server names now. */
+  remoteSetHead: (session: number, name: string) => rpc<OpResult>("remote_set_head", { session, name }),
+  /** `upstream` as `origin/main`, or null to stop tracking. */
+  branchSetUpstream: (session: number, branch: string, upstream: string | null) => rpc<OpResult>("branch_set_upstream", { session, branch, upstream }),
+  remoteRefDelete: (session: number, remote: string, name: string, tag: boolean) => rpc<OpResult>("remote_ref_delete", { session, remote, name, tag }),
+  pushTo: (session: number, remote: string, name: string, tag: boolean, upstream: boolean) => rpc<OpResult>("push_to", { session, remote, name, tag, upstream }),
   pull: (session: number, mode: "merge" | "rebase" | null) => rpc<OpResult>("pull", { session, mode }),
   /** One Auto Pull round: quiet fetch, then fast-forward if nothing here is in the way. `unsaved` lists files with unsaved edits. */
   autoPull: (session: number, unsaved: string[]) => rpc<AutoPullResult>("auto_pull", { session, unsaved }),

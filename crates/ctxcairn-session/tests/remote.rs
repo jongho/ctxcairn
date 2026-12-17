@@ -408,3 +408,47 @@ fn remotes_are_listed_added_renamed_readdressed_and_removed_none_undoably() {
         assert_eq!(entry["reason"], "remote", "{entry}");
     }
 }
+
+#[test]
+fn branches_and_tags_go_to_a_chosen_remote_track_it_and_leave_it_again() {
+    let repo = open("remotes-refs");
+    let on_remote = |full: &str| {
+        let out = std::process::Command::new("git").arg("-C").arg(&repo.remote).args(["show-ref", "--verify", "-q", full]).status().unwrap();
+        out.success()
+    };
+    repo.call("branch_create", json!({ "name": "side", "at": null, "switch": false })).unwrap();
+    repo.call("push_to", json!({ "remote": "origin", "name": "side", "upstream": true })).unwrap();
+    assert!(on_remote("refs/heads/side"));
+    let list = repo.call("branches", json!({})).unwrap();
+    assert_eq!(repo.branch(&list, "side")["upstream"], "origin/side");
+
+    repo.call("branch_set_upstream", json!({ "branch": "side", "upstream": null })).unwrap();
+    let list = repo.call("branches", json!({})).unwrap();
+    assert_eq!(repo.branch(&list, "side")["upstream"], Value::Null);
+    repo.call("branch_set_upstream", json!({ "branch": "side", "upstream": "origin/side" })).unwrap();
+    let list = repo.call("branches", json!({})).unwrap();
+    assert_eq!(repo.branch(&list, "side")["upstream"], "origin/side");
+
+    repo.fixture.git(&["tag", "v9"]);
+    repo.call("push_to", json!({ "remote": "origin", "name": "v9", "tag": true })).unwrap();
+    assert!(on_remote("refs/tags/v9"));
+    repo.call("remote_ref_delete", json!({ "remote": "origin", "name": "v9", "tag": true })).unwrap();
+    assert!(!on_remote("refs/tags/v9"));
+    repo.call("remote_ref_delete", json!({ "remote": "origin", "name": "side" })).unwrap();
+    assert!(!on_remote("refs/heads/side"));
+
+    repo.call("remote_set_head", json!({ "name": "origin" })).unwrap();
+    let list = repo.call("remote_list", json!({})).unwrap();
+    assert!(list["remotes"][0]["head"].is_string(), "{list}");
+
+    assert_eq!(repo.call("push_to", json!({ "remote": "-x", "name": "side" })).unwrap_err().code, "bad-request");
+    assert_eq!(repo.call("remote_ref_delete", json!({ "remote": "origin", "name": "a..b" })).unwrap_err().code, "bad-request");
+    let history = repo.call("op_history", json!({})).unwrap();
+    for entry in history["entries"].as_array().unwrap() {
+        match entry["kind"].as_str().unwrap() {
+            "push-delete" | "push" => assert_eq!(entry["reason"], "pushed-out", "{entry}"),
+            "branch-upstream" | "remote-set-head" => assert_eq!(entry["reason"], "remote", "{entry}"),
+            _ => {}
+        }
+    }
+}
