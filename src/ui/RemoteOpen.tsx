@@ -22,6 +22,20 @@ const PROTOCOLS: Record<string, MessageKey> = {
   git: "protocol.git",
 };
 
+/// The protocol beside a recent address, so `git@host:…` reads as SSH and `http://` stands out as unencrypted.
+export function RecentProtocol(props: { url: string }) {
+  const p = () => describeUrl(props.url)?.protocol;
+  return (
+    <Show when={p() && p() !== "local" ? p() : undefined}>
+      {(name) => (
+        <span class="rb" classList={{ warn: name() === "http" }}>
+          {t(PROTOCOLS[name()])}
+        </span>
+      )}
+    </Show>
+  );
+}
+
 /// Why an address didn't open, in words the user can act on. `clone`: cloning may still work.
 function failure(e: unknown): { text: string; clone: boolean } {
   const err = e as { code?: string; message?: string };
@@ -126,7 +140,8 @@ export default function RemoteOpen(props: {
             <For each={settings.recentRemotes.slice(0, 6)}>
               {(r) => (
                 <button type="button" class="link mono" onClick={() => setUrl(r)} onDblClick={() => (setUrl(r), void go())}>
-                  ☁ {r.replace(/^[a-z]+:\/\//i, "")}
+                  ☁ {r}
+                  <RecentProtocol url={r} />
                 </button>
               )}
             </For>
