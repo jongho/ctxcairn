@@ -498,7 +498,8 @@ export default function App() {
   /// Rereads the worktree list. Only on opening and when the worktrees change — each other worktree costs a `git status`.
   async function refreshWorktrees() {
     const s = summary();
-    if (!s || s.kind === "folder") return setWorktrees([]);
+    // A browsed remote's copy is the app's own cache, not a worktree of the user's.
+    if (!s || s.kind === "folder" || s.browse) return setWorktrees([]);
     try {
       const list = await api.worktrees(s.session);
       if (summary()?.session === s.session) setWorktrees(list);
@@ -523,6 +524,11 @@ export default function App() {
       if (repo) void becameRepo(s.path);
       // The folder watch reports files coming and going, not edits: open tabs are read again here, on coming back.
       else setWorkRev((r) => r + 1);
+      return;
+    }
+    // A remote being browsed has no working folder to read, and no branch to change.
+    if (s.browse) {
+      batch(() => (setWork(undefined), setWorkPending(false), setBranches(undefined)));
       return;
     }
     // Answers that come after another repository was opened belong to the one left; they change nothing now.
@@ -2590,6 +2596,8 @@ export default function App() {
           <>
             {/* Switching modes hides screens instead of removing them. The selected commit, scroll, and text being edited stay. */}
             <div class="mode-pane" classList={{ hidden: settings.mode !== "edit" }}>
+              {/* A remote being browsed has no folder to list or edit: the edit screen isn't made for it at all. */}
+              <Show when={!browsing()}>
               <EditMode
                 session={sessionId()!}
                 repo={repoName()!}
@@ -2613,6 +2621,7 @@ export default function App() {
                 menu={openMenu}
                 handle={(h) => (edit = h)}
               />
+              </Show>
             </div>
             <div class="mode-pane" classList={{ hidden: settings.mode !== "git" }}>
             <Show
