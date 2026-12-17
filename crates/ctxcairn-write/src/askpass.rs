@@ -7,7 +7,8 @@
 //!
 //! Guarantees
 //! - Passwords are kept **in memory only**. Never written to disk or logged. Gone when the app quits
-//! - Only those marked "remember" are held. Otherwise the dialog appears every time
+//! - Only those marked "remember" are held. Otherwise the app asks again next time — unless git's own credential
+//!   helper (`credential.helper`), which git hands every password that worked, saved it. That is git's, not the app's
 //! - The broker listens only on this machine (127.0.0.1) and answers only helpers that know the app's token
 
 use std::collections::HashMap;
@@ -109,6 +110,10 @@ struct Inner {
     /// Credentials used in each operation — ones auto-answered from memory and ones just collected and remembered.
     /// If authentication fails they were wrong, so these are forgotten.
     used: Mutex<HashMap<Op, Vec<Key>>>,
+    /// The sites each operation is for (see [`site`]), when known. Remembered answers go only to questions about them:
+    /// a program the operation runs (a hook) inherits the token, and must not get what was remembered for another host
+    /// by asking about it. Asked about anything else, the dialog shows, naming what is asked for.
+    sites: Mutex<HashMap<Op, Vec<String>>>,
     on_prompt: Box<dyn Fn(Prompt) + Send + Sync>,
 }
 
@@ -136,6 +141,7 @@ impl Broker {
             memory: Mutex::new(HashMap::new()),
             one_shot: Mutex::new(HashMap::new()),
             used: Mutex::new(HashMap::new()),
+            sites: Mutex::new(HashMap::new()),
             on_prompt: Box::new(on_prompt),
         });
         let serving = inner.clone();
@@ -224,9 +230,22 @@ impl Broker {
 
     /// Called when a remote operation starts. Its git commands carry [`op_env`](Self::op_env) with the number returned;
     /// end it with [`end`](Self::end).
+    ///
+    /// Remembered answers go to any question it asks. Prefer [`begin_for`](Self::begin_for) when the remote URLs are known.
     pub fn begin(&self) -> Op {
         let op = self.inner.next_op.fetch_add(1, Ordering::SeqCst);
         lock(&self.inner.used).insert(op, Vec::new());
+        op
+    }
+
+    /// [`begin`](Self::begin) for an operation with the remotes at `urls`: remembered answers go only to questions
+    /// about those hosts (and, for an SSH remote, to key passphrases).
+    pub fn begin_for(&self, urls: &[String]) -> Op {
+        let op = self.begin();
+        let mut sites: Vec<String> = urls.iter().filter_map(|u| site(u)).collect();
+        sites.sort();
+        sites.dedup();
+        lock(&self.inner.sites).insert(op, sites);
         op
     }
 
@@ -242,6 +261,49 @@ impl Broker {
     /// Operation `op` is over: what it used is no longer tracked. Call after [`forget_used`](Self::forget_used), if at all.
     pub fn end(&self, op: Op) {
         lock(&self.inner.used).remove(&op);
+        lock(&self.inner.sites).remove(&op);
+    }
+}
+
+/// What a remote URL lets remembered answers go to: `https://host[:port]` for HTTP(S), `ssh:host` for SSH (either
+/// `ssh://user@host:port/path` or `user@host:path`). None for a local path, which asks for nothing.
+fn site(url: &str) -> Option<String> {
+    if let Some(i) = url.find("://") {
+        let scheme = url[..i].to_ascii_lowercase();
+        let rest = &url[i + 3..];
+        let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
+        let host_port = authority.rsplit('@').next().unwrap_or_default().to_ascii_lowercase();
+        return match scheme.as_str() {
+            "http" | "https" => Some(format!("{scheme}://{host_port}")),
+            "ssh" | "git+ssh" | "ssh+git" => {
+                let host = host_port.strip_prefix('[').and_then(|h| h.split(']').next()).unwrap_or_else(|| host_port.split(':').next().unwrap_or_default());
+                Some(format!("ssh:{host}"))
+            }
+            _ => None,
+        };
+    }
+    // scp-like `user@host:path`: a colon before any slash.
+    let colon = url.find(':')?;
+    if url[..colon].contains('/') {
+        return None;
+    }
+    let host = url[..colon].rsplit('@').next().unwrap_or_default().to_ascii_lowercase();
+    (!host.is_empty()).then(|| format!("ssh:{host}"))
+}
+
+/// Whether a remembered answer to a question of `kind` about `target` may go to an operation for `sites`.
+fn permitted(sites: &[String], kind: Kind, target: &str) -> bool {
+    match kind {
+        Kind::Passphrase => sites.iter().any(|s| s.starts_with("ssh:")),
+        _ if target.contains("://") => {
+            let target = target.to_ascii_lowercase();
+            sites.iter().any(|s| of_site(s, &target))
+        }
+        // "user@host" from ssh.
+        _ => {
+            let host = target.rsplit('@').next().unwrap_or_default().to_ascii_lowercase();
+            sites.iter().any(|s| s.strip_prefix("ssh:") == Some(host.as_str()))
+        }
     }
 }
 
@@ -338,7 +400,9 @@ fn resolve(inner: &Inner, op: Op, text: &str, quiet: bool) -> Option<String> {
     {
         return Some(password);
     }
+    let may_remember = lock(&inner.sites).get(&op).is_none_or(|sites| permitted(sites, kind, &target));
     if matches!(kind, Kind::Username | Kind::Password | Kind::Passphrase)
+        && may_remember
         && let Some((found, saved)) = {
             // Remembered under the name as typed; the prompt may carry it percent-encoded, as above.
             let memory = lock(&inner.memory);
@@ -514,6 +578,26 @@ mod tests {
         assert!(of_site("https://git.example.test", "https://git.example.test:8443/x"));
         assert!(!of_site("https://git.example.test", "https://git.example.testing.example/x"));
         assert!(!of_site("https://git.example", "https://git.example.test"));
+    }
+
+    #[test]
+    fn remotes_are_reduced_to_the_hosts_answers_may_go_to() {
+        assert_eq!(site("https://hana@Git.Example.test:8443/x.git").as_deref(), Some("https://git.example.test:8443"));
+        assert_eq!(site("ssh://git@host.test:2222/x.git").as_deref(), Some("ssh:host.test"));
+        assert_eq!(site("git@host.test:hana/x.git").as_deref(), Some("ssh:host.test"));
+        assert_eq!(site("/srv/git/x.git"), None);
+        assert_eq!(site("./x:y"), None);
+
+        let https = vec!["https://git.example.test".to_owned()];
+        assert!(permitted(&https, Kind::Password, "https://git.example.test/hana/x.git"));
+        assert!(!permitted(&https, Kind::Password, "https://other.example.test"));
+        assert!(!permitted(&https, Kind::Password, "https://git.example.testing.example"));
+        assert!(!permitted(&https, Kind::Passphrase, "/home/hana/.ssh/id_ed25519"));
+        assert!(!permitted(&https, Kind::Password, "hana@git.example.test"));
+        let ssh = vec!["ssh:host.test".to_owned()];
+        assert!(permitted(&ssh, Kind::Passphrase, "/home/hana/.ssh/id_ed25519"));
+        assert!(permitted(&ssh, Kind::Password, "hana@host.test"));
+        assert!(!permitted(&ssh, Kind::Password, "hana@other.test"));
     }
 
     #[test]

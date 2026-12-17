@@ -224,7 +224,12 @@ fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
     let mut op = None;
     let envs = match (manager.broker.as_ref(), std::env::current_exe()) {
         (Some(broker), Ok(exe)) => {
-            let id = broker.begin();
+            // Remembered answers go only to the host cloned from, as git sees it (`url.<base>.insteadOf` applied).
+            let mut urls = vec![url.to_owned()];
+            if let Ok(out) = Git::new(&parent_dir).run(&["ls-remote", "--get-url", "--", url], None) {
+                urls.push(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+            }
+            let id = broker.begin_for(&urls);
             op = Some(id);
             let mut envs = broker.env(&manager.helper_or(exe));
             let (key, value) = ctxcairn_write::askpass::Broker::op_env(id);

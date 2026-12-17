@@ -66,6 +66,19 @@ fn pinned_config(command: &mut Command) -> &mut Command {
     command
 }
 
+/// Environment for git run in a repository the user didn't open — one found inside the folder that is open. Its own
+/// config can name a program git runs on its own (`core.fsmonitor`, run by merely listing files), so that is turned
+/// off. Config given this way (`GIT_CONFIG_COUNT`, git 2.31+) wins over the repository's; it is added after any the
+/// app was started with, which stay.
+pub fn foreign_repo_envs() -> Vec<(String, String)> {
+    let n: usize = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    vec![
+        ("GIT_CONFIG_COUNT".to_owned(), (n + 1).to_string()),
+        (format!("GIT_CONFIG_KEY_{n}"), "core.fsmonitor".to_owned()),
+        (format!("GIT_CONFIG_VALUE_{n}"), "false".to_owned()),
+    ]
+}
+
 #[derive(Debug, Clone)]
 pub struct Git {
     program: PathBuf,

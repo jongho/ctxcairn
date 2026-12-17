@@ -1134,6 +1134,23 @@ fn repositories_inside_are_searched_only_when_asked_and_never_replaced_in() {
     assert_eq!(r.call("nested_file_names", json!({ "repo": "tools" })).unwrap_err().code, "not-found");
 }
 
+#[cfg(unix)]
+#[test]
+fn listing_a_repository_inside_runs_none_of_its_programs() {
+    let r = open("e-nested-fsmonitor");
+    let root = r.fixture.dir.clone();
+    std::fs::create_dir_all(root.join("inner")).unwrap();
+    std::fs::write(root.join("inner/a.txt"), "needle\n").unwrap();
+    git_in(&root.join("inner"), &["init", "-q"]);
+    let ran = root.with_extension("fsmonitor-ran");
+    let _ = std::fs::remove_file(&ran);
+    git_in(&root.join("inner"), &["config", "core.fsmonitor", &format!("touch '{}'; false #", ran.display())]);
+
+    r.call("nested_file_names", json!({ "repo": "inner" })).unwrap();
+    r.call("find_in_files", json!({ "query": "needle", "nested": true })).unwrap();
+    assert!(!ran.exists(), "the inner repository's core.fsmonitor ran");
+}
+
 #[test]
 fn crlf_gitignore_blank_line_does_not_mark_all_nested_repos_ignored() {
     let r = open("e-nested-crlf-ignore");

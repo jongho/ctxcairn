@@ -175,3 +175,28 @@ fn a_helper_outside_any_operation_is_not_answered_even_from_memory() {
     }
     assert_eq!(seen.lock().unwrap().len(), 1, "no dialog for them either");
 }
+
+#[test]
+fn an_operation_for_one_host_gets_nothing_remembered_for_another() {
+    let (b, seen) = broker(|p| {
+        (p.kind == Kind::Username).then(|| Answer { value: "test-user".into(), password: Some("other-pass".into()), remember: true })
+    });
+    // Remembered while working with the other host.
+    fill(&git_with(&b), "other.example.test").unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    // An operation for this host (a hook it runs, say) asking about the other one gets a dialog, not the answer.
+    let op = b.begin_for(&["https://this.example.test/x.git".to_owned()]);
+    let (key, value) = Broker::op_env(op);
+    let git = Git::new(std::env::temp_dir()).with_envs(b.env(&helper())).with_env(key, value);
+    fill(&git, "other.example.test").unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 2, "asked again rather than answered from memory");
+
+    // An operation for the other host is answered from memory.
+    let op = b.begin_for(&["https://other.example.test/x.git".to_owned()]);
+    let (key, value) = Broker::op_env(op);
+    let git = Git::new(std::env::temp_dir()).with_envs(b.env(&helper())).with_env(key, value);
+    let filled = fill(&git, "other.example.test").unwrap();
+    assert!(filled.contains("password=other-pass\n"), "{filled}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}

@@ -145,3 +145,20 @@ fn a_patch_that_does_not_apply_leaves_nothing_behind() {
     assert!(!r.fixture.dir.join(".git/rebase-apply").exists(), "git am was aborted");
     assert!(r.fixture.git_text(&["status", "--porcelain"]).is_empty());
 }
+
+#[test]
+fn a_patch_of_one_file_holds_that_file_alone_in_the_form_git_applies() {
+    let r = open("patch-literal");
+    // `diff.noprefix` would write `diff --git x x`, which `git apply` can't place without `-p0`.
+    r.fixture.git(&["config", "diff.noprefix", "true"]);
+    r.write("a[1].txt", b"bracket\n");
+    r.write("a1.txt", b"plain\n");
+    r.fixture.git(&["add", "--", ":(literal)a[1].txt", "a1.txt"]);
+    r.write("a[1].txt", b"bracket changed\n");
+    r.write("a1.txt", b"plain changed\n");
+
+    let made = r.call("patch_text", json!({ "of": { "kind": "work", "staged": false, "paths": ["a[1].txt"] } })).unwrap();
+    let text = made["text"].as_str().unwrap();
+    assert!(text.starts_with("diff --git a/a[1].txt b/a[1].txt"), "{text}");
+    assert!(!text.contains("a1.txt"), "{text}");
+}
