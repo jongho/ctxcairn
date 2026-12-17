@@ -6529,4 +6529,10 @@ button.remote-recent-row:focus-visible { outline: 2px solid var(--accent); outli
 .browse-row.on { background: var(--selected); }
 .browse-caret { width: 10px; display: inline-block; opacity: 0.6; }
 .browse-view { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* A document's code and its rendered view, one above the other or side by side, as edit mode lays them out. */
+.browse-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.browse-stage.split { flex-direction: row; }
+.browse-stage.split > * { flex: 1 1 0; min-width: 0; }
+.browse-stage.split > .md-body { border-left: 1px solid var(--border); }
+.browse-doc-error { margin: 16px; }
 .browse-empty { margin: 24px; }

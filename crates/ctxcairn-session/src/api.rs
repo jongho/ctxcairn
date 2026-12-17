@@ -201,7 +201,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
                 }
                 _ => false,
             },
-            "file_open" | "file_lines" | "file_tokens" | "file_search" => {
+            "file_open" | "md_render_at" | "file_lines" | "file_tokens" | "file_search" => {
                 let file = input.get("file").unwrap_or(&input);
                 match (file.get("commit").and_then(Value::as_str), file.get("path").and_then(Value::as_str)) {
                     (Some(commit), Some(path)) => crate::browse::ensure_file(s, commit, path)?,
@@ -233,6 +233,7 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "file_diff" => file_diff(s, args(input)?),
         "diff_tokens" => diff_tokens(s, args(input)?),
         "file_open" => file_open(&s.viewer(), args(input)?),
+        "md_render_at" => md_render_at(&s.viewer(), args(input)?),
         "file_lines" => file_lines(&s.viewer(), args(input)?),
         "file_tokens" => file_tokens(&s.viewer(), args(input)?),
         "file_search" => file_search(&s.viewer(), args(input)?),
@@ -979,6 +980,18 @@ fn with_file<T>(v: &Viewer, key: &FileKey, f: impl FnOnce(&mut OpenFile) -> Api<
 #[derive(Deserialize)]
 pub(crate) struct FileIn {
     file: FileKey,
+}
+
+/// Renders a Markdown or HTML file as kept in a commit, for the preview of a file that isn't in a working folder.
+pub(crate) fn md_render_at(v: &Viewer, input: FileIn) -> Api<Value> {
+    if input.file.commit.is_none() {
+        return Err(ApiError::new("bad-request", "a commit is needed; a working-folder file is rendered with md_render"));
+    }
+    with_file(v, &input.file, |open| match open.kind {
+        Kind::Text => crate::edit::md_render_text(&open.key.path, &open.text, open.size),
+        Kind::TooLarge => Err(ApiError::new("too-large", format!("too large to preview ({} bytes)", open.size))),
+        _ => Err(ApiError::new("not-text", "not a text file")),
+    })
 }
 
 pub(crate) fn file_open(v: &Viewer, input: FileIn) -> Api<Value> {

@@ -28,7 +28,7 @@ use crate::session::{Manager, Session};
 /// What a browsing session may be asked: reads only. Everything else is turned away as view only.
 pub(crate) const READS: &[&str] = &[
     "summary", "browse_fetch", "tree_list", "set_view", "graph_rows", "search", "locate", "commit_detail", "merge_base", "fork",
-    "commit_files", "file_diff", "diff_tokens", "file_open", "file_lines", "file_tokens", "file_search", "status", "branches",
+    "commit_files", "file_diff", "diff_tokens", "file_open", "md_render_at", "file_lines", "file_tokens", "file_search", "status", "branches",
     "worktrees", "remote_list", "cancel_job", "op_history",
 ];
 

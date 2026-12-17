@@ -657,6 +657,22 @@ pub struct TextIn {
     html: bool,
 }
 
+/// Renders the text of a file kept in a commit (a remote repository being browsed has no working folder), chosen by
+/// its name as `md_render` does. There is no saved file to compare with, so the token is empty.
+pub(crate) fn md_render_text(path: &str, text: &str, size: u64) -> Api<Value> {
+    if size > MAX_MD_BYTES {
+        return Err(ApiError::new("too-large", format!("too large to preview ({size} bytes)")));
+    }
+    let rendered = if htmldoc::is_html(path) { htmldoc::render(text) } else { markdown::render(text) };
+    json(MdRendered {
+        html: rendered.html,
+        headings: rendered.headings.into_iter().map(|h| MdHeading { level: h.level, text: h.text, id: h.id }).collect(),
+        links: rendered.links,
+        token: String::new(),
+        format: None,
+    })
+}
+
 /// Renders not-yet-saved Markdown or HTML (when edit and preview are side by side).
 pub fn md_preview(input: TextIn) -> Api<Value> {
     if input.text.len() as u64 > MAX_MD_BYTES {

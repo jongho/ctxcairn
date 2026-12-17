@@ -2,7 +2,8 @@
 // then. Registering, removing, and the rest are in the Manage window.
 
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { t } from "../i18n";
+import { type MessageKey, t } from "../i18n";
+import { describeUrl, type HostKind, remoteKey, remoteName } from "../remoteUrl";
 import { composing } from "../ime";
 import { type RepoEntry, settings } from "../settings";
 import { shortcutKey } from "../shortcuts";
@@ -14,9 +15,29 @@ import ShortPath from "./ShortPath";
 import { askFolder, badges, entryFor, entryKind, entryRowBadges, fuzzy, loadBadges, nameOf } from "./repoStore";
 
 interface Item {
+  /** A repository or folder; for a remote, a stand-in holding its address and name. */
   entry: RepoEntry;
+  /** A remote repository's address: it opens to browse instead. */
+  remote?: string;
   /** Heading of the section it starts, if it starts one. */
   section?: string;
+}
+
+const HOSTS: Record<HostKind, MessageKey> = {
+  github: "host.github",
+  gitlab: "host.gitlab",
+  bitbucket: "host.bitbucket",
+  forgejo: "host.forgejo",
+  git: "host.git",
+};
+
+/// A remote row's badges, as the Manage window's Remotes rows show them: the server's kind and how it is reached.
+function remoteBadges(url: string): { text: string; tone?: string; title?: string }[] {
+  const about = describeUrl(url);
+  if (!about || about.protocol === "local") return [];
+  const out: { text: string; tone?: string; title?: string }[] = [{ text: t(HOSTS[about.kind]) }, { text: t(`protocol.${about.protocol}` as MessageKey) }];
+  if (about.protocol === "http") out.push({ text: t("manage.remoteInsecure"), tone: "warn", title: t("manage.remoteInsecureTip") });
+  return out;
 }
 
 export default function OpenRepo(props: {
@@ -28,8 +49,8 @@ export default function OpenRepo(props: {
   onOpenFolder: (path: string) => void;
   /** The Manage window's Folders section, on `path` when given, or starting one of its ways to add. */
   onManage: (path?: string, start?: ManageStart) => void;
-  /** Opens the Open Remote window: browsing a remote repository without cloning it. */
-  onOpenRemote: () => void;
+  /** Opens the Open Remote window: browsing a remote repository without cloning it. With an address, opens that. */
+  onOpenRemote: (url?: string) => void;
   onNewFolder: () => void;
   onClose: () => void;
 }) {
@@ -60,18 +81,26 @@ export default function OpenRepo(props: {
     folderButton.focus();
   }
 
-  /// Unfiltered: recent entries in order, deduplicated.
+  /// Unfiltered: recent repositories, folders, and remotes, most recently opened first, deduplicated. Entries opened
+  /// before times were kept have none: they follow, repositories before remotes, each list in its own order.
   const all = createMemo<Item[]>(() => {
     const seen = new Set<string>();
-    const out: Item[] = [];
-    let first = true;
+    const out: (Item & { at: number; order: number })[] = [];
     for (const path of settings.recentRepos) {
       if (seen.has(path)) continue;
       seen.add(path);
-      out.push({ entry: entryFor(path), section: first ? t("open.recent") : undefined });
-      first = false;
+      out.push({ entry: entryFor(path), at: settings.recentAt[`r:${path}`] ?? 0, order: out.length });
     }
-    return out;
+    for (const url of settings.recentRemotes) {
+      out.push({
+        entry: { path: url, name: remoteName(url), group: "", favorite: false },
+        remote: url,
+        at: settings.recentAt[`u:${remoteKey(url)}`] ?? 0,
+        order: out.length,
+      });
+    }
+    out.sort((a, b) => b.at - a.at || a.order - b.order);
+    return out.map(({ entry, remote }, i) => ({ entry, remote, section: i === 0 ? t("open.recent") : undefined }));
   });
 
   const items = createMemo<Item[]>(() => {
@@ -93,6 +122,7 @@ export default function OpenRepo(props: {
 
   function pick(item: Item | undefined) {
     if (!item) return;
+    if (item.remote) return props.onOpenRemote(item.remote);
     if (badges()[item.entry.path]?.problem === "missing") return void setGone(item.entry.path);
     if (item.entry.path === props.home) return props.onClose();
     props.onOpen(item.entry.lastWorktree ?? item.entry.path);
@@ -236,10 +266,10 @@ export default function OpenRepo(props: {
         >
           <For each={items()}>
             {(item, i) => {
-              const badge = () => badges()[item.entry.path];
-              const current = () => item.entry.path === props.home;
+              const badge = () => (item.remote ? undefined : badges()[item.entry.path]);
+              const current = () => !item.remote && item.entry.path === props.home;
               const kind = () => entryKind(item.entry, badge());
-              const rowBadges = () => entryRowBadges(item.entry, badge(), { current: current() });
+              const rowBadges = () => (item.remote ? remoteBadges(item.remote) : entryRowBadges(item.entry, badge(), { current: current() }));
               const displayPath = () => item.entry.lastWorktree ?? item.entry.path;
               return (
                 <>
@@ -263,7 +293,7 @@ export default function OpenRepo(props: {
                       classList={{ "wt-icon": !!item.entry.lastWorktree, "folder-icon": !item.entry.lastWorktree && kind() === "folder" }}
                       aria-hidden="true"
                     >
-                      <Icon name={item.entry.lastWorktree ? "branch" : "repo"} size={14} />
+                      <Icon name={item.remote ? "cloud" : item.entry.lastWorktree ? "branch" : "repo"} size={14} />
                     </span>
                     <div class="repo-body">
                       <div class="repo-top">
