@@ -33,7 +33,7 @@ import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine 
 import { fuzzy } from "./repoStore";
 import { followCursor } from "./followCursor";
 import { modal } from "./dialogFocus";
-import { drawDiagrams, toggleDiagramCode } from "./mermaid";
+import { drawDiagrams, hiddenFromFind, keepDiagrams, toggleDiagramCode } from "./mermaid";
 
 const ROW_H = 22;
 const AUTOSAVE_MS = 1500;
@@ -1672,7 +1672,10 @@ export default function EditMode(props: Props) {
       const hit = findFolded(text.slice(from), query);
       return hit && [hit[0] + from, hit[1] + from];
     };
-    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    // Not inside a drawn diagram, nor the code it stands for (see `hiddenFromFind`).
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => (hiddenFromFind(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
     const nodes: Text[] = [];
     while (walker.nextNode()) nodes.push(walker.currentNode as Text);
     let count = 0;
@@ -1784,11 +1787,18 @@ export default function EditMode(props: Props) {
   /// Inserts the rendered HTML and fills in images from the repository. The core has already turned internet images into text.
   function fill(box: HTMLDivElement | undefined, html: string | undefined, from: string) {
     if (!box) return;
+    // The same file again (the preview while typing): its diagrams stay where they were until redrawn.
+    const kept = box.dataset.from === from ? keepDiagrams(box) : [];
+    box.dataset.from = from;
     box.innerHTML = html ?? "";
     for (const pre of box.querySelectorAll<HTMLPreElement>("pre.md-code")) addCopyButton(pre);
     if (box.querySelector('pre.md-code[data-lang="mermaid" i]')) {
-      // Diagrams change the height of what is below them: remeasure the scroll-sync positions as each is drawn.
-      void drawDiagrams(box, () => box === previewBox && sync.invalidate());
+      // Diagrams change the height of what is below them: remeasure the scroll-sync positions as each is drawn, and
+      // mark matches again, as the code a diagram replaces is no longer searched.
+      void drawDiagrams(box, kept, () => {
+        if (box === previewBox) sync.invalidate();
+        if (box === viewBox() && mdFindOpen()) runMdFind(false);
+      });
     }
     if (box === previewBox) sync.invalidate();
     // Inserting new text removes match marks. If the find box is open, search again.
@@ -1845,7 +1855,12 @@ export default function EditMode(props: Props) {
     const copy = (e.target as HTMLElement).closest<HTMLButtonElement>("button.md-code-copy");
     if (copy) return copyCode(copy);
     const toggle = (e.target as HTMLElement).closest<HTMLButtonElement>("button.md-code-toggle");
-    if (toggle) return toggleDiagramCode(toggle);
+    if (toggle) {
+      toggleDiagramCode(toggle);
+      // The code shown or hidden changes what find can match.
+      if (e.currentTarget === viewBox() && mdFindOpen()) runMdFind(false);
+      return;
+    }
     const anchor = (e.target as HTMLElement).closest<HTMLElement>("a");
     if (!anchor) return;
     e.preventDefault();
