@@ -289,6 +289,28 @@ fn markdown_from_a_file_is_rendered_safely() {
 }
 
 #[test]
+fn markdown_in_a_commit_is_rendered_from_the_commit() {
+    let r = open("e-md-at");
+    r.put("docs/guide.md", "# 예전 제목\n\n<script>alert(1)</script>\n\n![그림](pic.png)\n".as_bytes());
+    r.put("page.html", "<h1>쪽</h1><script>alert(1)</script>".as_bytes());
+    r.fixture.git(&["add", "docs/guide.md", "page.html"]);
+    r.fixture.git(&["commit", "-q", "-m", "문서"]);
+    let head = r.fixture.git_text(&["rev-parse", "HEAD"]).trim().to_owned();
+    // The working folder changes afterwards: what is rendered is the commit's.
+    r.put("docs/guide.md", "# 새 제목\n".as_bytes());
+    let at = |path: &str| r.call("md_render_at", json!({ "file": { "commit": head, "path": path, "encoding": null } }));
+    let rendered = at("docs/guide.md").unwrap();
+    let html = rendered["html"].as_str().unwrap();
+    assert_eq!(rendered["headings"][0]["text"], "예전 제목");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(html.contains("<img class=\"md-image\" data-path=\"pic.png\""), "{html}");
+    let page = at("page.html").unwrap();
+    assert!(page["html"].as_str().unwrap().contains("쪽") && !page["html"].as_str().unwrap().contains("<script"));
+    assert!(at("docs/none.md").is_err());
+    assert_eq!(r.call("md_render_at", json!({ "file": { "commit": null, "path": "docs/guide.md", "encoding": null } })).unwrap_err().code, "bad-request");
+}
+
+#[test]
 fn html_files_are_rendered_as_a_clean_reading_view() {
     let r = open("e-html");
     let page = "<html><head><title>T</title><script>alert(1)</script></head>\n<body><h1 onclick=\"alert(2)\">안내</h1>\n<p># not a heading <a href=\"other.html\">다른 쪽</a></p></body></html>\n";

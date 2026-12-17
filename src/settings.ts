@@ -3,7 +3,7 @@
 import { createEffect, createRoot } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { Language } from "./i18n";
-import { cleanRemote, uniqueRemotes } from "./remoteUrl";
+import { cleanRemote, remoteKey, uniqueRemotes } from "./remoteUrl";
 
 export interface Settings {
   language: Language;
@@ -104,16 +104,19 @@ export interface Settings {
   recentRepos: string[];
   /** Remote repositories browsed lately (most recent first), without user info. */
   recentRemotes: string[];
+  /** When each recent entry was last opened (ms): `r:<path>` for a repository or folder, `u:<remoteKey>` for a
+   *  remote. The Open window interleaves the two lists by it. */
+  recentAt: Record<string, number>;
   /** Parent folders registered as a whole: the repositories found inside show under each. */
   repoRoots: RootEntry[];
-  /** Order of the registered list in the Manage window. `manual` is the list's own order. */
+  /** Order of the registered list in the Manage window. A saved `manual` (no longer offered) becomes `recent`. */
   repoSort: RepoSort;
   /** Order of the recent remotes in the Manage window. The list itself stays newest first. */
   remoteSort: RemoteSort;
 }
 
-export type RepoSort = "manual" | "recent" | "name";
-const REPO_SORTS: RepoSort[] = ["manual", "recent", "name"];
+export type RepoSort = "recent" | "name";
+const REPO_SORTS: RepoSort[] = ["recent", "name"];
 export type RemoteSort = "recent" | "name";
 const REMOTE_SORTS: RemoteSort[] = ["recent", "name"];
 
@@ -228,8 +231,9 @@ function load(): Settings {
     repos: [],
     recentRepos: [],
     recentRemotes: [],
+    recentAt: {},
     repoRoots: [],
-    repoSort: "manual",
+    repoSort: "recent",
     remoteSort: "recent",
   };
   try {
@@ -249,8 +253,14 @@ function load(): Settings {
     if (!Array.isArray(saved.foldedRefs)) saved.foldedRefs = [];
     if (!Array.isArray(saved.repoRoots)) saved.repoRoots = [];
     if (!Array.isArray(saved.recentRemotes)) saved.recentRemotes = [];
+    if (!saved.recentAt || typeof saved.recentAt !== "object" || Array.isArray(saved.recentAt)) saved.recentAt = {};
     // Lists kept before addresses were matched loosely may hold one repository twice (`…/repo` and `…/repo.git`).
     saved.recentRemotes = uniqueRemotes(saved.recentRemotes.filter((u: unknown): u is string => typeof u === "string").map(cleanRemote));
+    // Times only for entries still listed, so the record doesn't grow without end.
+    {
+      const listed = new Set([...(saved.recentRepos ?? []).map((p: string) => `r:${p}`), ...saved.recentRemotes.map((u: string) => `u:${remoteKey(u)}`)]);
+      saved.recentAt = Object.fromEntries(Object.entries(saved.recentAt).filter(([k, v]) => listed.has(k) && typeof v === "number"));
+    }
     if (!REPO_SORTS.includes(saved.repoSort)) saved.repoSort = defaults.repoSort;
     if (!REMOTE_SORTS.includes(saved.remoteSort)) saved.remoteSort = defaults.remoteSort;
     if (saved.dateFormat !== "locale") saved.dateFormat = "iso";

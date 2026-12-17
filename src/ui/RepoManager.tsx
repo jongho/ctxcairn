@@ -36,7 +36,6 @@ import {
   joinPath,
   knownNested,
   loadBadges,
-  moveEntry,
   nameOf,
   type NestedChild,
   registerRepo,
@@ -173,7 +172,6 @@ export default function RepoManager(props: Props) {
   const [loading, setLoading] = createSignal(new Set<string>());
   const [heads, setHeads] = createSignal<Record<string, string>>({});
   const [menu, setMenu] = createSignal<MenuRequest>();
-  const [dragging, setDragging] = createSignal("");
   /// What was just removed, with the way to put it back.
   const [removed, setRemoved] = createSignal<{ name: string; undo: () => void }>();
   /// A sheet over the list: what scanning a parent folder found, or the clone form.
@@ -1108,23 +1106,10 @@ export default function RepoManager(props: Props) {
           current: r().current,
           missing: r().missing,
           dim: r().kind === "submodule-missing",
-          over: dragging() !== "" && dragging() !== r().path && !!r().registered,
           "has-path": twoLine(),
         }}
         style={{ "padding-left": `${6 + r().depth * 18}px` }}
         title={r().remote?.url ?? r().url ?? displayPath()}
-        draggable={section() === "folders" && !!r().registered && settings.repoSort === "manual"}
-        onDragStart={(e) => {
-          setDragging(r().path);
-          e.dataTransfer?.setData("text/plain", r().path);
-        }}
-        onDragEnd={() => setDragging("")}
-        onDragOver={(e) => dragging() && r().registered && e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          if (r().registered) moveEntry(dragging(), r().path);
-          setDragging("");
-        }}
         onClick={() => (setAt(p.i), tree?.focus())}
         onDblClick={() => openRow(r())}
         onContextMenu={(e) => {
@@ -1285,7 +1270,6 @@ export default function RepoManager(props: Props) {
                 <label class="manage-sort">
                   <span class="dim">{t("manage.sort")}</span>
                   <select value={settings.repoSort} onChange={(e) => setSettings("repoSort", e.currentTarget.value as RepoSort)}>
-                    <option value="manual">{t("manage.sortManual")}</option>
                     <option value="recent">{t("manage.sortRecent")}</option>
                     <option value="name">{t("manage.sortName")}</option>
                   </select>
