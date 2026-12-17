@@ -152,3 +152,35 @@ fn clone_brings_a_repository_into_a_folder() {
     assert_eq!(dispatch(&manager, "repo_clone", json!({ "url": "--upload-pack=x", "dir": parent })).unwrap_err().code, "bad-request");
     let _ = std::fs::remove_dir_all(&parent);
 }
+
+#[test]
+fn remotes_are_gathered_by_server_and_a_connection_is_checked_without_asking() {
+    let fixture = support::Fixture::new("connections");
+    let bare = std::env::temp_dir().join(format!("ctxcairn-connections-{}.git", std::process::id()));
+    let _ = std::fs::remove_dir_all(&bare);
+    fixture.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    fixture.git(&["remote", "add", "here", bare.to_str().unwrap()]);
+    fixture.git(&["remote", "add", "hub", "https://me:secret@example.invalid/team/x.git"]);
+    fixture.git(&["remote", "set-url", "--push", "hub", "git@push.example.invalid:team/x.git"]);
+    let manager = Manager::new(|_| {});
+    let path = fixture.dir.to_str().unwrap();
+
+    let listed = dispatch(&manager, "repo_remotes", json!({ "paths": [path, "/no/such/folder"] })).unwrap();
+    assert!(!listed.to_string().contains("secret"), "{listed}");
+    let remotes = listed[0]["remotes"].as_array().unwrap();
+    let hub = remotes.iter().find(|r| r["name"] == "hub").unwrap();
+    assert_eq!(hub["site"], "https://example.invalid");
+    assert_eq!(hub["pushSite"], "ssh:push.example.invalid");
+    assert_eq!(hub["protocol"], "https");
+    let here = remotes.iter().find(|r| r["name"] == "here").unwrap();
+    assert_eq!(here["site"], Value::Null);
+    assert_eq!(listed[1]["remotes"], json!([]));
+
+    let ok = dispatch(&manager, "connection_check", json!({ "path": path, "remote": "here" })).unwrap();
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert!(ok["head"].is_string(), "{ok}");
+    let gone = dispatch(&manager, "connection_check", json!({ "path": path, "remote": "hub" })).unwrap();
+    assert_eq!(gone["status"], "unreachable", "{gone}");
+    assert!(!gone.to_string().contains("secret"), "{gone}");
+    let _ = std::fs::remove_dir_all(&bare);
+}
