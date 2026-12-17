@@ -3393,11 +3393,12 @@ button.tree-refresh.turning .icon {
   font-size: 8px;
 }
 
+/* The panel clips what overflows it, so the top keeps room for the search box's focus ring (2px outline, 1px offset). */
 .edit-find {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 0 6px 6px;
+  padding: 6px;
   overflow: hidden;
 }
 
