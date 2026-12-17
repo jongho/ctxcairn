@@ -1397,6 +1397,16 @@ export default function App() {
     },
     rename: (name: string, to: string) => void runOp((s) => api.branchRename(s, name, to)),
     combine: (name: string) => void combine(name),
+    pushTo: (remote: string, name: string, tag: boolean, upstream: boolean) =>
+      void runOp((s) => api.pushTo(s, remote, name, tag, upstream), "remote.push"),
+    setUpstream: (branch: string, upstream: string | null) => void runOp((s) => api.branchSetUpstream(s, branch, upstream)),
+    deleteOnRemote: (remote: string, name: string, tag: boolean) =>
+      setConfirming({
+        title: t("remoteRef.deleteTitle"),
+        body: t(tag ? "remoteRef.deleteTagBody" : "remoteRef.deleteBranchBody", { remote, name }),
+        ok: t("confirm.delete"),
+        run: () => void runOp((s) => api.remoteRefDelete(s, remote, name, tag), "remote.push"),
+      }),
     remove: (name: string) =>
       setConfirming({
         title: t("branch.deleteTitle"),
@@ -2736,7 +2746,25 @@ export default function App() {
                                   class="secondary small-button"
                                   title={pushTarget() ? t("remote.pushTo", { remote: pushTarget()! }) : t("remote.pushHint")}
                                   disabled={opBusy() || !w().branch}
-                                  onClick={() => void runOp((id) => api.push(id, pushTarget()), "remote.push")}
+                                  onClick={(e) => {
+                                    const remotes = branches()?.remotes ?? [];
+                                    // A first push with several remotes: which one is asked, the usual one first.
+                                    if (pushTarget() && remotes.length > 1) {
+                                      const box = e.currentTarget.getBoundingClientRect();
+                                      const order = [pushTarget()!, ...remotes.map((r) => r.name).filter((n) => n !== pushTarget())];
+                                      setMenu({
+                                        x: box.left,
+                                        y: box.bottom + 4,
+                                        items: [
+                                          { label: t("remote.pickPush"), disabled: true, run: () => {} },
+                                          null,
+                                          ...order.map((name) => ({ label: t("remote.pushTo", { remote: name }), run: () => void runOp((id) => api.push(id, name), "remote.push") })),
+                                        ],
+                                      });
+                                      return;
+                                    }
+                                    void runOp((id) => api.push(id, pushTarget()), "remote.push");
+                                  }}
                                 >
                                   {t("remote.push")}
                                 </button>

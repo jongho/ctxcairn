@@ -54,6 +54,9 @@ const KINDS: Record<string, MessageKey> = {
   "remote-rename": "opkind.remoteRename",
   "remote-set-url": "opkind.remoteSetUrl",
   "remote-remove": "opkind.remoteRemove",
+  "remote-set-head": "opkind.remoteSetHead",
+  "branch-upstream": "opkind.branchUpstream",
+  "push-delete": "opkind.pushDelete",
 };
 
 const REASONS: Record<string, MessageKey> = {

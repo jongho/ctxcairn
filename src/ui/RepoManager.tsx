@@ -16,6 +16,7 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { api, type BranchList, type ConnectionCheck, type OpResult, type RepoRemotes, type RemoteDetail, type RemoteDetails, type Summary, type WorktreeInfo } from "../api";
 import { fold as foldText } from "../fold";
+import { otherProtocol, webPage } from "../remoteUrl";
 import { formatNumber, formatTime, type MessageKey, t } from "../i18n";
 import { composing } from "../ime";
 import { type RepoSort, setSettings, settings } from "../settings";
@@ -205,7 +206,7 @@ const PROTOCOLS: Record<string, MessageKey> = {
 };
 const protocolName = (p: string) => (PROTOCOLS[p] ? t(PROTOCOLS[p]) : p);
 
-type RemoteSheet = { mode: "add" | "edit" | "rename" | "remove"; remote?: RemoteDetail };
+type RemoteSheet = { mode: "add" | "edit" | "rename" | "remove" | "auth"; remote?: RemoteDetail };
 
 export default function RepoManager(props: Props) {
   const [section, setSection] = createSignal<ManageSection>(props.section);
@@ -770,10 +771,21 @@ export default function RepoManager(props: Props) {
         if (url !== rm.url) ok = await props.runOp((s) => api.remoteSetUrl(s, rm.name, url, false));
         const push = rPushOn() ? rPushUrl().trim() : "";
         if (ok && push !== (rm.pushUrl ?? "")) ok = await props.runOp((s) => api.remoteSetUrl(s, rm.name, push, true));
+      } else if (m.mode === "auth") {
+        const rm = m.remote!;
+        const s = props.summary;
+        if (s) {
+          await api.authResetRemote(s.session, rm.name);
+          // The fetch makes git ask for a sign-in again.
+          void props.runOp((id) => api.fetchRemote(id, rm.name), "remote.fetch");
+        }
       } else {
         ok = await props.runOp((s) => api.remoteRemove(s, m.remote!.name));
         if (ok) setWantRemote("");
       }
+    } catch (e) {
+      ok = false;
+      props.onError(e);
     } finally {
       setRWorking(false);
     }
@@ -793,8 +805,24 @@ export default function RepoManager(props: Props) {
       ];
     }
     const rm = r.remote!;
-    return [
+    const other = otherProtocol(rm.url);
+    const web = webPage(rm.url);
+    const out: (MenuItem | null)[] = [
       { label: t("manage.remoteFetch", { name: rm.name }), run: () => void props.runOp((s) => api.fetchRemote(s, rm.name), "remote.fetch"), disabled: remoteBlocked() },
+      { label: t("manage.remoteSetHead"), run: () => void props.runOp((s) => api.remoteSetHead(s, rm.name), "manage.remoteSetHead"), disabled: remoteBlocked() },
+    ];
+    if (rm.protocol === "https" || rm.protocol === "http") out.push({ label: t("manage.remoteSwitchAccount"), run: () => beginRemote("auth", rm), disabled: remoteBlocked() });
+    if (web) out.push({ label: t("manage.remoteWeb"), run: () => void api.openUrl(web).catch(props.onError) });
+    out.push(null);
+    if (other) {
+      out.push({
+        label: other.to === "ssh" ? t("manage.remoteToSsh") : t("manage.remoteToHttps"),
+        run: () => void props.runOp((s) => api.remoteSetUrl(s, rm.name, other.url, false)),
+        disabled: remoteBlocked(),
+      });
+    }
+    return [
+      ...out,
       { label: t("manage.remoteEdit"), run: () => beginRemote("edit", rm), disabled: remoteBlocked() },
       { label: t("manage.remoteRename"), run: () => beginRemote("rename", rm), disabled: remoteBlocked() },
       { label: t("manage.remoteCopyUrl"), run: () => copyText(rm.url) },
@@ -1388,7 +1416,9 @@ export default function RepoManager(props: Props) {
                             ? t("manage.remoteRename").replace(/…$/, "")
                             : m().mode === "edit"
                               ? t("manage.remoteEdit").replace(/…$/, "")
-                              : t("manage.remoteRemoveTitle", { name: m().remote!.name })}
+                              : m().mode === "auth"
+                                ? t("manage.remoteAuthTitle", { name: m().remote!.name })
+                                : t("manage.remoteRemoveTitle", { name: m().remote!.name })}
                         {m().mode === "edit" || m().mode === "rename" ? ` · ${m().remote!.name}` : ""}
                       </h3>
                       <Show when={m().mode === "add" || m().mode === "rename"}>
@@ -1450,26 +1480,34 @@ export default function RepoManager(props: Props) {
                           <p>{t("manage.remoteRemoveTracking", { names: m().remote!.tracking.join(", ") })}</p>
                         </Show>
                       </Show>
-                      <p class="dim">{t("manage.remoteNoUndo")}</p>
+                      <Show when={m().mode === "auth"}>
+                        <p>{t("manage.remoteAuthBody", { host: m().remote!.url.replace(/^https?:\/\/(?:[^@/]+@)?/, "").split("/")[0] })}</p>
+                        <p>{t("manage.remoteAuthOthers")}</p>
+                      </Show>
+                      <Show when={m().mode !== "auth"}>
+                        <p class="dim">{t("manage.remoteNoUndo")}</p>
+                      </Show>
                       <div class="row manage-sheet-buttons">
                         <span class="spacer" />
                         <button
                           type="button"
                           class="secondary"
                           disabled={rWorking()}
-                          ref={(el) => m().mode === "remove" && queueMicrotask(() => el.focus())}
+                          ref={(el) => (m().mode === "remove" || m().mode === "auth") && queueMicrotask(() => el.focus())}
                           onClick={() => (setSheet(undefined), setRemoteSheet(undefined), tree?.focus())}
                         >
                           {t("remote.cancel")}
                         </button>
-                        <button type="submit" classList={{ danger: m().mode === "remove" }} disabled={!remoteReady()}>
+                        <button type="submit" classList={{ danger: m().mode === "remove" || m().mode === "auth" }} disabled={!remoteReady()}>
                           {m().mode === "add"
                             ? t("manage.remoteAddDo")
                             : m().mode === "rename"
                               ? t("manage.remoteRenameDo")
                               : m().mode === "edit"
                                 ? t("manage.remoteSave")
-                                : t("manage.remoteRemoveDo")}
+                                : m().mode === "auth"
+                                  ? t("manage.remoteAuthDo")
+                                  : t("manage.remoteRemoveDo")}
                         </button>
                       </div>
                     </form>
