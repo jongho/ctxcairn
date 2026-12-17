@@ -180,8 +180,30 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
     let session =
         manager.get(session).ok_or_else(|| ApiError::new("not-found", "the repository session is closed or does not exist"))?;
     let s = session.as_ref();
+    // A browsing copy fetches the file contents a read needs first. Nothing in it is changed.
+    if s.git.is_none() && crate::browse::session_url(s).is_some() {
+        if !crate::browse::READS.contains(&command) {
+            return Err(ApiError::new("read-only", "a remote repository being browsed is view only"));
+        }
+        match command {
+            "commit_files" | "file_diff" | "diff_tokens" => {
+                if let Some(id) = input.get("id").and_then(Value::as_str) {
+                    crate::browse::ensure_commit(s, id)?;
+                }
+            }
+            "file_open" | "file_lines" | "file_tokens" | "file_search" => {
+                let file = input.get("file").unwrap_or(&input);
+                if let (Some(commit), Some(path)) = (file.get("commit").and_then(Value::as_str), file.get("path").and_then(Value::as_str)) {
+                    crate::browse::ensure_file(s, commit, path)?;
+                }
+            }
+            _ => {}
+        }
+    }
     match command {
         "summary" => json(summary(s, &s.snapshot())),
+        "browse_fetch" => crate::browse::fetch(s, args(input)?),
+        "tree_list" => crate::browse::tree_list(s, args(input)?),
         "set_view" => set_view(s, args(input)?),
         "graph_rows" => graph_rows(s, args(input)?),
         "search" => search(s, args(input)?),
@@ -414,20 +436,23 @@ fn kind_name(kind: RefKind) -> &'static str {
     }
 }
 
-fn summary(session: &Session, snapshot: &Snapshot) -> Summary {
+pub(crate) fn summary(session: &Session, snapshot: &Snapshot) -> Summary {
     let history = &snapshot.pack.history;
     let t = history.timings;
+    let browse = crate::browse::session_url(session);
+    // A browsing copy's folder is named by a hash: the address's last part names it instead.
+    let named = browse.as_deref().map(crate::browse::name_of);
     Summary {
         session: session.id,
         kind: "repo".to_owned(),
         opened_from: None,
         generation: snapshot.generation,
         path: session.path.display().to_string(),
-        name: session.name.clone(),
+        name: named.clone().unwrap_or_else(|| session.name.clone()),
         common: session.common.display().to_string(),
         main: session.main.as_ref().map(|m| m.display().to_string()),
         linked: session.linked,
-        repo_name: session.repo_name.clone(),
+        repo_name: named.unwrap_or_else(|| session.repo_name.clone()),
         commits: Some(history.len() as u32),
         loading: snapshot.loading,
         rows: Some(snapshot.view.len() as u32),
@@ -452,6 +477,7 @@ fn summary(session: &Session, snapshot: &Snapshot) -> Summary {
         layout_ms: snapshot.layout_ms,
         filter_ms: snapshot.filter_ms,
         total_ms: snapshot.total_ms,
+        browse,
     }
 }
 

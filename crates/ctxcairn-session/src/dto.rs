@@ -76,6 +76,9 @@ pub struct Summary {
     pub max_lanes: Option<u32>,
     pub refs: Vec<RefDto>,
     pub filter: Filter,
+    /// A remote repository browsed without cloning (view only): its address, masked. Its copy lacks file contents
+    /// until they are shown, and nothing in it is changed.
+    pub browse: Option<String>,
     pub refs_ms: f64,
     pub walk_ms: f64,
     pub topo_ms: f64,

@@ -16,6 +16,9 @@ import DiffView from "./ui/DiffView";
 import NestedRepos from "./ui/NestedRepos";
 import RepoManager, { type ManageSection, type ManageStart } from "./ui/RepoManager";
 import OpenRepo from "./ui/OpenRepo";
+import RemoteOpen from "./ui/RemoteOpen";
+import BrowseFiles from "./ui/BrowseFiles";
+import { withoutUser } from "./remoteUrl";
 import NoRepo from "./ui/NoRepo";
 import InitRepo from "./ui/InitRepo";
 import NewFolder from "./ui/NewFolder";
@@ -203,8 +206,14 @@ export default function App() {
   const [showHistory, setShowHistory] = createSignal(false);
   /// The Open window (`Ctrl/⌘ O`).
   const [showRepos, setShowRepos] = createSignal(false);
+  /// The Open Remote window, with an address to fill in.
+  const [remoteOpen, setRemoteOpen] = createSignal<{ url?: string }>();
+  /// Browsing a remote: its files are on screen.
+  const [browseFiles, setBrowseFiles] = createSignal(false);
+  /// A remote repository is being browsed (view only): edit mode, full-text search, and every change are off.
+  const browsing = () => !!summary()?.browse;
   /// The Manage window (`Ctrl/⌘ Shift O`), the section it opens on, and in Folders the row to start on.
-  const [manage, setManage] = createSignal<{ section: ManageSection; focus?: string; start?: ManageStart }>();
+  const [manage, setManage] = createSignal<{ section: ManageSection; focus?: string; start?: ManageStart; url?: string }>();
   // The Manage window is cloning: it isn't closed from here either.
   const [reposBusy, setReposBusy] = createSignal(false);
   /// The folder the "Make a Git repository" dialog is open for.
@@ -247,6 +256,42 @@ export default function App() {
   // A dev build is never announced an update (its version is the one being worked on). Setting
   // `ctxcairn.devUpdateCheck` in local storage turns the check on there, to try the notice.
   const updateCheckOn = () => settings.checkUpdates && (!import.meta.env.DEV || !!localStorage.getItem("ctxcairn.devUpdateCheck"));
+  // A remote being browsed can't be edited: whatever asks for edit mode (a shortcut, a command) lands back in Git mode.
+  createEffect(() => {
+    if (browsing() && settings.mode === "edit") setSettings("mode", "git");
+  });
+
+  /// Browsing: brings the copy up to date with the server, or reaches `deepen` further back.
+  async function browseFetch(deepen: boolean) {
+    const s = summary();
+    if (!s?.browse || opBusy()) return;
+    setOpBusy(true);
+    setJob({ kind: deepen ? "browse.deepen" : "browse.update", phase: "", percent: null });
+    try {
+      const next = await api.browseFetch(s.session, deepen);
+      if (summary()?.session === s.session && next.generation !== summary()?.generation) await adopt(next);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setOpBusy(false);
+      setJob(undefined);
+    }
+  }
+
+  async function remoteOpened(path: string, url: string) {
+    if (await open(path, { register: false })) {
+      setSettings("recentRemotes", (list) => [withoutUser(url), ...list.filter((u) => u !== withoutUser(url))].slice(0, 20));
+      setRemoteOpen(undefined);
+    }
+  }
+
+  /// The commit whose files the browser shows: the one selected, else what HEAD names.
+  const browseCommit = () => {
+    const s = summary();
+    const head = s?.refs.find((r) => r.head) ?? s?.refs.find((r) => r.kind === "branch");
+    return { id: selected()?.id ?? head?.target ?? "HEAD", label: selected()?.id ? selected()!.id.slice(0, 8) : (head?.name ?? "HEAD") };
+  };
+
   createEffect(() => {
     if (!updateCheckOn()) return;
     const first = window.setTimeout(() => void checkUpdate(), 10_000);
@@ -812,7 +857,8 @@ export default function App() {
         setUntil(secondsToDate(next.filter.until));
         setHits([]);
         setWork(undefined);
-        setWorkPending(next.kind === "repo");
+        setWorkPending(next.kind === "repo" && !next.browse);
+        setBrowseFiles(false);
         setWorktrees([]);
         setWorkMode(view?.workMode ?? false);
         setWorkFile(undefined);
@@ -823,6 +869,13 @@ export default function App() {
             modeBeforeFolder = settings.mode;
             switchingMode = true;
             setSettings("mode", "edit");
+          }
+        } else if (next.browse) {
+          // A remote being browsed has no files to edit: Git mode only, and the mode left goes back afterwards.
+          if (settings.mode !== "git") {
+            modeBeforeFolder ??= settings.mode;
+            switchingMode = true;
+            setSettings("mode", "git");
           }
         } else if (modeBeforeFolder) {
           if (settings.mode !== modeBeforeFolder) {
@@ -835,6 +888,11 @@ export default function App() {
       void refreshWork();
       void refreshWorktrees();
       void refreshHistory();
+      if (next.browse) {
+        // Not a repository of the user's: it stays out of the list, the recent repositories, and the last one opened.
+        setTrail([]);
+        return true;
+      }
       setSettings("lastRepo", next.path);
       // A repository and its worktrees are one entry in the list, kept under the main worktree. The entry remembers
       // which worktree was open last, so opening it goes back there.
@@ -1734,6 +1792,7 @@ export default function App() {
 
   const commands: Command[] = [
     { title: "cmd.open", icon: "repo", run: () => setShowRepos(true) },
+    { title: "browse.openRemote", icon: "cloud", run: () => setRemoteOpen({}) },
     { title: "cmd.search", icon: "search", run: () => searchBox?.focus() },
     { title: "cmd.filter", icon: "filter", run: () => (setSearchKind("narrow"), searchBox?.focus()) },
     { title: "cmd.clearFilter", icon: "filterOff", run: clearFilter },
@@ -1775,8 +1834,8 @@ export default function App() {
         if (from) void open(from.target, { asFolder: true });
       },
     },
-    { title: "cmd.quickOpen", icon: "file", run: () => (setSettings("mode", "edit"), edit?.quickOpen()) },
-    { title: "cmd.findInFiles", icon: "search", run: () => (setSettings("mode", "edit"), edit?.find()) },
+    { title: "cmd.quickOpen", icon: "file", run: () => !browsing() && (setSettings("mode", "edit"), edit?.quickOpen()) },
+    { title: "cmd.findInFiles", icon: "search", run: () => !browsing() && (setSettings("mode", "edit"), edit?.find()) },
     { title: "cmd.replaceInFiles", icon: "search", run: () => (setSettings("mode", "edit"), edit?.find(true)) },
     { title: "edit.refreshTree", icon: "refresh", run: () => (setSettings("mode", "edit"), edit?.focusTree(), edit?.refreshTree()) },
     { title: "cmd.benchScroll", icon: "gauge", run: () => void benchScroll() },
@@ -2267,7 +2326,8 @@ export default function App() {
               <button
                 type="button"
                 classList={{ on: settings.mode === m.id }}
-                title={t(m.hint)}
+                title={m.id === "edit" && browsing() ? t("browse.noEdit") : t(m.hint)}
+                disabled={m.id === "edit" && browsing()}
                 {...shortcutAttrs(m.id === "git" ? "modeGit" : "modeEdit")}
                 onClick={() => setSettings("mode", m.id)}
               >
@@ -2694,7 +2754,47 @@ export default function App() {
                     <Show
                       when={work()}
                       // Held in place until the first status arrives, so the graph below doesn't shrink (and redraw) then.
-                      fallback={<Show when={workPending() && repoKind() === "repo"}><div class="work-strip" aria-hidden="true" /></Show>}
+                      fallback={
+                        <Show when={summary()?.browse} fallback={<Show when={workPending() && repoKind() === "repo"}><div class="work-strip" aria-hidden="true" /></Show>}>
+                          {(url) => (
+                            <div class="work-strip browse-strip">
+                              <span class="work-main">
+                                <Icon name="cloud" size={14} />
+                                <strong>{t("browse.viewOnlyShort")}</strong>
+                                <span class="dim mono">{url()}</span>
+                              </span>
+                              <Show
+                                when={job()}
+                                fallback={
+                                  <>
+                                    <button class="secondary small-button" onClick={() => setBrowseFiles(true)}>
+                                      {t("browse.files")}
+                                    </button>
+                                    <button class="secondary small-button" title={t("browse.updateHint")} disabled={opBusy()} onClick={() => void browseFetch(false)}>
+                                      {t("browse.update")}
+                                    </button>
+                                    <button class="secondary small-button" title={t("browse.deepenHint")} disabled={opBusy()} onClick={() => void browseFetch(true)}>
+                                      {t("browse.deepen")}
+                                    </button>
+                                    <button
+                                      class="secondary small-button"
+                                      onClick={() => setManage({ section: "folders", start: "clone", url: withoutUser(url()) })}
+                                    >
+                                      {t("manage.clone")}
+                                    </button>
+                                  </>
+                                }
+                              >
+                                {(j) => (
+                                  <span class="dim">
+                                    {t(j().kind)} {j().phase} {j().percent != null ? `${j().percent}%` : ""}
+                                  </span>
+                                )}
+                              </Show>
+                            </div>
+                          )}
+                        </Show>
+                      }
                     >
                       {(w) => (
                         <div class="work-strip" classList={{ on: workMode() }}>
@@ -3161,9 +3261,27 @@ export default function App() {
           onOpen={(p) => void openEntry(p)}
           onOpenFolder={(p) => void open(p, { register: false })}
           onManage={(path, start) => (setShowRepos(false), setManage({ section: "folders", focus: path, start }))}
+          onOpenRemote={() => (setShowRepos(false), setRemoteOpen({}))}
           onNewFolder={() => setNewFolder(true)}
           onClose={() => setShowRepos(false)}
         />
+      </Show>
+      <Show when={remoteOpen()} keyed>
+        {(r) => (
+          <RemoteOpen
+            url={r.url}
+            onOpened={remoteOpened}
+            onClone={(url) => batch(() => (setRemoteOpen(undefined), setManage({ section: "folders", start: "clone", url })))}
+            onClose={() => setRemoteOpen(undefined)}
+          />
+        )}
+      </Show>
+      <Show when={browseFiles() && browsing() && sessionId()}>
+        {(session) => (
+          <Show when={browseCommit()} keyed>
+            {(c) => <BrowseFiles session={session()} commit={c.id} label={c.label} onError={fail} onClose={() => setBrowseFiles(false)} />}
+          </Show>
+        )}
       </Show>
       <Show when={manage()} keyed>
         {(m) => (
@@ -3191,6 +3309,10 @@ export default function App() {
             tracking={work() ? { upstream: work()!.upstream, ahead: work()!.ahead, behind: work()!.behind } : undefined}
             opBusy={opBusy()}
             runOp={runOp}
+            cloneUrl={m.url}
+            onOpenRemote={(url) => (setManage(undefined), setRemoteOpen({ url }))}
+            onBrowseFiles={() => setBrowseFiles(true)}
+            onBrowseFetch={(deepen) => void browseFetch(deepen)}
             onClose={() => setManage(undefined)}
           />
         )}
