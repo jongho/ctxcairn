@@ -30,6 +30,9 @@ export default function BrowseFiles(props: {
   const [chosen, setChosen] = createSignal<string>();
   const [cursor, setCursor] = createSignal(0);
   const [subject, setSubject] = createSignal("");
+  /// The press began on the backdrop. A click ending there after a drag from inside (selecting text in the file and
+  /// letting go outside) lands on the backdrop too, and must not close the window.
+  let pressedOutside = false;
   let tree: HTMLDivElement | undefined;
 
   async function list(dir: string): Promise<TreeEntry[]> {
@@ -110,7 +113,11 @@ export default function BrowseFiles(props: {
   }
 
   return (
-    <div class="overlay browse-overlay" onClick={props.onClose}>
+    <div
+      class="overlay browse-overlay"
+      onMouseDown={(e) => (pressedOutside = e.target === e.currentTarget)}
+      onClick={(e) => pressedOutside && e.target === e.currentTarget && props.onClose()}
+    >
       <div
         ref={modal}
         class="dialog browse-files"

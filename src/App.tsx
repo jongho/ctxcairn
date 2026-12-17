@@ -207,7 +207,7 @@ export default function App() {
   /// The Open window (`Ctrl/⌘ O`).
   const [showRepos, setShowRepos] = createSignal(false);
   /// The Open Remote window, with an address to fill in.
-  const [remoteOpen, setRemoteOpen] = createSignal<{ url?: string }>();
+  const [remoteOpen, setRemoteOpen] = createSignal<{ url?: string; start?: boolean }>();
   /// Browsing a remote: its files are on screen.
   const [browseFiles, setBrowseFiles] = createSignal(false);
   /// A remote repository is being browsed (view only): edit mode, full-text search, and every change are off.
@@ -3304,6 +3304,7 @@ export default function App() {
         {(r) => (
           <RemoteOpen
             url={r.url}
+            start={r.start}
             onOpened={remoteOpened}
             onClone={(url) => batch(() => (setRemoteOpen(undefined), setManage({ section: "folders", start: "clone", url })))}
             onClose={() => setRemoteOpen(undefined)}
@@ -3344,7 +3345,7 @@ export default function App() {
             opBusy={opBusy()}
             runOp={runOp}
             cloneUrl={m.url}
-            onOpenRemote={(url) => (setManage(undefined), setRemoteOpen({ url }))}
+            onOpenRemote={(url) => (setManage(undefined), setRemoteOpen({ url, start: !!url }))}
             onBrowseFiles={() => setBrowseFiles(true)}
             onBrowseFetch={(deepen) => void browseFetch(deepen)}
             onClose={() => setManage(undefined)}
