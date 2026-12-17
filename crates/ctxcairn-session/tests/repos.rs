@@ -259,3 +259,121 @@ fn a_browsing_copy_fetches_contents_when_shown_and_changes_nothing() {
     assert_eq!(dispatch(&manager, "browse_open", json!({ "url": url })).unwrap_err().code, "bad-request");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// A file past the contents fetched for a commit's line counts still shows its diff, and a copy one app has open
+/// is not removed by another app's clean-up until it is closed.
+#[test]
+fn a_browsing_copy_shows_any_file_of_a_large_commit_and_is_kept_while_another_app_has_it_open() {
+    let tmp = std::env::temp_dir().join(format!("ctxcairn-browse-large-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let work = tmp.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let git = |args: &[&str], at: &std::path::Path| {
+        let out = std::process::Command::new("git")
+            .current_dir(at)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.test")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.test")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"], &work);
+    // More files than the contents fetched for one commit (3000).
+    for i in 0..3100 {
+        std::fs::write(work.join(format!("f{i:04}.txt")), format!("file {i}\n")).unwrap();
+    }
+    git(&["add", "."], &work);
+    git(&["commit", "-q", "-m", "many"], &work);
+    let source = tmp.join("source.git");
+    git(&["clone", "-q", "--bare", work.to_str().unwrap(), source.to_str().unwrap()], &tmp);
+    git(&["config", "uploadpack.allowFilter", "true"], &source);
+    git(&["config", "uploadpack.allowAnySHA1InWant", "true"], &source);
+    let cache = tmp.join("cache");
+    std::fs::create_dir_all(cache.join("browse")).unwrap();
+    let copy = cache.join("browse").join("0000000000000001.git");
+    let url = format!("file://{}", source.display());
+    git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", &url, copy.to_str().unwrap()], &tmp);
+    git(&["config", "ctxcairn.browseurl", "https://example.test/team/many"], &copy);
+    let head = git(&["rev-parse", "HEAD"], &copy);
+
+    let manager = Manager::new(|_| {});
+    manager.set_cache_dir(cache.clone());
+    let summary = dispatch(&manager, "open_repo", json!({ "path": copy })).unwrap();
+    let session = summary["session"].as_u64().unwrap();
+    let call = |command: &str, mut input: Value| {
+        input["session"] = json!(session);
+        dispatch(&manager, command, input)
+    };
+    call("commit_files", json!({ "id": head })).unwrap();
+    let diff = call("file_diff", json!({ "id": head, "path": "f3099.txt" })).unwrap();
+    assert!(diff.is_object(), "{diff}");
+    assert_eq!(call("cancel_job", json!({})).unwrap(), json!(false), "nothing running to stop");
+
+    // Another app with the same cache: it can't remove the copy while this one has it open.
+    let other = Manager::new(|_| {});
+    other.set_cache_dir(cache.clone());
+    assert_eq!(dispatch(&other, "browse_remove", json!({ "dir": copy })).unwrap_err().code, "busy");
+    dispatch(&manager, "close_repo", json!({ "session": session })).unwrap();
+    dispatch(&other, "browse_remove", json!({ "dir": copy })).unwrap();
+    assert!(!copy.exists());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A content fetch that hangs is stopped by `cancel_job`, as the job bar's Cancel does.
+#[cfg(unix)]
+#[test]
+fn a_hanging_content_fetch_is_stopped_by_cancel() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = support::Fixture::new("browse-hang");
+    let tmp = std::env::temp_dir().join(format!("ctxcairn-browse-hang-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let source = tmp.join("source.git");
+    let cache = tmp.join("cache");
+    std::fs::create_dir_all(cache.join("browse")).unwrap();
+    fixture.git(&["clone", "-q", "--bare", ".", source.to_str().unwrap()]);
+    let git = |args: &[&str], at: &std::path::Path| {
+        let out = std::process::Command::new("git").current_dir(at).env("GIT_CONFIG_GLOBAL", "/dev/null").args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["config", "uploadpack.allowFilter", "true"], &source);
+    git(&["config", "uploadpack.allowAnySHA1InWant", "true"], &source);
+    let copy = cache.join("browse").join("0000000000000002.git");
+    let url = format!("file://{}", source.display());
+    git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", &url, copy.to_str().unwrap()], &tmp);
+    git(&["config", "ctxcairn.browseurl", "https://example.test/team/hang"], &copy);
+    // A server that never answers.
+    let hang = tmp.join("hang.sh");
+    std::fs::write(&hang, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&["config", "remote.origin.uploadpack", hang.to_str().unwrap()], &copy);
+    let head = git(&["rev-parse", "HEAD"], &copy);
+    let file = git(&["ls-tree", "--name-only", &head], &copy).lines().next().unwrap().to_owned();
+
+    let manager = Manager::new(|_| {});
+    manager.set_cache_dir(cache.clone());
+    let summary = dispatch(&manager, "open_repo", json!({ "path": copy })).unwrap();
+    let session = summary["session"].as_u64().unwrap();
+    let started = std::time::Instant::now();
+    let error = std::thread::scope(|scope| {
+        let reading = scope.spawn(|| dispatch(&manager, "file_open", json!({ "session": session, "file": { "commit": head, "path": file } })));
+        let mut stopped = false;
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if dispatch(&manager, "cancel_job", json!({ "session": session })).unwrap() == json!(true) {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "the fetch was running to stop");
+        reading.join().unwrap().unwrap_err()
+    });
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "stopped well before the server would answer");
+    assert_eq!(error.code, "cancelled", "{error:?}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

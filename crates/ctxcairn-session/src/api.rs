@@ -185,24 +185,42 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         if !crate::browse::READS.contains(&command) {
             return Err(ApiError::new("read-only", "a remote repository being browsed is view only"));
         }
-        match command {
-            "commit_files" | "file_diff" | "diff_tokens" => {
-                if let Some(id) = input.get("id").and_then(Value::as_str) {
-                    crate::browse::ensure_commit(s, id)?;
+        crate::browse::hold(&s.path);
+        let fetched = match command {
+            "commit_files" => match input.get("id").and_then(Value::as_str) {
+                Some(id) => crate::browse::ensure_commit(s, id)?,
+                None => false,
+            },
+            // The file's own old and new contents, however many others the commit changed.
+            "file_diff" => match (input.get("id").and_then(Value::as_str), input.get("path").and_then(Value::as_str)) {
+                (Some(id), Some(path)) => {
+                    let repo = s.repo.to_thread_local();
+                    let list = changes_of(s, &repo, id)?;
+                    let ids = list.iter().filter(|c| c.path == path && !c.submodule).flat_map(|c| [c.old_id, c.new_id]).flatten().collect();
+                    crate::browse::ensure(s, ids)?
                 }
-            }
+                _ => false,
+            },
             "file_open" | "file_lines" | "file_tokens" | "file_search" => {
                 let file = input.get("file").unwrap_or(&input);
-                if let (Some(commit), Some(path)) = (file.get("commit").and_then(Value::as_str), file.get("path").and_then(Value::as_str)) {
-                    crate::browse::ensure_file(s, commit, path)?;
+                match (file.get("commit").and_then(Value::as_str), file.get("path").and_then(Value::as_str)) {
+                    (Some(commit), Some(path)) => crate::browse::ensure_file(s, commit, path)?,
+                    _ => false,
                 }
             }
-            _ => {}
+            _ => false,
+        };
+        if fetched {
+            crate::browse::trim(manager);
         }
     }
     match command {
         "summary" => json(summary(s, &s.snapshot())),
-        "browse_fetch" => crate::browse::fetch(s, args(input)?),
+        "browse_fetch" => {
+            let result = crate::browse::fetch(s, args(input)?);
+            crate::browse::trim(manager);
+            result
+        }
         "tree_list" => crate::browse::tree_list(s, args(input)?),
         "set_view" => set_view(s, args(input)?),
         "graph_rows" => graph_rows(s, args(input)?),
@@ -248,7 +266,11 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "pull" => crate::remote::pull(s, args(input)?),
         "auto_pull" => crate::remote::auto_pull(s, args(input)?),
         "push" => crate::remote::push(s, args(input)?),
-        "cancel_job" => crate::remote::cancel_job(s),
+        "cancel_job" => {
+            let reads = crate::browse::cancel_reads(s);
+            let job = crate::remote::cancel_job(s)?;
+            json(reads || job == Value::Bool(true))
+        }
         "auth_reset_remote" => crate::remote::auth_reset_remote(s, args(input)?),
         "remote_list" => crate::remotes::remote_list(s),
         "remote_add" => crate::remotes::remote_add(s, args(input)?),

@@ -5,10 +5,15 @@
 //! shown. git's own lazy fetching is not relied on — it would reach the network from any read, out of the app's sight
 //! — so contents are fetched here, before the reads that need them, with sign-in through the broker.
 //!
-//! The cache is bounded ([`CACHE_LIMIT`]): past it, the copies opened longest ago go first, never one that is open.
+//! The cache is bounded ([`CACHE_LIMIT`]): past it, the copies opened longest ago go first, never one that is open —
+//! in this app or, by the lock each holds ([`LOCK`]), in another one running at the same time. It is trimmed whenever
+//! a copy is opened, has fetched, or is closed.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ctxcairn_write::{Cancel, Git, redact};
 use serde::{Deserialize, Serialize};
@@ -39,6 +44,60 @@ const MAX_BLOBS: usize = 3000;
 const OPENED: &str = "ctxcairn-opened";
 /// The config key holding the masked address a copy was made from.
 const URL_KEY: &str = "ctxcairn.browseurl";
+/// The file an app keeps locked (shared) while it has a copy open, so no app's clean-up removes the copy.
+const LOCK: &str = "ctxcairn.lock";
+/// A content fetch that has sent nothing for this long is taken as stuck and stopped — not while a sign-in is asked.
+const IDLE_LIMIT: Duration = Duration::from_secs(45);
+
+/// Content fetches running, by session (its address: ids are only unique within one `Manager`), for `cancel_job`
+/// and closing to stop.
+type Fetches = HashMap<usize, Vec<(u64, Cancel)>>;
+static FETCHES: LazyLock<Mutex<Fetches>> = LazyLock::new(Default::default);
+static NEXT_FETCH: AtomicU64 = AtomicU64::new(1);
+/// The copies this app has open, each with its lock held.
+static HELD: LazyLock<Mutex<HashMap<PathBuf, std::fs::File>>> = LazyLock::new(Default::default);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn real(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn lock_file(copy: &Path) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(copy.join(LOCK)).ok()
+}
+
+/// Marks a copy as open in this app, for as long as it is (until [`closed`]).
+pub(crate) fn hold(copy: &Path) {
+    let key = real(copy);
+    let mut held = lock(&HELD);
+    if held.contains_key(&key) {
+        return;
+    }
+    if let Some(file) = lock_file(copy)
+        && file.lock_shared().is_ok()
+    {
+        held.insert(key, file);
+    }
+}
+
+/// Whether no app has the copy open. Copies are removed only when free.
+fn free(copy: &Path) -> bool {
+    lock_file(copy).is_none_or(|file| file.try_lock().is_ok())
+}
+
+/// Only the person using the computer may read a copy: its remote address may hold a token.
+fn private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
 
 /// Where the copies live.
 fn root(manager: &Manager) -> PathBuf {
@@ -160,8 +219,22 @@ fn is_open(manager: &Manager, path: &Path) -> bool {
     manager.open_paths().iter().any(|o| same(Path::new(o), path))
 }
 
+/// Trims the cache to its limit ([`evict`]): after a copy has fetched, or one was closed.
+pub(crate) fn trim(manager: &Manager) {
+    evict(manager, None);
+}
+
+/// A session was closed: if it was a copy no longer open, its lock is let go and the cache trimmed.
+pub(crate) fn closed(manager: &Manager, path: &Path) {
+    if !path.parent().is_some_and(|p| same(p, &root(manager))) || is_open(manager, path) {
+        return;
+    }
+    lock(&HELD).remove(&real(path));
+    evict(manager, None);
+}
+
 /// Removes the copies opened longest ago until all fit the limit. Never `keep`, nor one that is open.
-fn evict(manager: &Manager, keep: &Path) {
+fn evict(manager: &Manager, keep: Option<&Path>) {
     let mut list = copies(manager);
     let mut total: u64 = list.iter().map(|(_, c)| c.size).sum();
     list.sort_by_key(|(_, c)| c.opened_at);
@@ -169,7 +242,7 @@ fn evict(manager: &Manager, keep: &Path) {
         if total <= CACHE_LIMIT {
             break;
         }
-        if same(&path, keep) || is_open(manager, &path) {
+        if keep.is_some_and(|k| same(&path, k)) || is_open(manager, &path) || !free(&path) {
             continue;
         }
         if std::fs::remove_dir_all(&path).is_ok() {
@@ -188,10 +261,13 @@ pub(crate) fn open(manager: &Manager, url: &str) -> Api<Value> {
     }
     let dir = root(manager);
     std::fs::create_dir_all(&dir).map_err(|e| ApiError::new("git", format!("could not make the cache folder: {e}")))?;
+    private(&dir);
     let name = format!("{}.git", key(url));
     let copy = dir.join(&name);
     if copy.is_dir() && url_of(&copy).is_some() {
         touch(&copy);
+        hold(&copy);
+        evict(manager, Some(&copy));
         return json(copy.to_string_lossy());
     }
     // Left over from a copy that didn't finish: ours to remove.
@@ -208,8 +284,10 @@ pub(crate) fn open(manager: &Manager, url: &str) -> Api<Value> {
     for (k, v) in [("remote.origin.fetch", "+refs/heads/*:refs/heads/*"), (URL_KEY, redact(url).as_str())] {
         git.run(&["config", k, v], None).map_err(classify)?;
     }
+    private(&copy);
     touch(&copy);
-    evict(manager, &copy);
+    hold(&copy);
+    evict(manager, Some(&copy));
     json(copy.to_string_lossy())
 }
 
@@ -226,7 +304,7 @@ pub(crate) fn remove(manager: &Manager, path: &str) -> Api<Value> {
     if !inside || url_of(&path).is_none() {
         return Err(ApiError::new("bad-request", "not a browsing copy"));
     }
-    if is_open(manager, &path) {
+    if is_open(manager, &path) || !free(&path) {
         return Err(ApiError::new("busy", "the copy is open"));
     }
     std::fs::remove_dir_all(&path).map_err(|e| ApiError::new("git", e.to_string()))?;
@@ -236,7 +314,8 @@ pub(crate) fn remove(manager: &Manager, path: &str) -> Api<Value> {
 // ── Contents, fetched when needed ─────────────────────────
 
 /// Runs a git command that talks to the server for a browsing session, with sign-in through the broker.
-fn talk(session: &Session, args: &[&str], cancel: &Cancel, progress: bool) -> Api<String> {
+/// With `idle`, a command that sends nothing for [`IDLE_LIMIT`] is stopped (code `timeout`) — not while a sign-in is asked.
+fn talk(session: &Session, args: &[&str], cancel: &Cancel, progress: bool, idle: bool) -> Api<String> {
     let git = crate::worktrees::runner(session);
     let urls: Vec<String> = git
         .run(&["remote", "get-url", "origin"], None)
@@ -251,16 +330,43 @@ fn talk(session: &Session, args: &[&str], cancel: &Cancel, progress: bool) -> Ap
         None => git,
     };
     let mut last = None;
-    let result = git.run_streaming(args, cancel, &mut |line| {
-        if !progress {
-            return;
+    let started = Instant::now();
+    // Milliseconds after `started` that the command last said something.
+    let heard = AtomicU64::new(0);
+    let timed_out = AtomicBool::new(false);
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let result = std::thread::scope(|scope| {
+        let (heard, timed_out) = (&heard, &timed_out);
+        if idle {
+            scope.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_secs(1)) {
+                    let now = started.elapsed().as_millis() as u64;
+                    if let (Some(broker), Some(op)) = (&session.broker, op)
+                        && broker.asking(op)
+                    {
+                        heard.store(now, Ordering::Relaxed);
+                    } else if now.saturating_sub(heard.load(Ordering::Relaxed)) > IDLE_LIMIT.as_millis() as u64 {
+                        timed_out.store(true, Ordering::Relaxed);
+                        cancel.cancel();
+                        break;
+                    }
+                }
+            });
         }
-        if let Some(p) = crate::remote::parse_progress(line)
-            && last.as_ref() != Some(&p)
-        {
-            session.notify(EventDto::JobProgress { session: session.id, phase: p.0.clone(), percent: p.1 });
-            last = Some(p);
-        }
+        let result = git.run_streaming(args, cancel, &mut |line| {
+            heard.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+            if !progress {
+                return;
+            }
+            if let Some(p) = crate::remote::parse_progress(line)
+                && last.as_ref() != Some(&p)
+            {
+                session.notify(EventDto::JobProgress { session: session.id, phase: p.0.clone(), percent: p.1 });
+                last = Some(p);
+            }
+        });
+        drop(stop);
+        result
     });
     if let (Some(broker), Some(op)) = (&session.broker, op) {
         broker.cancel_all(op);
@@ -273,28 +379,63 @@ fn talk(session: &Session, args: &[&str], cancel: &Cancel, progress: bool) -> Ap
         }
         broker.end(op);
     }
+    if timed_out.load(Ordering::Relaxed) {
+        return Err(ApiError::new("timeout", "the server stopped answering, so fetching was stopped"));
+    }
     result.map(|o| o.stderr).map_err(|e| {
         let error = classify(e);
         ApiError::new(error.code, redact(&error.message))
     })
 }
 
-/// Fetches the contents among `ids` that the copy lacks.
-fn ensure(session: &Session, ids: Vec<gix::ObjectId>) -> Api<()> {
+/// Fetches the contents among `ids` that the copy lacks. Returns whether anything was fetched. `cancel_job` stops it.
+pub(crate) fn ensure(session: &Session, ids: Vec<gix::ObjectId>) -> Api<bool> {
     let repo = session.repo.to_thread_local();
     let missing: Vec<String> = ids.into_iter().filter(|id| !id.is_null() && !repo.has_object(id)).map(|id| id.to_string()).collect();
-    for chunk in missing.chunks(BATCH) {
-        let mut args = vec!["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "origin"];
-        args.extend(chunk.iter().map(String::as_str));
-        talk(session, &args, &Cancel::default(), false)?;
+    if missing.is_empty() {
+        return Ok(false);
     }
-    Ok(())
+    let cancel = Cancel::default();
+    let n = NEXT_FETCH.fetch_add(1, Ordering::Relaxed);
+    let key = std::ptr::from_ref(session) as usize;
+    lock(&FETCHES).entry(key).or_default().push((n, cancel.clone()));
+    session.notify(EventDto::BrowseFetching { session: session.id, active: true });
+    let mut result = Ok(true);
+    for chunk in missing.chunks(BATCH) {
+        let mut args =
+            vec!["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--progress", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "origin"];
+        args.extend(chunk.iter().map(String::as_str));
+        if let Err(e) = talk(session, &args, &cancel, false, true) {
+            result = Err(e);
+            break;
+        }
+    }
+    {
+        let mut fetches = lock(&FETCHES);
+        if let Some(list) = fetches.get_mut(&key) {
+            list.retain(|(m, _)| *m != n);
+            if list.is_empty() {
+                fetches.remove(&key);
+            }
+        }
+    }
+    session.notify(EventDto::BrowseFetching { session: session.id, active: false });
+    result
+}
+
+/// Stops the content fetches running for a session. Returns whether there were any.
+pub(crate) fn cancel_reads(session: &Session) -> bool {
+    let list = lock(&FETCHES).get(&(std::ptr::from_ref(session) as usize)).cloned().unwrap_or_default();
+    for (_, cancel) in &list {
+        cancel.cancel();
+    }
+    !list.is_empty()
 }
 
 /// The contents a commit's changes need (old and new of each changed file), against its first parent.
-pub(crate) fn ensure_commit(session: &Session, commit: &str) -> Api<()> {
+pub(crate) fn ensure_commit(session: &Session, commit: &str) -> Api<bool> {
     if commit.starts_with('-') {
-        return Ok(());
+        return Ok(false);
     }
     let git = crate::worktrees::runner(session);
     let parent = git.run_raw(&["rev-parse", "--verify", "-q", &format!("{commit}^1")], None).ok().filter(|(c, _)| *c == Some(0));
@@ -330,16 +471,16 @@ pub(crate) fn ensure_commit(session: &Session, commit: &str) -> Api<()> {
 }
 
 /// The content of one file in a commit.
-pub(crate) fn ensure_file(session: &Session, commit: &str, path: &str) -> Api<()> {
+pub(crate) fn ensure_file(session: &Session, commit: &str, path: &str) -> Api<bool> {
     if commit.starts_with('-') {
-        return Ok(());
+        return Ok(false);
     }
     let git = crate::worktrees::runner(session);
-    let Ok((Some(0), out)) = git.run_raw(&["rev-parse", "--verify", "-q", &format!("{commit}:{path}")], None) else { return Ok(()) };
+    let Ok((Some(0), out)) = git.run_raw(&["rev-parse", "--verify", "-q", &format!("{commit}:{path}")], None) else { return Ok(false) };
     let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     match gix::ObjectId::from_hex(id.as_bytes()) {
         Ok(id) => ensure(session, vec![id]),
-        Err(_) => Ok(()),
+        Err(_) => Ok(false),
     }
 }
 
@@ -359,7 +500,7 @@ pub(crate) fn fetch(session: &Session, input: FetchIn) -> Api<Value> {
     } else {
         vec!["fetch", "--progress", "--filter=blob:none", "--prune", "origin"]
     };
-    let out = talk(session, &args, &cancel, true);
+    let out = talk(session, &args, &cancel, true, false);
     drop(job);
     out?;
     let _ = session.refresh_if_changed();

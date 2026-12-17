@@ -19,4 +19,4 @@ phase: string,
 /**
  * 0–100. None if unknown.
  */
-percent: number | null, };
+percent: number | null, } | { "type": "browseFetching", session: number, active: boolean, };
