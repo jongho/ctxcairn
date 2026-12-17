@@ -313,7 +313,10 @@ export default function OpenRepo(props: {
                           </For>
                         </span>
                       </div>
-                      <ShortPath path={displayPath()} />
+                      {/* A remote's address as it is: shortened as a path, its `//` would read as one `/`. */}
+                      <Show when={!item.remote} fallback={<span class="repo-path mono"><span class="repo-path-tail">{item.remote}</span></span>}>
+                        <ShortPath path={displayPath()} />
+                      </Show>
                     </div>
                   </div>
                 </>
