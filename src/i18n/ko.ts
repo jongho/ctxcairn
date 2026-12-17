@@ -793,6 +793,7 @@ export const ko = {
   "edit.showCode": "코드 보기",
   "edit.showDiagram": "다이어그램 보기",
   "edit.diagramError": "다이어그램을 그리지 못했습니다: {message}",
+  "edit.diagramStale": "다이어그램을 그리지 못해 이전 그림을 보여 줍니다: {message}",
   "edit.copiedCode": "복사됨",
   "edit.linkMissing": "링크가 가리키는 문서를 찾지 못했습니다: {target}",
   "edit.symlinkBadge": "심볼릭 링크",
