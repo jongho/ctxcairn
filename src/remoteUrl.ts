@@ -71,18 +71,22 @@ export function withoutUser(url: string): string {
 
 /// The address as kept in the recent list: no user info, no trailing `/`, the scheme and host in lower case. The path
 /// keeps its case and its `.git` as given, since some servers tell paths apart by case or don't take `.git`.
+/// An `ssh://` address keeps its user name (`git@`): it says who to sign in as and holds no secret. Without it, opening
+/// the address again would sign in as the local user. A password never stays.
 export function cleanRemote(url: string): string {
-  const plain = withoutUser(url).replace(/\/+$/, "");
+  const trimmed = url.trim();
+  const sshUser = /^(?:ssh|git\+ssh|ssh\+git):\/\/([^@/:]+)(?::[^@/]*)?@/i.exec(trimmed)?.[1];
+  const plain = withoutUser(trimmed).replace(/\/+$/, "");
   const scheme = /^([a-z][a-z0-9+.-]*:\/\/)([^/]*)(.*)$/i.exec(plain);
-  if (scheme) return `${scheme[1].toLowerCase()}${scheme[2].toLowerCase()}${scheme[3]}`;
+  if (scheme) return `${scheme[1].toLowerCase()}${sshUser ? `${sshUser}@` : ""}${scheme[2].toLowerCase()}${scheme[3]}`;
   const scp = /^((?:[^@/]+@)?)([^/:\\]{2,})(:(?!\/\/).+)$/.exec(plain);
   return scp ? `${scp[1]}${scp[2].toLowerCase()}${scp[3]}` : plain;
 }
 
-/// What makes two addresses the same repository: as `cleanRemote`, without a trailing `.git`. The app's cache of
-/// browsed copies matches addresses the same way, so `…/repo` and `…/repo.git` are one entry and one copy.
+/// What makes two addresses the same repository: as `cleanRemote`, without user info or a trailing `.git`. The app's
+/// cache of browsed copies matches addresses the same way, so `…/repo` and `…/repo.git` are one entry and one copy.
 export function remoteKey(url: string): string {
-  return cleanRemote(url)
+  return withoutUser(cleanRemote(url))
     .replace(/\.git$/i, "")
     .replace(/\/+$/, "");
 }
