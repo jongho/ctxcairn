@@ -206,7 +206,7 @@ const PROTOCOLS: Record<string, MessageKey> = {
 };
 const protocolName = (p: string) => (PROTOCOLS[p] ? t(PROTOCOLS[p]) : p);
 
-type RemoteSheet = { mode: "add" | "edit" | "rename" | "remove" | "auth"; remote?: RemoteDetail };
+type RemoteSheet = { mode: "add" | "edit" | "rename" | "remove" | "auth"; remote?: RemoteDetail; upstream?: boolean };
 
 export default function RepoManager(props: Props) {
   const [section, setSection] = createSignal<ManageSection>(props.section);
@@ -728,10 +728,10 @@ export default function RepoManager(props: Props) {
 
   const remoteBlocked = () => props.opBusy || props.busy || cloning() || rWorking();
 
-  function beginRemote(mode: RemoteSheet["mode"], rm?: RemoteDetail) {
+  function beginRemote(mode: RemoteSheet["mode"], rm?: RemoteDetail, upstream = false) {
     const names = remoteInfo()?.remotes.map((x) => x.name) ?? [];
     batch(() => {
-      setRemoteSheet({ mode, remote: rm });
+      setRemoteSheet({ mode, remote: rm, upstream });
       setRName(mode === "add" ? (names.length === 0 ? "origin" : names.includes("upstream") ? "" : "upstream") : (rm?.name ?? ""));
       setRUrl(mode === "edit" ? (rm?.url ?? "") : "");
       setRPushOn(!!rm?.pushUrl);
@@ -799,8 +799,12 @@ export default function RepoManager(props: Props) {
 
   function remoteActions(r: Row): (MenuItem | null)[] {
     if (r.kind === "remotes") {
+      const names = remoteInfo()?.remotes.map((x) => x.name) ?? [];
+      // A fork's helper: the original goes in as `upstream`. Which repository that is, only the user knows (no API).
+      const fork = names.includes("origin") && !names.includes("upstream");
       return [
         { label: t("manage.remoteAdd"), run: () => beginRemote("add"), disabled: remoteBlocked() },
+        ...(fork ? [{ label: t("manage.remoteAddUpstream"), run: () => beginRemote("add", undefined, true), disabled: remoteBlocked() }] : []),
         { label: t("manage.remoteFetchAll"), run: () => void props.runOp((s) => api.fetch(s), "remote.fetch"), disabled: remoteBlocked() || (r.children ?? 0) === 0 },
       ];
     }
@@ -1063,6 +1067,16 @@ export default function RepoManager(props: Props) {
                     <dd>{t("manage.remoteBranchCount", { count: formatNumber(rm().branches) })}</dd>
                     <dt>{t("manage.remoteTracking")}</dt>
                     <dd class="mono wrap">{rm().tracking.length > 0 ? rm().tracking.join(", ") : <span class="dim">{t("manage.remoteTrackingNone")}</span>}</dd>
+                    <Show when={rm().allPushUrls.length > 1}>
+                      <dt>{t("manage.remoteAllPush")}</dt>
+                      <dd class="mono wrap">{rm().allPushUrls.join("\n")}</dd>
+                    </Show>
+                    <Show when={rm().settings.length > 0}>
+                      <dt>{t("manage.remoteAdvanced")}</dt>
+                      <dd class="mono wrap dim">
+                        <For each={rm().settings}>{(x) => <div>{`${x.key} = ${x.value}`}</div>}</For>
+                      </dd>
+                    </Show>
                   </>
                 )}
               </Show>
@@ -1464,6 +1478,9 @@ export default function RepoManager(props: Props) {
                         <Show when={m().remote?.userInfo || rUrl().includes("***@") || rPushUrl().includes("***@")}>
                           <p class="dim">{t("manage.remoteMasked")}</p>
                         </Show>
+                      </Show>
+                      <Show when={m().mode === "add" && m().upstream}>
+                        <p class="dim">{t("manage.remoteUpstreamHint")}</p>
                       </Show>
                       <Show when={m().mode === "add"}>
                         <label class="manage-check">
