@@ -6,6 +6,7 @@ import { formatNumber, type MessageKey, t } from "../i18n";
 import { describeUrl, type HostKind } from "../remoteUrl";
 import { settings } from "../settings";
 import { modal } from "./dialogFocus";
+import Icon from "./Icon";
 
 const HOSTS: Record<HostKind, MessageKey> = {
   github: "host.github",
@@ -22,14 +23,24 @@ const PROTOCOLS: Record<string, MessageKey> = {
   git: "protocol.git",
 };
 
-/// The protocol beside a recent address, so `git@host:…` reads as SSH and `http://` stands out as unencrypted.
-function RecentProtocol(props: { url: string }) {
-  const p = () => describeUrl(props.url)?.protocol;
+/// A recent address's short name: the repository, without `.git`.
+function repoName(url: string): string {
+  const last = url.replace(/[\\/]+$/, "").split(/[/:]/).pop() ?? url;
+  return last.replace(/\.git$/i, "") || url;
+}
+
+/// What kind of server a recent address is on and how it is reached, as the Open window marks its rows.
+/// `git@host:…` reads as SSH, and `http://` stands out as unencrypted.
+function RecentBadges(props: { url: string }) {
+  const about = () => describeUrl(props.url);
   return (
-    <Show when={p() && p() !== "local" ? p() : undefined}>
-      {(name) => (
-        <span class="rb" classList={{ warn: name() === "http" }}>
-          {t(PROTOCOLS[name()])}
+    <Show when={about()?.protocol !== "local" ? about() : undefined}>
+      {(a) => (
+        <span class="row-badges">
+          <span class="rb">{t(HOSTS[a().kind])}</span>
+          <span class="rb" classList={{ warn: a().protocol === "http" }}>
+            {t(PROTOCOLS[a().protocol])}
+          </span>
         </span>
       )}
     </Show>
@@ -114,7 +125,23 @@ export default function RemoteOpen(props: {
       >
         <h2>{t("browse.openTitle")}</h2>
         <label class="init-field">
-          <span>{t("browse.address")}</span>
+          <span class="remote-open-label">
+            <span>{t("browse.address")}</span>
+            <span class="dim remote-open-about" aria-live="polite">
+              <Show when={url().trim()}>
+                <Show when={about()} fallback={<span class="warn">{t("browse.badAddress")}</span>}>
+                  {(a) => (
+                    <Show when={a().protocol !== "local"} fallback={<span class="warn">{t("browse.localAddress")}</span>}>
+                      {`${t(HOSTS[a().kind])} · ${t(PROTOCOLS[a().protocol])}`}
+                      <Show when={a().protocol === "http"}>
+                        <span class="warn">{` · ${t("manage.remoteInsecure")}`}</span>
+                      </Show>
+                    </Show>
+                  )}
+                </Show>
+              </Show>
+            </span>
+          </span>
           <input
             type="text"
             value={url()}
@@ -126,28 +153,32 @@ export default function RemoteOpen(props: {
             autocomplete="off"
           />
         </label>
-        <p class="dim remote-open-about" aria-live="polite">
-          <Show when={url().trim()} fallback={" "}>
-            <Show when={about()} fallback={<span class="warn">{t("browse.badAddress")}</span>}>
-              {(a) => (
-                <Show when={a().protocol !== "local"} fallback={<span class="warn">{t("browse.localAddress")}</span>}>
-                  {`${t(HOSTS[a().kind])} · ${t(PROTOCOLS[a().protocol])}`}
-                  <Show when={a().protocol === "http"}>
-                    <span class="warn">{` · ${t("manage.remoteInsecure")}`}</span>
-                  </Show>
-                </Show>
-              )}
-            </Show>
-          </Show>
-        </p>
         <Show when={settings.recentRemotes.length > 0 && !busy()}>
-          <div class="remote-open-recent">
-            <p class="dim">{t("browse.recent")}</p>
+          <div class="remote-open-recent" role="group" aria-label={t("browse.recent")}>
+            <div class="open-section">{t("browse.recent")}</div>
             <For each={settings.recentRemotes.slice(0, 6)}>
               {(r) => (
-                <button type="button" class="link mono" title={r} onClick={() => setUrl(r)} onDblClick={() => (setUrl(r), void go())}>
-                  <span class="recent-url">☁ {r}</span>
-                  <RecentProtocol url={r} />
+                <button
+                  type="button"
+                  class="open-row remote-recent-row"
+                  classList={{ on: url().trim() === r }}
+                  title={r}
+                  onClick={() => (setUrl(r), setError(undefined))}
+                  onDblClick={() => (setUrl(r), void go())}
+                >
+                  <span class="repo-icon" aria-hidden="true">
+                    <Icon name="cloud" size={14} />
+                  </span>
+                  <span class="repo-body">
+                    <span class="repo-top">
+                      <span class="repo-name">{repoName(r)}</span>
+                      <span class="spacer" />
+                      <RecentBadges url={r} />
+                    </span>
+                    <span class="repo-path mono">
+                      <span class="repo-path-tail">{r}</span>
+                    </span>
+                  </span>
                 </button>
               )}
             </For>
@@ -160,27 +191,29 @@ export default function RemoteOpen(props: {
             </p>
           )}
         </Show>
-        <p class="dim">{busy() ? phase() || t("browse.opening") : t("browse.viewOnly")}</p>
-        <div class="row end">
-          <button type="button" class="secondary" disabled={busy() || !about() || about()!.protocol === "local"} onClick={() => props.onClone(url().trim())}>
-            {t("manage.clone")}
-          </button>
-          <span class="spacer" />
-          <Show
-            when={busy()}
-            fallback={
-              <button type="button" class="secondary" onClick={props.onClose}>
-                {t("confirm.cancel")}
-              </button>
-            }
-          >
-            <button type="button" class="secondary" onClick={() => void api.repoCloneCancel()}>
-              {t("manage.cloneStop")}
+        <div class="remote-open-foot">
+          <p class="dim">{busy() ? phase() || t("browse.opening") : t("browse.viewOnly")}</p>
+          <div class="row end">
+            <button type="button" class="secondary" disabled={busy() || !about() || about()!.protocol === "local"} onClick={() => props.onClone(url().trim())}>
+              {t("manage.clone")}
             </button>
-          </Show>
-          <button type="submit" disabled={!ready()}>
-            {t("browse.open")}
-          </button>
+            <span class="spacer" />
+            <Show
+              when={busy()}
+              fallback={
+                <button type="button" class="secondary" onClick={props.onClose}>
+                  {t("confirm.cancel")}
+                </button>
+              }
+            >
+              <button type="button" class="secondary" onClick={() => void api.repoCloneCancel()}>
+                {t("manage.cloneStop")}
+              </button>
+            </Show>
+            <button type="submit" disabled={!ready()}>
+              {t("browse.open")}
+            </button>
+          </div>
         </div>
       </form>
     </div>
