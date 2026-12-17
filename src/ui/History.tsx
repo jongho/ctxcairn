@@ -50,6 +50,10 @@ const KINDS: Record<string, MessageKey> = {
   "worktree-lock": "opkind.worktreeLock",
   "worktree-unlock": "opkind.worktreeUnlock",
   "worktree-repair": "opkind.worktreeRepair",
+  "remote-add": "opkind.remoteAdd",
+  "remote-rename": "opkind.remoteRename",
+  "remote-set-url": "opkind.remoteSetUrl",
+  "remote-remove": "opkind.remoteRemove",
 };
 
 const REASONS: Record<string, MessageKey> = {
@@ -65,6 +69,7 @@ const REASONS: Record<string, MessageKey> = {
   worktree: "undo.reason.worktree",
   init: "undo.reason.init",
   patch: "undo.reason.patch",
+  remote: "undo.reason.remote",
 };
 
 /// Operation kind in human-readable words. Unknown kinds are shown as written.

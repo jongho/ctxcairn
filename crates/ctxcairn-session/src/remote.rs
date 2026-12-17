@@ -286,13 +286,13 @@ fn parse_progress(line: &str) -> Option<(String, Option<u8>)> {
 
 /// Runs a command that talks to a remote. Only one runs at a time per repository.
 /// Holds the repository's one remote-operation slot until dropped, so the slot is freed on every way out.
-struct Job<'a> {
+pub(crate) struct Job<'a> {
     session: &'a Session,
     cancel: Cancel,
 }
 
 impl<'a> Job<'a> {
-    fn claim(session: &'a Session) -> Api<Self> {
+    pub(crate) fn claim(session: &'a Session) -> Api<Self> {
         let mut job = session.job.lock().unwrap_or_else(|e| e.into_inner());
         if job.is_some() {
             return Err(ApiError::new("busy", "a remote operation is already running in this repository"));

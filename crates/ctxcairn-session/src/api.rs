@@ -228,6 +228,11 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
         "push" => crate::remote::push(s, args(input)?),
         "cancel_job" => crate::remote::cancel_job(s),
         "auth_reset_remote" => crate::remote::auth_reset_remote(s, args(input)?),
+        "remote_list" => crate::remotes::remote_list(s),
+        "remote_add" => crate::remotes::remote_add(s, args(input)?),
+        "remote_rename" => crate::remotes::remote_rename(s, args(input)?),
+        "remote_set_url" => crate::remotes::remote_set_url(s, args(input)?),
+        "remote_remove" => crate::remotes::remote_remove(s, args(input)?),
         "dir_list" => {
             let listed = crate::edit::dir_list(&s.workdir()?, args(input)?);
             if s.nested.take_changed() {

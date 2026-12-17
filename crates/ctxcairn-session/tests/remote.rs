@@ -352,3 +352,59 @@ fn auto_pull_waits_its_turn_behind_another_remote_operation() {
     worker.join().unwrap().unwrap_err();
     r.call("auto_pull", json!({})).unwrap();
 }
+
+#[test]
+fn remotes_are_listed_added_renamed_readdressed_and_removed_none_undoably() {
+    let repo = open("remotes-manage");
+    let list = repo.call("remote_list", json!({})).unwrap();
+    let origin = &list["remotes"][0];
+    assert_eq!(origin["name"], "origin");
+    assert_eq!(origin["protocol"], "local");
+    assert_eq!(origin["pushUrl"], Value::Null);
+    assert!(origin["branches"].as_u64().unwrap() >= 1, "{list}");
+
+    // Adding: only the setting. Fetching from it is the separate `fetch` with its name.
+    let other = repo.remote.to_str().unwrap().to_owned();
+    repo.call("remote_add", json!({ "name": "upstream", "url": other })).unwrap();
+    repo.call("fetch", json!({ "remote": "upstream" })).unwrap();
+    let list = repo.call("remote_list", json!({})).unwrap();
+    let upstream = list["remotes"].as_array().unwrap().iter().find(|r| r["name"] == "upstream").unwrap().clone();
+    assert!(upstream["branches"].as_u64().unwrap() >= 1, "{list}");
+    assert!(list["fetchedAt"].as_i64().is_some(), "{list}");
+
+    // Names git refuses, options, and programs as addresses are turned away before git runs.
+    assert_eq!(repo.call("remote_add", json!({ "name": "-x", "url": other })).unwrap_err().code, "bad-request");
+    assert_eq!(repo.call("remote_add", json!({ "name": "a..b", "url": other })).unwrap_err().code, "bad-request");
+    assert_eq!(repo.call("remote_add", json!({ "name": "ext", "url": "ext::sh -c id" })).unwrap_err().code, "bad-request");
+
+    // Renaming moves its branches along.
+    repo.call("remote_rename", json!({ "name": "upstream", "to": "mirror" })).unwrap();
+    let refs = repo.fixture.git(&["for-each-ref", "--format=%(refname)", "refs/remotes/mirror"]);
+    assert!(!refs.is_empty());
+
+    // A separate push address, with a token in it: listed masked, kept as typed when another part changes.
+    repo.call("remote_set_url", json!({ "name": "mirror", "url": "https://me:secret@example.test/a.git", "push": true })).unwrap();
+    let list = repo.call("remote_list", json!({})).unwrap();
+    let mirror = list["remotes"].as_array().unwrap().iter().find(|r| r["name"] == "mirror").unwrap().clone();
+    assert_eq!(mirror["pushUrl"], "https://***@example.test/a.git");
+    assert!(!list.to_string().contains("secret"));
+    repo.call("remote_set_url", json!({ "name": "mirror", "url": "https://***@example.test/b.git", "push": true })).unwrap();
+    let pushurl = repo.fixture.git(&["config", "--get-all", "remote.mirror.pushurl"]);
+    assert_eq!(String::from_utf8_lossy(&pushurl).trim(), "https://me:secret@example.test/b.git");
+    repo.call("remote_set_url", json!({ "name": "mirror", "url": "", "push": true })).unwrap();
+    let list = repo.call("remote_list", json!({})).unwrap();
+    let mirror = list["remotes"].as_array().unwrap().iter().find(|r| r["name"] == "mirror").unwrap().clone();
+    assert_eq!(mirror["pushUrl"], Value::Null);
+
+    // Removing takes its branches here with it.
+    repo.call("remote_remove", json!({ "name": "mirror" })).unwrap();
+    assert!(repo.fixture.git(&["for-each-ref", "refs/remotes/mirror"]).is_empty());
+
+    // Recorded, but none of it is undone.
+    let history = repo.call("op_history", json!({})).unwrap();
+    let text = history.to_string();
+    assert!(!text.contains("secret"), "{text}");
+    for entry in history["entries"].as_array().unwrap().iter().filter(|e| e["kind"].as_str().unwrap().starts_with("remote-")) {
+        assert_eq!(entry["reason"], "remote", "{entry}");
+    }
+}

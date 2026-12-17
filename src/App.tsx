@@ -1070,10 +1070,11 @@ export default function App() {
   }
 
   /// Runs a branch or remote command and syncs the screen with the result. Only one runs at a time.
-  async function runOp(run: (session: number) => Promise<OpResult>, kind?: MessageKey) {
+  /// Runs one operation on the open repository and takes in what it changed. True when it succeeded.
+  async function runOp(run: (session: number) => Promise<OpResult>, kind?: MessageKey): Promise<boolean> {
     if (kind) await afterAutoRound();
     const s = summary();
-    if (!s || opBusy()) return;
+    if (!s || opBusy()) return false;
     setOpBusy(true);
     if (kind) setJob({ kind, phase: "", percent: null });
     try {
@@ -1083,12 +1084,14 @@ export default function App() {
       adoptWork(result.status);
       setBranches(result.branches);
       if (result.generation !== summary()?.generation) await adopt(await api.summary(s.session));
+      return true;
     } catch (e) {
       // If a remote operation failed for a reason other than auth, auth passed.
       if (kind && !(e instanceof ApiError && e.code === "auth")) setAuthNeeded(false);
       fail(e);
       // Even on failure, some things may have changed (e.g. fetch succeeded for only one remote).
       void refreshWork();
+      return false;
     } finally {
       setOpBusy(false);
       setJob(undefined);
@@ -1734,6 +1737,7 @@ export default function App() {
     { title: "patch.applyClipboardCmd", icon: "branch", run: () => void applyPatchFromClipboard() },
     { title: "manage.openCurrent", icon: "repo", run: () => setManage({ section: "current" }) },
     { title: "manage.openFolders", icon: "repo", run: () => setManage({ section: "folders" }) },
+    { title: "manage.openRemotes", icon: "cloud", run: () => setManage({ section: "current", focus: "remotes" }) },
     { title: "tree.up", icon: "repo", run: goUp },
     { title: "branch.switchTitle", icon: "branch", run: () => !switchBlocked() && setShowBranches(true) },
     ...MODES.map((m) => ({ title: m.command, icon: (m.id === "git" ? "branch" : "editor") as IconName, run: () => setSettings("mode", m.id) })),
@@ -3154,6 +3158,10 @@ export default function App() {
             onNewFolder={() => setNewFolder(true)}
             onError={fail}
             onBusy={setReposBusy}
+            branches={branches()}
+            tracking={work() ? { upstream: work()!.upstream, ahead: work()!.ahead, behind: work()!.behind } : undefined}
+            opBusy={opBusy()}
+            runOp={runOp}
             onClose={() => setManage(undefined)}
           />
         )}
