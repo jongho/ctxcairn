@@ -3,6 +3,7 @@
 import { createEffect, createRoot } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { Language } from "./i18n";
+import { cleanRemote, uniqueRemotes } from "./remoteUrl";
 
 export interface Settings {
   language: Language;
@@ -243,6 +244,8 @@ function load(): Settings {
     if (!Array.isArray(saved.foldedRefs)) saved.foldedRefs = [];
     if (!Array.isArray(saved.repoRoots)) saved.repoRoots = [];
     if (!Array.isArray(saved.recentRemotes)) saved.recentRemotes = [];
+    // Lists kept before addresses were matched loosely may hold one repository twice (`…/repo` and `…/repo.git`).
+    saved.recentRemotes = uniqueRemotes(saved.recentRemotes.filter((u: unknown): u is string => typeof u === "string").map(cleanRemote));
     if (!REPO_SORTS.includes(saved.repoSort)) saved.repoSort = defaults.repoSort;
     if (saved.dateFormat !== "locale") saved.dateFormat = "iso";
     // If a start mode is set, open in that mode regardless of the last mode.

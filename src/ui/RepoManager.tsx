@@ -17,7 +17,7 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { api, type BranchList, type BrowseCopy, type OpResult, type RemoteDetail, type RemoteDetails, type Summary, type WorktreeInfo } from "../api";
 import { fold as foldText } from "../fold";
-import { describeUrl, type HostKind, otherProtocol, webPage, withoutUser } from "../remoteUrl";
+import { describeUrl, type HostKind, otherProtocol, remoteKey, webPage } from "../remoteUrl";
 import { formatBytes, formatNumber, formatTime, type MessageKey, t } from "../i18n";
 import { composing } from "../ime";
 import { type RepoSort, setSettings, settings } from "../settings";
@@ -340,9 +340,10 @@ export default function RepoManager(props: Props) {
   // ── Remotes (addresses opened to browse) ───────────────
 
   const recentRows = createMemo<Row[]>(() => {
-    // The address being browsed comes with its user info masked (`***@`); the list keeps addresses without it.
-    const browsing = props.summary?.browse ? withoutUser(props.summary.browse) : undefined;
-    return settings.recentRemotes.map((url) => ({ key: `ru:${url}`, path: "", label: url, depth: 0, kind: "recent" as const, open: false, current: url === browsing, missing: false, url }));
+    // The address being browsed comes with its user info masked (`***@`) and maybe another spelling (`.git` or not);
+    // matched as the cache matches them.
+    const browsing = props.summary?.browse ? remoteKey(props.summary.browse) : undefined;
+    return settings.recentRemotes.map((url) => ({ key: `ru:${url}`, path: "", label: url, depth: 0, kind: "recent" as const, open: false, current: remoteKey(url) === browsing, missing: false, url }));
   });
 
   /// Undo puts back only this address, where it was: anything opened meanwhile stays in the list.
