@@ -17,7 +17,7 @@ import { batch, createEffect, createMemo, createResource, createSignal, For, on,
 import { createStore, reconcile } from "solid-js/store";
 import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type LinkInfo, type MdRendered, type NestedRepo, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
 import { contentLang, formatBytes, type MessageKey, t } from "../i18n";
-import { setSettings, settings } from "../settings";
+import { rememberView, setSettings, settings, startFileView, startMdView } from "../settings";
 import type { ConfirmRequest } from "./Confirm";
 import { copyText, type MenuItem } from "./ContextMenu";
 import { marksField, rulerBands, setMarks } from "./ChangeMarks";
@@ -1049,7 +1049,7 @@ export default function EditMode(props: Props) {
       const latest = tabs.find((y) => y.path === path);
       if (now.line) await beginEdit(path, true);
       else if (latest && !latest.dirty && latest.mode === "view") {
-        const initialMode = hasRenderedView(path) ? settings.defaultMdView : settings.defaultFileView;
+        const initialMode = hasRenderedView(path) ? startMdView() : startFileView();
         if (initialMode !== "view") {
           await beginEdit(path, true, initialMode);
           if (initialMode === "split" && tabs.find((y) => y.path === path)?.mode === "split") {
@@ -1584,6 +1584,7 @@ export default function EditMode(props: Props) {
         props.onError(new Error(t("edit.cantViewUnsaved")));
         return;
       }
+      rememberView(x.md, mode);
       if (shownPath === x.path && editor) states.set(x.path, editor.state);
       place = capture(x);
       if (x.md && x.file) {
@@ -1608,6 +1609,7 @@ export default function EditMode(props: Props) {
       }
       return patch(x.path, { mode: "view" });
     }
+    rememberView(x.md, mode);
     place = capture(x);
     // A file about to be edited is pinned — clicking another file must not replace the tab being edited.
     if (!x.pinned) patch(x.path, { pinned: true });

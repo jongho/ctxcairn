@@ -8,7 +8,7 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { api, type MdRendered, type TreeEntry } from "../api";
 import { contentLang, t } from "../i18n";
-import { settings } from "../settings";
+import { rememberView, startMdView } from "../settings";
 import type { ConfirmRequest } from "./Confirm";
 import { isHtml, isMarkdown, resolvePath, safeDecode } from "./EditMode";
 import { addCopyButton, copyCode } from "./mdCode";
@@ -26,7 +26,15 @@ interface Node extends TreeEntry {
 type DocMode = "code" | "view" | "split";
 
 /// The starting mode, from the edit-mode setting (its "edit" is this window's "code": nothing is edited here).
-const startMode = (): DocMode => (settings.defaultMdView === "edit" ? "code" : settings.defaultMdView);
+const startMode = (): DocMode => {
+  const mode = startMdView();
+  return mode === "edit" ? "code" : mode;
+};
+/// Switches and remembers the choice for the "last state" setting.
+const choose = (set: (m: DocMode) => void, m: DocMode) => {
+  set(m);
+  rememberView(true, m === "code" ? "edit" : m);
+};
 const rendersAsDoc = (path: string) => isMarkdown(path) || isHtml(path);
 
 export default function BrowseFiles(props: {
@@ -327,15 +335,15 @@ export default function BrowseFiles(props: {
                       </span>
                       <span class="spacer" />
                       <div class="segmented" role="group" aria-label={t("browse.docMode")}>
-                        <button type="button" classList={{ on: mode() === "code" }} aria-pressed={mode() === "code"} onClick={() => setMode("code")}>
+                        <button type="button" classList={{ on: mode() === "code" }} aria-pressed={mode() === "code"} onClick={() => choose(setMode, "code")}>
                           <Icon name="file" size={12} />
                           <span>{t("browse.code")}</span>
                         </button>
-                        <button type="button" classList={{ on: mode() === "view" }} aria-pressed={mode() === "view"} onClick={() => setMode("view")}>
+                        <button type="button" classList={{ on: mode() === "view" }} aria-pressed={mode() === "view"} onClick={() => choose(setMode, "view")}>
                           <Icon name="eye" size={12} />
                           <span>{t("edit.view")}</span>
                         </button>
-                        <button type="button" classList={{ on: mode() === "split" }} aria-pressed={mode() === "split"} onClick={() => setMode("split")}>
+                        <button type="button" classList={{ on: mode() === "split" }} aria-pressed={mode() === "split"} onClick={() => choose(setMode, "split")}>
                           <Icon name="columns" size={12} />
                           <span>{t("edit.split")}</span>
                         </button>
