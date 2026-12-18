@@ -44,9 +44,11 @@ const MAX_BLOBS: usize = 3000;
 const OPENED: &str = "ctxcairn-opened";
 /// The config key holding the masked address a copy was made from.
 const URL_KEY: &str = "ctxcairn.browseurl";
-/// Set on a copy made with every branch. Copies made before that hold only the default branch (`--depth` alone
-/// implies `--single-branch`): they are made again when next opened.
-const ALL_KEY: &str = "ctxcairn.browseallbranches";
+/// How a copy keeps the server's branches; a copy laid out otherwise is made again when next opened. `remotes`: every
+/// branch as `origin/<name>` (none of them is a branch of this computer), with HEAD on the default one. Copies made
+/// before held one branch only (`--depth` alone implies `--single-branch`), or every branch as a local branch.
+const LAYOUT_KEY: &str = "ctxcairn.browselayout";
+const LAYOUT: &str = "remotes";
 /// How a copy is cloned: bare, no file contents, the last [`DEPTH`] commits of every branch.
 pub(crate) const CLONE_FLAGS: [&str; 6] = ["--progress", "--bare", "--filter=blob:none", "--depth", DEPTH, "--no-single-branch"];
 /// The file an app keeps locked (shared) while it has a copy open, so no app's clean-up removes the copy.
@@ -167,9 +169,45 @@ pub(crate) fn url_of(dir: &Path) -> Option<String> {
     (!url.is_empty()).then_some(url)
 }
 
-/// The copy was made with every branch.
-fn all_branches(dir: &Path) -> bool {
-    Git::new(dir).run(&["config", "--get", ALL_KEY], None).is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true")
+/// The copy keeps the server's branches as [`LAYOUT`] says.
+fn laid_out(dir: &Path) -> bool {
+    Git::new(dir).run(&["config", "--get", LAYOUT_KEY], None).is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == LAYOUT)
+}
+
+/// Turns a fresh bare clone's branches into remote branches (`refs/heads/x` → `refs/remotes/origin/x`), points
+/// `origin/HEAD` and HEAD at the default one, and fetches into the same place from then on.
+fn as_remotes(git: &Git) -> Api<()> {
+    let text = |args: &[&str]| git.run(args, None).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).map_err(classify);
+    let default = text(&["symbolic-ref", "-q", "HEAD"]).ok().and_then(|r| r.strip_prefix("refs/heads/").map(str::to_owned));
+    let mut moves = String::new();
+    for line in text(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"])?.lines() {
+        let Some((id, full)) = line.split_once(' ') else { continue };
+        let Some(name) = full.strip_prefix("refs/heads/") else { continue };
+        moves.push_str(&format!("create refs/remotes/origin/{name} {id}\ndelete {full} {id}\n"));
+    }
+    if !moves.is_empty() {
+        git.run(&["update-ref", "--stdin"], Some(moves.as_bytes())).map_err(classify)?;
+    }
+    git.run(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], None).map_err(classify)?;
+    if let Some(name) = default {
+        let target = format!("refs/remotes/origin/{name}");
+        git.run(&["symbolic-ref", "refs/remotes/origin/HEAD", &target], None).map_err(classify)?;
+        git.run(&["symbolic-ref", "HEAD", &target], None).map_err(classify)?;
+    }
+    git.run(&["config", LAYOUT_KEY, LAYOUT], None).map_err(classify)?;
+    Ok(())
+}
+
+/// After a fetch removed the branch HEAD was on (`--prune`), HEAD moves to another of the server's branches.
+fn keep_head(git: &Git) {
+    if matches!(git.run_raw(&["rev-parse", "--verify", "-q", "HEAD^{commit}"], None), Ok((Some(0), _))) {
+        return;
+    }
+    let Ok(out) = git.run(&["for-each-ref", "--count=2", "--format=%(refname)", "refs/remotes/origin"], None) else { return };
+    let list = String::from_utf8_lossy(&out.stdout);
+    let Some(other) = list.lines().find(|r| *r != "refs/remotes/origin/HEAD") else { return };
+    let _ = git.run(&["symbolic-ref", "HEAD", other], None);
+    let _ = git.run(&["symbolic-ref", "refs/remotes/origin/HEAD", other], None);
 }
 
 /// The repository's name in an address: its last part, without `.git`.
@@ -274,8 +312,8 @@ pub(crate) fn open(manager: &Manager, url: &str) -> Api<Value> {
     private(&dir);
     let name = format!("{}.git", key(url));
     let copy = dir.join(&name);
-    // A copy made with the default branch only is made again, unless another ctxcairn has it open.
-    if copy.is_dir() && url_of(&copy).is_some() && !all_branches(&copy) && free(&copy) {
+    // A copy laid out the old way is made again, unless another ctxcairn has it open.
+    if copy.is_dir() && url_of(&copy).is_some() && !laid_out(&copy) && free(&copy) {
         let _ = std::fs::remove_dir_all(&copy);
     }
     if copy.is_dir() && url_of(&copy).is_some() {
@@ -297,10 +335,11 @@ pub(crate) fn open(manager: &Manager, url: &str) -> Api<Value> {
         return Err(e);
     }
     let git = Git::new(&copy);
-    // A bare clone keeps no refspec: fetching again then updates the branches as they are on the server.
-    for (k, v) in [("remote.origin.fetch", "+refs/heads/*:refs/heads/*"), (URL_KEY, redact(url).as_str()), (ALL_KEY, "true")] {
-        git.run(&["config", k, v], None).map_err(classify)?;
+    if let Err(e) = as_remotes(&git) {
+        let _ = std::fs::remove_dir_all(&copy);
+        return Err(e);
     }
+    git.run(&["config", URL_KEY, &redact(url)], None).map_err(classify)?;
     private(&copy);
     touch(&copy);
     hold(&copy);
@@ -520,6 +559,7 @@ pub(crate) fn fetch(session: &Session, input: FetchIn) -> Api<Value> {
     let out = talk(session, &args, &cancel, true, false);
     drop(job);
     out?;
+    keep_head(&crate::worktrees::runner(session));
     let _ = session.refresh_if_changed();
     json(crate::api::summary(session, &session.snapshot()))
 }
@@ -591,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_holds_every_branch() {
+    fn a_copy_holds_every_branch_as_a_remote_branch() {
         let tmp = std::env::temp_dir().join(format!("ctxcairn-browse-branches-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -600,8 +640,9 @@ mod tests {
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
+        let commit = |m: &str| git(&["-C", "src", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", m]);
         git(&["init", "-q", "-b", "main", "src"]);
-        git(&["-C", "src", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]);
+        commit("a");
         git(&["-C", "src", "branch", "dev"]);
         git(&["-C", "src", "branch", "feature/x"]);
         let url = format!("file://{}", tmp.join("src").display());
@@ -609,11 +650,28 @@ mod tests {
         args.extend(CLONE_FLAGS.iter().filter(|f| **f != "--progress"));
         args.extend(["--", url.as_str(), "copy.git"]);
         git(&args);
-        let refs = git(&["-C", "copy.git", "for-each-ref", "--format=%(refname)", "refs/heads"]);
-        assert_eq!(refs.lines().collect::<Vec<_>>(), ["refs/heads/dev", "refs/heads/feature/x", "refs/heads/main"]);
-        assert!(!all_branches(&tmp.join("copy.git")));
-        git(&["-C", "copy.git", "config", ALL_KEY, "true"]);
-        assert!(all_branches(&tmp.join("copy.git")));
+        let copy = tmp.join("copy.git");
+        assert!(!laid_out(&copy));
+        as_remotes(&Git::new(&copy)).unwrap();
+        assert!(laid_out(&copy));
+        let refs = || git(&["-C", "copy.git", "for-each-ref", "--format=%(refname)"]);
+        assert_eq!(refs().lines().collect::<Vec<_>>(), ["refs/remotes/origin/HEAD", "refs/remotes/origin/dev", "refs/remotes/origin/feature/x", "refs/remotes/origin/main"]);
+        assert_eq!(git(&["-C", "copy.git", "symbolic-ref", "HEAD"]), "refs/remotes/origin/main");
+
+        // Fetching again keeps them there: a new branch arrives as a remote branch, and HEAD follows its branch.
+        git(&["-C", "src", "branch", "late"]);
+        commit("b");
+        git(&["-C", "copy.git", "fetch", "-q", "--prune", "origin"]);
+        assert!(refs().contains("refs/remotes/origin/late"));
+        assert!(!refs().contains("refs/heads/"));
+        assert_eq!(git(&["-C", "copy.git", "rev-parse", "HEAD"]), git(&["-C", "src", "rev-parse", "main"]));
+
+        // The branch HEAD was on goes away on the server: HEAD moves to another one.
+        git(&["-C", "src", "checkout", "-q", "dev"]);
+        git(&["-C", "src", "branch", "-q", "-D", "main"]);
+        git(&["-C", "copy.git", "fetch", "-q", "--prune", "origin"]);
+        keep_head(&Git::new(&copy));
+        assert_eq!(git(&["-C", "copy.git", "symbolic-ref", "HEAD"]), "refs/remotes/origin/dev");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

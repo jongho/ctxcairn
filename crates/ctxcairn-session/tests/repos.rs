@@ -206,7 +206,17 @@ fn a_browsing_copy_fetches_contents_when_shown_and_changes_nothing() {
     let url = format!("file://{}", source.display());
     git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", "--no-single-branch", &url, copy.to_str().unwrap()], &tmp);
     git(&["config", "ctxcairn.browseurl", "https://example.test/team/x"], &copy);
-    git(&["config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"], &copy);
+    // The server's branches as remote branches, HEAD on the default one (as browse_open lays a copy out).
+    let default = git(&["symbolic-ref", "HEAD"], &copy);
+    for line in git(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], &copy).lines() {
+        let (id, full) = line.split_once(' ').unwrap();
+        let name = full.strip_prefix("refs/heads/").unwrap();
+        git(&["update-ref", &format!("refs/remotes/origin/{name}"), id], &copy);
+        git(&["update-ref", "-d", full], &copy);
+    }
+    let default = default.replace("refs/heads/", "refs/remotes/origin/");
+    git(&["symbolic-ref", "HEAD", &default], &copy);
+    git(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], &copy);
     let head = git(&["rev-parse", "HEAD"], &copy);
     let missing = |c: &str| git(&["rev-list", "--objects", "--missing=print", c], &copy).lines().filter(|l| l.starts_with('?')).count();
     let before = missing(&head);
@@ -217,6 +227,9 @@ fn a_browsing_copy_fetches_contents_when_shown_and_changes_nothing() {
     let summary = dispatch(&manager, "open_repo", json!({ "path": copy })).unwrap();
     assert_eq!(summary["browse"], "https://example.test/team/x");
     assert_eq!(summary["name"], "x");
+    let refs = summary["refs"].as_array().unwrap();
+    assert!(refs.iter().all(|r| r["kind"] != "branch"), "no branch of this computer: {refs:?}");
+    assert!(refs.iter().any(|r| r["kind"] == "remote" && r["head"] == true && r["fullName"] == default.as_str()), "{refs:?}");
     let session = summary["session"].as_u64().unwrap();
     let call = |command: &str, mut input: Value| {
         input["session"] = json!(session);
