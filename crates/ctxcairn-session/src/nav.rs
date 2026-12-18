@@ -161,8 +161,10 @@ pub fn merge(session: &Session, input: MergeIn) -> Api<Value> {
     json(found.map(|i| history.ids[i as usize].to_string()))
 }
 
+/// Counting parents not read yet, as the graph does when it draws a merge: a merge whose other parent lies beyond
+/// what has been read is still one.
 fn is_merge(history: &History, i: u32) -> bool {
-    history.parents.row(i as usize).len() > 1
+    history.parent_count(i as usize) > 1
 }
 
 fn older_merge(history: &History, start: u32) -> Option<u32> {
