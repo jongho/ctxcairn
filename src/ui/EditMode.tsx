@@ -1609,11 +1609,13 @@ export default function EditMode(props: Props) {
       }
       return patch(x.path, { mode: "view" });
     }
-    rememberView(x.md, mode);
     place = capture(x);
     // A file about to be edited is pinned — clicking another file must not replace the tab being edited.
     if (!x.pinned) patch(x.path, { pinned: true });
     void beginEdit(x.path, false, mode).then(() => {
+      // Remembered only once the switch took: a file that can't be edited stays in view and teaches nothing.
+      if (tabs.find((y) => y.path === x.path)?.mode !== mode) return;
+      rememberView(x.md, mode);
       if (mode === "split") void refreshPreview(x.path);
     });
   }
