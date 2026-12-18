@@ -1651,7 +1651,8 @@ export default function App() {
   }
 
   /// The name for HEAD in menus: its branch, or HEAD when detached.
-  const headName = () => branches()?.branches.find((b) => b.current)?.name ?? "HEAD";
+  // A browsed remote has no branch of its own: HEAD is on the server's default branch (`origin/main`).
+  const headName = () => branches()?.branches.find((b) => b.current)?.name ?? summary()?.refs.find((r) => r.head)?.name ?? "HEAD";
 
   async function jumpOrSay(commit: string) {
     const s = summary();
