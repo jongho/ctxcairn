@@ -44,6 +44,11 @@ const MAX_BLOBS: usize = 3000;
 const OPENED: &str = "ctxcairn-opened";
 /// The config key holding the masked address a copy was made from.
 const URL_KEY: &str = "ctxcairn.browseurl";
+/// Set on a copy made with every branch. Copies made before that hold only the default branch (`--depth` alone
+/// implies `--single-branch`): they are made again when next opened.
+const ALL_KEY: &str = "ctxcairn.browseallbranches";
+/// How a copy is cloned: bare, no file contents, the last [`DEPTH`] commits of every branch.
+pub(crate) const CLONE_FLAGS: [&str; 6] = ["--progress", "--bare", "--filter=blob:none", "--depth", DEPTH, "--no-single-branch"];
 /// The file an app keeps locked (shared) while it has a copy open, so no app's clean-up removes the copy.
 const LOCK: &str = "ctxcairn.lock";
 /// A content fetch that has sent nothing for this long is taken as stuck and stopped — not while a sign-in is asked.
@@ -162,6 +167,11 @@ pub(crate) fn url_of(dir: &Path) -> Option<String> {
     (!url.is_empty()).then_some(url)
 }
 
+/// The copy was made with every branch.
+fn all_branches(dir: &Path) -> bool {
+    Git::new(dir).run(&["config", "--get", ALL_KEY], None).is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true")
+}
+
 /// The repository's name in an address: its last part, without `.git`.
 pub(crate) fn name_of(url: &str) -> String {
     let last = url.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or(url);
@@ -264,6 +274,10 @@ pub(crate) fn open(manager: &Manager, url: &str) -> Api<Value> {
     private(&dir);
     let name = format!("{}.git", key(url));
     let copy = dir.join(&name);
+    // A copy made with the default branch only is made again, unless another ctxcairn has it open.
+    if copy.is_dir() && url_of(&copy).is_some() && !all_branches(&copy) && free(&copy) {
+        let _ = std::fs::remove_dir_all(&copy);
+    }
     if copy.is_dir() && url_of(&copy).is_some() {
         touch(&copy);
         hold(&copy);
@@ -274,14 +288,17 @@ pub(crate) fn open(manager: &Manager, url: &str) -> Api<Value> {
     if copy.exists() {
         let _ = std::fs::remove_dir_all(&copy);
     }
-    let made = crate::repos::run_clone(manager, url, &dir, &["clone", "--progress", "--bare", "--filter=blob:none", "--depth", DEPTH, "--", url, &name]);
+    let mut args = vec!["clone"];
+    args.extend(CLONE_FLAGS);
+    args.extend(["--", url, &name]);
+    let made = crate::repos::run_clone(manager, url, &dir, &args);
     if let Err(e) = made {
         let _ = std::fs::remove_dir_all(&copy);
         return Err(e);
     }
     let git = Git::new(&copy);
     // A bare clone keeps no refspec: fetching again then updates the branches as they are on the server.
-    for (k, v) in [("remote.origin.fetch", "+refs/heads/*:refs/heads/*"), (URL_KEY, redact(url).as_str())] {
+    for (k, v) in [("remote.origin.fetch", "+refs/heads/*:refs/heads/*"), (URL_KEY, redact(url).as_str()), (ALL_KEY, "true")] {
         git.run(&["config", k, v], None).map_err(classify)?;
     }
     private(&copy);
@@ -571,5 +588,32 @@ mod tests {
         assert_eq!(plain("https://me:tok@Host.example/x/"), "https://host.example/x");
         assert_eq!(name_of("https://github.com/a/b.git"), "b");
         assert_eq!(name_of("git@h:team/c"), "c");
+    }
+
+    #[test]
+    fn a_copy_holds_every_branch() {
+        let tmp = std::env::temp_dir().join(format!("ctxcairn-browse-branches-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&tmp).env("GIT_CONFIG_GLOBAL", "/dev/null").args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main", "src"]);
+        git(&["-C", "src", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]);
+        git(&["-C", "src", "branch", "dev"]);
+        git(&["-C", "src", "branch", "feature/x"]);
+        let url = format!("file://{}", tmp.join("src").display());
+        let mut args = vec!["clone", "-q"];
+        args.extend(CLONE_FLAGS.iter().filter(|f| **f != "--progress"));
+        args.extend(["--", url.as_str(), "copy.git"]);
+        git(&args);
+        let refs = git(&["-C", "copy.git", "for-each-ref", "--format=%(refname)", "refs/heads"]);
+        assert_eq!(refs.lines().collect::<Vec<_>>(), ["refs/heads/dev", "refs/heads/feature/x", "refs/heads/main"]);
+        assert!(!all_branches(&tmp.join("copy.git")));
+        git(&["-C", "copy.git", "config", ALL_KEY, "true"]);
+        assert!(all_branches(&tmp.join("copy.git")));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

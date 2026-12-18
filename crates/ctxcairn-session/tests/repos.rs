@@ -204,7 +204,7 @@ fn a_browsing_copy_fetches_contents_when_shown_and_changes_nothing() {
     // As browse_open makes it, but from a file:// address (which browse_open itself turns away as local).
     let copy = cache.join("browse").join("0000000000000000.git");
     let url = format!("file://{}", source.display());
-    git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", &url, copy.to_str().unwrap()], &tmp);
+    git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", "--no-single-branch", &url, copy.to_str().unwrap()], &tmp);
     git(&["config", "ctxcairn.browseurl", "https://example.test/team/x"], &copy);
     git(&["config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"], &copy);
     let head = git(&["rev-parse", "HEAD"], &copy);
@@ -297,7 +297,7 @@ fn a_browsing_copy_shows_any_file_of_a_large_commit_and_is_kept_while_another_ap
     std::fs::create_dir_all(cache.join("browse")).unwrap();
     let copy = cache.join("browse").join("0000000000000001.git");
     let url = format!("file://{}", source.display());
-    git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", &url, copy.to_str().unwrap()], &tmp);
+    git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", "--no-single-branch", &url, copy.to_str().unwrap()], &tmp);
     git(&["config", "ctxcairn.browseurl", "https://example.test/team/many"], &copy);
     let head = git(&["rev-parse", "HEAD"], &copy);
 
@@ -345,7 +345,7 @@ fn a_hanging_content_fetch_is_stopped_by_cancel() {
     git(&["config", "uploadpack.allowAnySHA1InWant", "true"], &source);
     let copy = cache.join("browse").join("0000000000000002.git");
     let url = format!("file://{}", source.display());
-    git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", &url, copy.to_str().unwrap()], &tmp);
+    git(&["clone", "-q", "--bare", "--filter=blob:none", "--depth", "1000", "--no-single-branch", &url, copy.to_str().unwrap()], &tmp);
     git(&["config", "ctxcairn.browseurl", "https://example.test/team/hang"], &copy);
     // A server that never answers.
     let hang = tmp.join("hang.sh");
