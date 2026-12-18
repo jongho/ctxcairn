@@ -339,6 +339,7 @@ export const api = {
   mergeBase: (session: number, id: string) => rpc<string | null>("merge_base", { session, id }),
   /** The nearest commit along `id`'s line where history parts, older or newer. Null when there is none. */
   fork: (session: number, id: string, older: boolean) => rpc<string | null>("fork", { session, id, older }),
+  mergeNav: (session: number, id: string, older: boolean) => rpc<string | null>("merge_nav", { session, id, older }),
   patchText: (session: number, of: PatchOf) => rpc<PatchText>("patch_text", { session, of }),
   patchSave: (session: number, of: PatchOf, to: string) => rpc<null>("patch_save", { session, of, to }),
   patchInspect: (session: number, source: PatchSource) => rpc<PatchInfo>("patch_inspect", { session, source }),
