@@ -6,7 +6,15 @@ import { t } from "../i18n";
 type Mermaid = typeof import("mermaid").default;
 type Drawn = { svg: string; id: string } | { error: string };
 /** What a diagram is drawn in: Mermaid's theme name and, for a Markdown color theme, its colors. */
-type Look = { theme: "default" | "dark" | "base"; themeVariables?: Record<string, string | boolean> };
+type Theme = NonNullable<import("mermaid").MermaidConfig["theme"]>;
+type Look = { theme: Theme; themeVariables?: Record<string, string | boolean> };
+/** Mermaid's theme for each diagram style, light and dark. */
+const STYLES: Record<string, [Theme, Theme]> = {
+  default: ["default", "dark"],
+  classic: ["classic", "classic-dark"],
+  neo: ["neo", "neo-dark"],
+  redux: ["redux", "redux-dark"],
+};
 
 let loading: Promise<Mermaid> | undefined;
 /** Diagrams drawn already, by look and text: the preview redraws on every keystroke. */
@@ -44,6 +52,8 @@ function hex(color: string): string | undefined {
 /** The look for diagrams inside `body` (a `.md-body`): light or dark, in the Markdown color theme if one is chosen. */
 function lookOf(body: Element | null): Look {
   const dark = getComputedStyle(document.documentElement).colorScheme.includes("dark");
+  const chosen = document.documentElement.dataset.mdDiagrams;
+  if (chosen && Object.prototype.hasOwnProperty.call(STYLES, chosen)) return { theme: STYLES[chosen][dark ? 1 : 0] };
   if (!body || !document.documentElement.dataset.mdColors) return { theme: dark ? "dark" : "default" };
   // The theme's colors are custom properties mixed in CSS: read them through an element that uses them.
   const probe = document.createElement("span");
@@ -204,7 +214,7 @@ async function redraw() {
 /** What the colors of the diagrams on screen depend on, when they were drawn. */
 let lastLook: string | undefined;
 function signature() {
-  return `${getComputedStyle(document.documentElement).colorScheme}|${document.documentElement.dataset.mdColors ?? ""}`;
+  return `${getComputedStyle(document.documentElement).colorScheme}|${document.documentElement.dataset.mdColors ?? ""}|${document.documentElement.dataset.mdDiagrams ?? ""}`;
 }
 function lookMaybeChanged() {
   if (!loading) return;
@@ -213,5 +223,5 @@ function lookMaybeChanged() {
   lastLook = now;
   void redraw();
 }
-new MutationObserver(lookMaybeChanged).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-md-colors"] });
+new MutationObserver(lookMaybeChanged).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-md-colors", "data-md-diagrams"] });
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", lookMaybeChanged);
