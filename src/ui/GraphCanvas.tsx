@@ -66,7 +66,9 @@ interface Props {
   onContext?: (row: Row, event: MouseEvent) => void;
   /** Double-clicked a row, or pressed Enter on the selected one. `at` is where a menu for it would open. */
   onActivate?: (row: Row, at: { x: number; y: number }) => void;
-  /** Alt ↑ or ↓ on a row: to the nearest fork along its line, newer or older. */
+  /** Alt ↑ or ↓ on a row: to the nearest merge along its line, newer or older. */
+  onMerge?: (row: Row, older: boolean) => void;
+  /** Alt Shift ↑ or ↓ on a row: to the nearest fork along its line, newer or older. */
   onFork?: (row: Row, older: boolean) => void;
   onDrawMs: (ms: number) => void;
   handle: (h: GraphHandle) => void;
@@ -541,10 +543,10 @@ export default function GraphCanvas(props: Props) {
   });
 
   function onKey(e: KeyboardEvent) {
-    // Alt/⌥ ↑ and ↓: to the nearest commit up or down this line where history parts.
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    // Alt/⌥ ↑ and ↓: to the nearest merge up or down this line; with Shift, to where history parts.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       const row = selected >= 0 ? rowAt(selected) : undefined;
-      if (row) props.onFork?.(row, e.key === "ArrowDown");
+      if (row) (e.shiftKey ? props.onFork : props.onMerge)?.(row, e.key === "ArrowDown");
       e.preventDefault();
       return;
     }
