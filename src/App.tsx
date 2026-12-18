@@ -1650,6 +1650,18 @@ export default function App() {
     }
   }
 
+  async function goMerge(id: string, older: boolean) {
+    const s = summary();
+    if (!s) return;
+    try {
+      const at = await api.mergeNav(s.session, id, older);
+      if (!at) return say(t(older ? "nav.noOlderMerge" : "nav.noNewerMerge"));
+      await jumpOrSay(at);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
   /// The name for HEAD in menus: its branch, or HEAD when detached.
   // A browsed remote has no branch of its own: HEAD is on the server's default branch (`origin/main`).
   const headName = () => branches()?.branches.find((b) => b.current)?.name ?? summary()?.refs.find((r) => r.head)?.name ?? "HEAD";
@@ -2976,6 +2988,7 @@ export default function App() {
                         onDrawMs={setDrawMs}
                         handle={(h) => (graph = h)}
                         onActivate={(row, at) => activateRow(row, at)}
+                        onMerge={(row, older) => void goMerge(row.id, older)}
                         onFork={(row, older) => void goFork(row.id, older)}
                         onContext={(row, event) =>
                           openMenu(event, [
@@ -2990,6 +3003,8 @@ export default function App() {
                             null,
                             { label: t("nav.mergeBase", { name: headName() }), disabled: row.head, run: () => void goMergeBase(row.id) },
                             // Newer above older, as in the graph (and as ↑ is above ↓).
+                            { label: withKey(t("nav.newerMerge"), "graphMerge", 1), run: () => void goMerge(row.id, false) },
+                            { label: withKey(t("nav.olderMerge"), "graphMerge", 0), run: () => void goMerge(row.id, true) },
                             { label: withKey(t("nav.newerFork"), "graphFork", 1), run: () => void goFork(row.id, false) },
                             { label: withKey(t("nav.olderFork"), "graphFork", 0), run: () => void goFork(row.id, true) },
                             null,

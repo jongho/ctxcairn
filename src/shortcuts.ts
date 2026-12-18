@@ -46,7 +46,8 @@ export const SHORTCUTS = {
   commit: { keys: [`${MOD}Enter`], label: "work.commit" },
   graphMove: { keys: ["↑", "↓", "PageUp", "PageDown", "Home", "End"], label: "keys.graphMove" },
   graphSwitch: { keys: ["Enter"], label: "keys.graphSwitch" },
-  graphFork: { keys: [`${ALT}↓`, `${ALT}↑`], aria: ["Alt+ArrowDown", "Alt+ArrowUp"], label: "keys.graphFork" },
+  graphMerge: { keys: [`${ALT}↓`, `${ALT}↑`], aria: ["Alt+ArrowDown", "Alt+ArrowUp"], label: "keys.graphMerge" },
+  graphFork: { keys: [`${ALT}${SHIFT}↓`, `${ALT}${SHIFT}↑`], aria: ["Alt+Shift+ArrowDown", "Alt+Shift+ArrowUp"], label: "keys.graphFork" },
   workPick: { keys: [`${MOD}${CLICK}`, `${SHIFT}${CLICK}`, `${SHIFT}↑↓`, `${MOD}A`], label: "keys.workPick" },
   workStage: { keys: ["Space", "Enter"], label: "keys.workStage" },
   workDiscard: { keys: [mac ? "⌘⌫" : "Delete"], label: "keys.workDiscard" },
@@ -76,7 +77,7 @@ export const GROUPS: { group: ShortcutGroup; title: MessageKey; ids: ShortcutId[
     title: "keys.general",
     ids: ["palette", "openRepo", "settings", "closeWindow", "modeGit", "modeEdit", "sidebar", "manage", "repoUp", "undo", "redo", "zoom", "escape"],
   },
-  { group: "git", title: "keys.git", ids: ["search", "gitOpen", "work", "commit", "graphMove", "graphSwitch", "graphFork", "workPick", "workStage", "workDiscard"] },
+  { group: "git", title: "keys.git", ids: ["search", "gitOpen", "work", "commit", "graphMove", "graphSwitch", "graphMerge", "graphFork", "workPick", "workStage", "workDiscard"] },
   {
     group: "edit",
     title: "keys.edit",
