@@ -99,6 +99,10 @@ export interface Settings {
   defaultFileView: DefaultFileView;
   /** Edit mode — initial mode when opening a Markdown or HTML file. */
   defaultMdView: DefaultMdView;
+  /** The state a regular file was last switched to. Used when `defaultFileView` is `last`. */
+  lastFileView: Exclude<DefaultFileView, "last">;
+  /** The state a Markdown or HTML document was last switched to. Used when `defaultMdView` is `last`. */
+  lastMdView: Exclude<DefaultMdView, "last">;
   /** Edit-mode screen per repository — open tabs, selected tab, expanded folders. Keyed by repository path. */
   editState: Record<string, EditState>;
   /** Registered repositories. List order is display order. */
@@ -160,7 +164,9 @@ export type Theme = "system" | "light" | "dark";
 /** Screen modes. When adding a mode, add it here and to the mode list in `App.tsx`. */
 export type Mode = "git" | "edit";
 
-export type DefaultFileView = "view" | "edit";
+export const DEFAULT_FILE_VIEWS = ["last", "view", "edit"] as const;
+/** `last`: the state the last regular file was switched to (`lastFileView`). */
+export type DefaultFileView = (typeof DEFAULT_FILE_VIEWS)[number];
 export const EDIT_BACKGROUNDS = ["none", "grid", "dots", "ruled", "graph"] as const;
 export type EditBackground = (typeof EDIT_BACKGROUNDS)[number];
 export const EDIT_TINTS = ["default", "cream", "mint", "sky", "lavender"] as const;
@@ -169,7 +175,9 @@ export const MD_COLORS = ["plain", "calm", "docs", "notebook", "report", "editor
 export type MdColors = (typeof MD_COLORS)[number];
 export const MD_DIAGRAMS = ["auto", "default", "classic", "neo", "redux"] as const;
 export type MdDiagrams = (typeof MD_DIAGRAMS)[number];
-export type DefaultMdView = "view" | "edit" | "split";
+export const DEFAULT_MD_VIEWS = ["last", "view", "edit", "split"] as const;
+/** `last`: the state the last Markdown or HTML document was switched to (`lastMdView`). */
+export type DefaultMdView = (typeof DEFAULT_MD_VIEWS)[number];
 /// Font weights offered, as CSS numbers. Stored as numbers, so labels can change without touching saved settings.
 export const FONT_WEIGHTS = [300, 400, 500] as const;
 export type FontWeight = (typeof FONT_WEIGHTS)[number];
@@ -231,8 +239,11 @@ function load(): Settings {
     mdWidth: "narrow",
     mdColors: "docs",
     mdDiagrams: "auto",
-    defaultFileView: "edit",
-    defaultMdView: "edit",
+    defaultFileView: "last",
+    defaultMdView: "last",
+    // Where `last` starts before anything has been switched: files to edit, documents to read.
+    lastFileView: "edit",
+    lastMdView: "view",
     editState: {},
     repos: [],
     recentRepos: [],
@@ -253,6 +264,10 @@ function load(): Settings {
     if (!EDIT_TINTS.includes(saved.editTint)) saved.editTint = defaults.editTint;
     if (!MD_COLORS.includes(saved.mdColors)) saved.mdColors = defaults.mdColors;
     if (!MD_DIAGRAMS.includes(saved.mdDiagrams)) saved.mdDiagrams = defaults.mdDiagrams;
+    if (!DEFAULT_FILE_VIEWS.includes(saved.defaultFileView)) saved.defaultFileView = defaults.defaultFileView;
+    if (!DEFAULT_MD_VIEWS.includes(saved.defaultMdView)) saved.defaultMdView = defaults.defaultMdView;
+    if (saved.lastFileView !== "view" && saved.lastFileView !== "edit") saved.lastFileView = defaults.lastFileView;
+    if (!["view", "edit", "split"].includes(saved.lastMdView)) saved.lastMdView = defaults.lastMdView;
     if (!HAN_LANGS.includes(saved.hanLang)) saved.hanLang = defaults.hanLang;
     // The weight choice is off the settings for now, so every font is Regular, whatever was chosen before. The
     // settings and what applies them stay, to bring the choice back.
@@ -357,3 +372,16 @@ createRoot(() => {
     else document.documentElement.dataset.mdDiagrams = settings.mdDiagrams;
   });
 });
+
+/// The state a regular file opens in, with `last` resolved.
+export const startFileView = (): Exclude<DefaultFileView, "last"> =>
+  settings.defaultFileView === "last" ? settings.lastFileView : settings.defaultFileView;
+/// The state a Markdown or HTML document opens in, with `last` resolved.
+export const startMdView = (): Exclude<DefaultMdView, "last"> =>
+  settings.defaultMdView === "last" ? settings.lastMdView : settings.defaultMdView;
+/// Remembers a state the person switched to, for `last`.
+export function rememberView(md: boolean, mode: "view" | "edit" | "split") {
+  if (md) {
+    if (settings.lastMdView !== mode) setSettings("lastMdView", mode);
+  } else if (mode !== "split" && settings.lastFileView !== mode) setSettings("lastFileView", mode);
+}
