@@ -3691,6 +3691,7 @@ export default function App() {
                 <small class="dim">{t("edit.defaultFileViewHint")}</small>
               </span>
               <select value={settings.defaultFileView} onChange={(e) => setSettings("defaultFileView", e.currentTarget.value as DefaultFileView)}>
+                <option value="last">{t("edit.lastView")}</option>
                 <option value="edit">{t("edit.edit")}</option>
                 <option value="view">{t("edit.view")}</option>
               </select>
@@ -3702,6 +3703,7 @@ export default function App() {
                 <small class="dim">{t("edit.defaultMdViewHint")}</small>
               </span>
               <select value={settings.defaultMdView} onChange={(e) => setSettings("defaultMdView", e.currentTarget.value as DefaultMdView)}>
+                <option value="last">{t("edit.lastView")}</option>
                 <option value="edit">{t("edit.edit")}</option>
                 <option value="view">{t("edit.view")}</option>
                 <option value="split">{t("edit.split")}</option>
