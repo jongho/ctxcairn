@@ -189,6 +189,8 @@ fn as_remotes(git: &Git) -> Api<()> {
         git.run(&["update-ref", "--stdin"], Some(moves.as_bytes())).map_err(classify)?;
     }
     git.run(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], None).map_err(classify)?;
+    // git 2.48 and later then keep `origin/HEAD` on the server's default branch as it changes; older ones ignore this.
+    git.run(&["config", "remote.origin.followRemoteHEAD", "always"], None).map_err(classify)?;
     if let Some(name) = default {
         let target = format!("refs/remotes/origin/{name}");
         git.run(&["symbolic-ref", "refs/remotes/origin/HEAD", &target], None).map_err(classify)?;
@@ -198,9 +200,18 @@ fn as_remotes(git: &Git) -> Api<()> {
     Ok(())
 }
 
-/// After a fetch removed the branch HEAD was on (`--prune`), HEAD moves to another of the server's branches.
+/// After a fetch, HEAD goes where `origin/HEAD` is: the server's default branch, if it changed. When that is gone too
+/// (`--prune` removed the branch), HEAD and `origin/HEAD` move to another of the server's branches.
 fn keep_head(git: &Git) {
-    if matches!(git.run_raw(&["rev-parse", "--verify", "-q", "HEAD^{commit}"], None), Ok((Some(0), _))) {
+    let resolves = |name: &str| matches!(git.run_raw(&["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")], None), Ok((Some(0), _)));
+    let symref = |name: &str| git.run(&["symbolic-ref", "-q", name], None).ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    if resolves("refs/remotes/origin/HEAD") {
+        if let Some(default) = symref("refs/remotes/origin/HEAD").filter(|d| symref("HEAD").as_ref() != Some(d)) {
+            let _ = git.run(&["symbolic-ref", "HEAD", &default], None);
+        }
+        return;
+    }
+    if resolves("HEAD") {
         return;
     }
     let Ok(out) = git.run(&["for-each-ref", "--count=2", "--format=%(refname)", "refs/remotes/origin"], None) else { return };
@@ -665,6 +676,13 @@ mod tests {
         assert!(refs().contains("refs/remotes/origin/late"));
         assert!(!refs().contains("refs/heads/"));
         assert_eq!(git(&["-C", "copy.git", "rev-parse", "HEAD"]), git(&["-C", "src", "rev-parse", "main"]));
+
+        // The server's default branch changes (`origin/HEAD` moved, as a fetch with followRemoteHEAD does): HEAD follows.
+        git(&["-C", "copy.git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/late"]);
+        keep_head(&Git::new(&copy));
+        assert_eq!(git(&["-C", "copy.git", "symbolic-ref", "HEAD"]), "refs/remotes/origin/late");
+        git(&["-C", "copy.git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        keep_head(&Git::new(&copy));
 
         // The branch HEAD was on goes away on the server: HEAD moves to another one.
         git(&["-C", "src", "checkout", "-q", "dev"]);
