@@ -11,7 +11,7 @@ import { encodingChoices, formatBytes, formatNumber, type MessageKey, t } from "
 import { settings } from "../settings";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
 import type { ConfirmRequest } from "./Confirm";
-import DocView, { type DocFormat } from "./DocView";
+import DocView, { type DocFormat, type DocHandle } from "./DocView";
 import FontView from "./FontView";
 import { heifToPng, isHeif } from "./heic";
 import Icon from "./Icon";
@@ -73,11 +73,17 @@ export default function FileView(props: Props) {
   let searchBox!: HTMLInputElement;
   // A PDF has its own find box, opened on request like the rendered Markdown view's.
   let pdf: PdfHandle | undefined;
-  /// Opens the find box that fits the file: the PDF viewer's, or the search field in the bar for text.
+  // Word and Hangul documents have one too.
+  let docFind: DocHandle | undefined;
+  /// Opens the find box that fits the file: the PDF or document viewer's, or the search field in the bar for text.
   function openFind(): boolean {
     const kind = info()?.kind;
     if (kind === "pdf" && pdf) {
       pdf.openFind();
+      return true;
+    }
+    if (kind && DOC_KINDS.includes(kind) && docFind) {
+      docFind.openFind();
       return true;
     }
     if (kind !== "text" || !searchBox?.isConnected) return false;
@@ -303,6 +309,7 @@ export default function FileView(props: Props) {
                       src={file().image ?? ""}
                       format={file().kind as DocFormat}
                       confirm={props.confirm}
+                      handle={(h) => (docFind = h)}
                       fallback={
                         <Show when={file().binary}>
                           {(bin) => (
