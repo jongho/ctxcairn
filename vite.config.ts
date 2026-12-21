@@ -13,7 +13,7 @@ const version: string = JSON.parse(readFileSync(new URL("./package.json", import
 /// node_modules while developing, and copied next to the app by a build. Each folder keeps its license files.
 const PDFJS_ROOT = "node_modules/pdfjs-dist";
 const PDFJS_DIRS = ["cmaps", "standard_fonts", "wasm"];
-// WebAssembly is off in the viewer (the app's CSP doesn't allow it), so only the plain JavaScript decoders are shipped.
+// pdf.js runs without WebAssembly (`useWasm: false` in the PDF view), so only its plain JavaScript decoders are shipped.
 const pdfjsFile = (path: string) => !path.endsWith(".wasm") && !path.endsWith("quickjs-eval.js");
 
 function pdfjsAssets(): Plugin {

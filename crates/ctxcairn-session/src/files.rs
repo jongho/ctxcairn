@@ -92,6 +92,13 @@ impl OpenFile {
                     file.raw = blob.data;
                 }
             }
+            // Like a PDF, the info card stays for the footer and for a document the view can't draw.
+            Kind::Document(_) => {
+                file.binary = Some(inspect::inspect(&blob.data));
+                if blob.data.len() <= blob::MAX_PDF_BYTES {
+                    file.raw = blob.data;
+                }
+            }
             // Like a PDF, the info card stays for the footer and for a font the webview refuses.
             Kind::Font(format) => {
                 file.binary = Some(inspect::inspect(&blob.data));

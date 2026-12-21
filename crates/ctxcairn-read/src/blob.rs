@@ -30,9 +30,30 @@ pub enum Kind {
     Pdf,
     /// A font file, shown as type samples.
     Font(crate::font::Format),
+    /// A word-processor document (Word, Hangul), drawn page by page in the view.
+    Document(DocFormat),
     /// Git LFS pointer. The real content is not in the repository.
     LfsPointer { size: u64 },
     TooLarge,
+}
+
+/// Word-processor formats the view can draw. HWP and HWPX are drawn by rhwp, DOCX by docx-preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocFormat {
+    Docx,
+    Hwp,
+    Hwpx,
+}
+
+impl DocFormat {
+    /// The name the view gets as the file kind.
+    pub fn kind(self) -> &'static str {
+        match self {
+            DocFormat::Docx => "docx",
+            DocFormat::Hwp => "hwp",
+            DocFormat::Hwpx => "hwpx",
+        }
+    }
 }
 
 pub struct Blob {
@@ -116,6 +137,9 @@ pub fn classify(path: &str, data: &[u8]) -> Kind {
         "bmp" => Some("image/bmp"),
         "ico" => Some("image/x-icon"),
         "avif" => Some("image/avif"),
+        // Most webviews can't decode HEIF; the view decodes it with libheif and draws the result.
+        "heic" => Some(MIME_HEIC),
+        "heif" => Some(MIME_HEIF),
         // Shown through `<img>`, where an SVG's scripts don't run and nothing outside it is loaded.
         "svg" => Some(MIME_SVG),
         // The webview can't draw this one: [`icns_png`] takes out a PNG it holds.
@@ -124,6 +148,7 @@ pub fn classify(path: &str, data: &[u8]) -> Kind {
     };
     match mime {
         Some(mime) => Kind::Image { mime },
+        None if let Some(format) = doc_format(&extension, data) => Kind::Document(format),
         None if let Some(format) = crate::font::format(&extension, data) => Kind::Font(format),
         // Known by its header, so a PDF saved under another extension (an Illustrator `.ai` file) is shown too.
         None if data.starts_with(b"%PDF-") => Kind::Pdf,
@@ -133,6 +158,29 @@ pub fn classify(path: &str, data: &[u8]) -> Kind {
 }
 
 pub const MIME_SVG: &str = "image/svg+xml";
+pub const MIME_HEIC: &str = "image/heic";
+pub const MIME_HEIF: &str = "image/heif";
+
+const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+const OLE_MAGIC: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+
+/// A document format, told by its header together with its extension. HWPX keeps its type in a stored `mimetype`
+/// entry at the start of the zip, so it is found under any name. DOCX is a plain zip and old HWP shares its OLE
+/// container with `.doc` and `.xls`, so those two also need the extension.
+fn doc_format(extension: &str, data: &[u8]) -> Option<DocFormat> {
+    if data.starts_with(ZIP_MAGIC) {
+        let head = &data[..data.len().min(256)];
+        if head.windows(19).any(|w| w == b"application/hwp+zip") {
+            return Some(DocFormat::Hwpx);
+        }
+        return match extension {
+            "docx" => Some(DocFormat::Docx),
+            "hwpx" => Some(DocFormat::Hwpx),
+            _ => None,
+        };
+    }
+    (extension == "hwp" && data.starts_with(OLE_MAGIC)).then_some(DocFormat::Hwp)
+}
 pub const MIME_ICNS: &str = "image/x-icns";
 
 /// The largest PNG image inside an Apple icon (`.icns`) file, if any.
@@ -180,6 +228,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn classify_documents() {
+        let hwpx = b"PK\x03\x04\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x13\x00\x00\x00\x13\x00\x00\x00\x08\x00\x00\x00mimetypeapplication/hwp+zip";
+        assert_eq!(classify("report.hwpx", hwpx), Kind::Document(DocFormat::Hwpx));
+        // HWPX is known by its `mimetype` entry under any name.
+        assert_eq!(classify("report.zip", hwpx), Kind::Document(DocFormat::Hwpx));
+        assert_eq!(classify("Letter.DOCX", b"PK\x03\x04\x14\x00"), Kind::Document(DocFormat::Docx));
+        // Another zip is not a document.
+        assert_eq!(classify("pack.zip", b"PK\x03\x04\x14\x00"), Kind::Binary);
+        let ole = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00\x00";
+        assert_eq!(classify("form.hwp", ole), Kind::Document(DocFormat::Hwp));
+        // `.doc` and `.xls` share the OLE container.
+        assert_eq!(classify("old.doc", ole), Kind::Binary);
+        assert_eq!(classify("fake.docx", b"\x00\x01\x02"), Kind::Binary);
+        assert_eq!(classify("fake.hwp", b"\x00\x01\x02"), Kind::Binary);
+    }
+
+    #[test]
     fn classify_by_content_and_extension() {
         assert_eq!(classify("a.rs", b"fn main() {}\n"), Kind::Text);
         assert_eq!(classify("a.bin", b"\x00\x01\x02"), Kind::Binary);
@@ -190,6 +255,8 @@ mod tests {
         assert_eq!(classify("doc.PDF", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), Kind::Pdf);
         assert_eq!(classify("art.ai", b"%PDF-1.5\n"), Kind::Pdf);
         assert_eq!(classify("fake.pdf", b"\x00\x01\x02"), Kind::Binary);
+        assert_eq!(classify("photo.HEIC", b"\x00\x00\x00\x18ftypheic"), Kind::Image { mime: MIME_HEIC });
+        assert_eq!(classify("photo.heif", b"\x00\x00\x00\x18ftypmif1"), Kind::Image { mime: MIME_HEIF });
         assert_eq!(classify("a.TTF", b"\x00\x01\x00\x00\x00\x0e"), Kind::Font(crate::font::Format::TrueType));
         assert_eq!(classify("a.woff2", b"wOF2\x00\x01\x00\x00"), Kind::Font(crate::font::Format::Woff2));
         assert_eq!(classify("a.bin", b"\x00\x01\x00\x00\x00\x0e"), Kind::Binary);

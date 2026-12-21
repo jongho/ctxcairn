@@ -9,13 +9,18 @@ import { createStore, reconcile } from "solid-js/store";
 import { api, type BinaryInfo, type FileInfo, type FileKey, isStale, type LineMark } from "../api";
 import { encodingChoices, formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
+import DocView, { type DocFormat } from "./DocView";
 import FontView from "./FontView";
+import { heifToPng, isHeif } from "./heic";
 import Icon from "./Icon";
 import PdfView, { type PdfHandle } from "./PdfView";
 import { stableKey } from "./stableKey";
 import { nextZoomStep, ZOOM_STEPS } from "./zoom";
 
 const PAGE = 200;
+/// Kinds drawn as a preview instead of text. Word-processor documents are drawn by `DocView`.
+export const DOC_KINDS = ["docx", "hwp", "hwpx"];
+export const PREVIEW_KINDS = ["image", "pdf", "font", ...DOC_KINDS];
 
 interface Props {
   session: number;
@@ -28,7 +33,7 @@ interface Props {
   hidePath?: boolean;
   /** Optional SVG image data URL used when previewing unsaved edits. */
   imageOverride?: string;
-  /** Reports the loaded file kind (`text`, `binary`, `image`, `pdf`, `font`, `lfs`, `too-large`). */
+  /** Reports the loaded file kind (`text`, `binary`, `image`, `pdf`, `docx`, `hwp`, `hwpx`, `font`, `lfs`, `too-large`). */
   onKind?: (kind: string) => void;
   onContextMenu?: (event: MouseEvent) => void;
   /** Receives a function that opens this view's find box. It returns false when the file has none (images, binaries). */
@@ -103,7 +108,7 @@ export default function FileView(props: Props) {
   createEffect(() => {
     const file = info();
     // A binary shown as an info card reports "binary" even when it is also too large to read whole.
-    if (file) props.onKind?.(file.binary && !["image", "pdf", "font"].includes(file.kind) ? "binary" : file.kind);
+    if (file) props.onKind?.(file.binary && ![...PREVIEW_KINDS].includes(file.kind) ? "binary" : file.kind);
   });
 
   const showBar = () => Boolean(props.onBack || props.commit || !props.hidePath || info()?.kind === "text");
@@ -286,6 +291,21 @@ export default function FileView(props: Props) {
                   }
                 />
               </Match>
+              <Match when={DOC_KINDS.includes(file().kind)}>
+                <DocView
+                  src={file().image ?? ""}
+                  format={file().kind as DocFormat}
+                  fallback={
+                    <Show when={file().binary}>
+                      {(bin) => (
+                        <div class="binary-view">
+                          <BinaryCard info={bin()} size={file().size} onOpen={props.onOpenDefault} openLabel={props.openDefaultLabel} />
+                        </div>
+                      )}
+                    </Show>
+                  }
+                />
+              </Match>
               <Match when={file().kind === "font" && file().font}>
                 {(font) => (
                   <FontView
@@ -415,6 +435,11 @@ function BinaryCard(props: { info: BinaryInfo; size: number; onOpen?: () => void
 /// A picture with its own zoom, apart from the app's. It opens fitted to the box; the bar below steps through
 /// `ZOOM_STEPS`, and Ctrl/⌘ + wheel over the picture does the same.
 function ImageView(props: { src: string; alt: string }) {
+  // A HEIC or HEIF picture is decoded to a PNG first; other pictures are shown as they are.
+  const [shown] = createResource(
+    () => props.src,
+    async (src) => (isHeif(src) ? { src: await heifToPng(src) } : { src }),
+  );
   const [zoom, setZoom] = createSignal<number | "fit">("fit");
   const [natural, setNatural] = createSignal<{ w: number; h: number }>();
   const [room, setRoom] = createSignal({ w: 0, h: 0 });
@@ -481,12 +506,24 @@ function ImageView(props: { src: string; alt: string }) {
   return (
     <div class="image-view">
       <div class="image-box" ref={box} onWheel={onWheel}>
-        <img
-          src={props.src}
-          alt={props.alt}
-          style={size()}
-          onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-        />
+        <Switch>
+          <Match when={shown.error}>
+            <div class="notice">{t("file.heifFailed")}</div>
+          </Match>
+          <Match when={shown()}>
+            {(img) => (
+              <img
+                src={img().src}
+                alt={props.alt}
+                style={size()}
+                onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+              />
+            )}
+          </Match>
+          <Match when={shown.loading}>
+            <div class="notice">{t("file.heifLoading")}</div>
+          </Match>
+        </Switch>
       </div>
       <div class="image-zoom" role="group" aria-label={t("file.zoom")}>
         <button

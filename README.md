@@ -13,7 +13,7 @@ Built to sit alongside AI coding and writing agents: watch changes land in real 
 It looks and works the same on Windows, macOS, and Linux, stays responsive on very large repositories, and needs no sign-in.
 
 - Two modes — **Git mode** for history, staging, branches, worktrees, and remotes; **Edit mode** for files, with
-  previews for Markdown, HTML, JSON, XML, YAML, images, PDFs, and fonts.
+  previews for Markdown, HTML, JSON, XML, YAML, images, PDFs, Word and Hangul documents, and fonts.
 - Any folder — folders Git doesn't manage open too, and can be made into a Git repository in a few clicks.
 - Goals — open even very large repositories quickly, scroll smoothly, and stay light on memory.
 - Architecture — Tauri 2 app shell + Rust core + Solid UI.
@@ -79,7 +79,9 @@ Shown in light or dark to match your GitHub theme.
 - Markdown and HTML preview (split view with synced scrolling, outline, backlinks and wiki links, Mermaid diagrams, code-block copy
   buttons, and a clean reading view for HTML), plus formatted and foldable views for JSON, JSONL/NDJSON, XML, and YAML.
 - Images and PDFs shown in the file viewer, with zoom. PDF text can be selected, copied, and searched, and a side
-  panel shows page thumbnails and the document's outline.
+  panel shows page thumbnails and the document's outline. HEIC and HEIF photos are decoded in the app, so they show
+  on every platform.
+- Word (DOCX) and Hangul (HWP, HWPX) documents shown page by page, read-only.
 - Font files (TTF, OTF, WOFF, WOFF2, TTC) shown as type samples at any size, with variable-font axes, font names,
   version, and license, and writing-system coverage (Latin, Cyrillic, kana, Hangul including KS X 1001, and the Han
   character sets of JIS X 0208, GB 2312, Big5, and KS X 1001). Fonts with Han characters show them in each language's

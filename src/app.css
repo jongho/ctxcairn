@@ -1574,6 +1574,65 @@ code {
 }
 
 /* PDF pages one under another on a plain backdrop, each a white sheet (PDFs assume paper) with a light shadow. */
+/* Word-processor documents (HWP, HWPX, DOCX): pages on a grey desk, like the PDF view. */
+.doc-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-pages {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  background: var(--row-alt);
+}
+
+.doc-pages[hidden] {
+  display: none;
+}
+
+/* One HWP page. Its size comes from the document; it shrinks to the box, keeping its shape. */
+.hwp-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.doc-page {
+  flex: none;
+  width: 100%;
+  margin: 0 auto;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+}
+
+.doc-page svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.doc-page.failed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #555;
+}
+
+/* docx-preview draws its own pages inside a wrapper with a grey background; the desk above already gives one. */
+.docx-pages .docx-wrapper {
+  padding: 0;
+  background: transparent;
+}
+
+.docx-pages .docx-wrapper > section.docx {
+  margin: 0 auto 12px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+}
+
 .pdf-view {
   flex: 1;
   min-height: 0;
