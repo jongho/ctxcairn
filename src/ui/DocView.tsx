@@ -50,12 +50,6 @@ export function withDocFonts(list: string, mode: "system" | "bundled" = settings
   return names.join(",");
 }
 
-/// The same for a canvas `font` value ("italic 700 16px 'Name', serif"): only the family part changes.
-function canvasFont(font: string): string {
-  const m = /^(.*?\d(?:[\d.]*)px(?:\/\S+)?\s+)(.+)$/.exec(font);
-  return m ? m[1] + withDocFonts(m[2]) : font;
-}
-
 /// Font lists in SVG attributes and in CSS text.
 function svgWithDocFonts(svg: string): string {
   return svg
@@ -63,17 +57,11 @@ function svgWithDocFonts(svg: string): string {
     .replace(/font-family:\s*([^;"}]+)/g, (_m, list: string) => `font-family: ${withDocFonts(list).replace(/"/g, "'")}`);
 }
 
-let fontsLoading: Promise<void> | undefined;
-/// Loads the fallback fonts before a document is laid out: rhwp measures text with a canvas, and a font that is still
-/// loading would be measured as another one, breaking lines in the wrong places.
-function loadDocFonts(): Promise<void> {
-  fontsLoading ??= import("./docFonts.css").then(async () => {
-    const jobs: Promise<unknown>[] = [];
-    for (const family of [DOC_SERIF, DOC_SANS])
-      for (const style of ["normal", "italic"])
-        for (const weight of [400, 700]) jobs.push(document.fonts.load(`${style} ${weight} 16px ${family}`, "가Aα½").catch(() => null));
-    await Promise.all(jobs);
-  });
+/// The fallback fonts' rules. Only the rules; the browser loads a font file when text drawn in it needs one. rhwp lays
+/// pages out from its own font data and never measures text in the page, so nothing has to load before it runs.
+let fontsLoading: Promise<unknown> | undefined;
+function loadDocFonts(): Promise<unknown> {
+  fontsLoading ??= import("./docFonts.css");
   return fontsLoading;
 }
 
@@ -82,20 +70,6 @@ let rhwpLoading: Promise<Rhwp> | undefined;
 function loadRhwp(): Promise<Rhwp> {
   rhwpLoading ??= import("@rhwp/core").then(
     async (rhwp) => {
-      // rhwp measures text with a canvas. It looks for this function before it lays out a page.
-      let ctx: CanvasRenderingContext2D | null = null;
-      let last = "";
-      (globalThis as { measureTextWidth?: (font: string, text: string) => number }).measureTextWidth = (font, text) => {
-        ctx ??= document.createElement("canvas").getContext("2d");
-        if (!ctx) return text.length * 8;
-        // The setting is part of the key: it changes which font the same name resolves to.
-        const key = settings.docFonts + font;
-        if (key !== last) {
-          ctx.font = canvasFont(font);
-          last = key;
-        }
-        return ctx.measureText(text).width;
-      };
       await rhwp.default({ module_or_path: wasmUrl });
       return rhwp;
     },
