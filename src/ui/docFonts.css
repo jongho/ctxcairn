@@ -4,33 +4,33 @@
    Chromium fills a character a font lacks only from faces with the same weight and style, so each weight (400, 700)
    and style gets its own group. Within a group the face declared last is tried first: the filler fonts come first,
    then the Hangul font, then the font that takes Latin only (by unicode-range). Generated; keep the order. */
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Inter.ttf"); font-weight: 400; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 400; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/MaruBuri.otf"); font-weight: 400; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 400; font-style: normal; font-display: block; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/MaruBuri.otf"); font-weight: 400; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Inter.ttf"); font-weight: 700; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 700; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/MaruBuri-Bold.otf"); font-weight: 700; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 700; font-style: normal; font-display: block; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/MaruBuri-Bold.otf"); font-weight: 700; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 700; font-style: italic; font-display: block; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 400; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter.ttf"); font-weight: 400; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Pretendard.otf"); font-weight: 400; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Pretendard.otf"); font-weight: 400; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 700; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter.ttf"); font-weight: 700; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Pretendard-Bold.otf"); font-weight: 700; font-style: normal; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Pretendard-Bold.otf"); font-weight: 700; font-style: italic; font-display: block; }
-@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 700; font-style: italic; font-display: block; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Inter.ttf"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/MaruBuri.otf"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 400; font-style: normal; font-display: swap; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/MaruBuri.otf"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 400; font-style: italic; font-display: swap; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Inter.ttf"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/MaruBuri-Bold.otf"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 700; font-style: normal; font-display: swap; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 700; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 700; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/MaruBuri-Bold.otf"); font-weight: 700; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Serif"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 700; font-style: italic; font-display: swap; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter.ttf"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Pretendard.otf"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Pretendard.otf"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 400; font-style: italic; font-display: swap; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Literata.ttf"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter.ttf"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Pretendard-Bold.otf"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Literata-Italic.ttf"); font-weight: 700; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 700; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Pretendard-Bold.otf"); font-weight: 700; font-style: italic; font-display: swap; }
+@font-face { font-family: "CtxCairn Doc Sans"; src: url("../assets/doc-fonts/Inter-Italic.ttf"); font-weight: 700; font-style: italic; font-display: swap; unicode-range: U+0000-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF; }
