@@ -14,7 +14,7 @@ import { shortcutAttrs, withKey } from "../shortcuts";
 import Icon from "./Icon";
 import PdfSide from "./PdfSide";
 import { findInPage, markMatches, type PdfMatch } from "./pdfFind";
-import { nextZoomStep, ZOOM_STEPS } from "./zoom";
+import { fitWidthScale, nextZoomStep, ZOOM_STEPS } from "./zoom";
 
 type PdfJs = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
 // Not exported by name from the package entry.
@@ -66,9 +66,9 @@ interface Props {
   handle?: (handle: PdfHandle) => void;
 }
 
-/// Pages one under another, fitted to the width at first. The bar below shows the page in view and steps the zoom
-/// through `ZOOM_STEPS`; Ctrl/⌘ + wheel over the pages does the same. A side panel lists page thumbnails and the
-/// document's outline.
+/// Pages one under another, fitted to the width at first (but no larger than 150%). The bar below shows the page in
+/// view and steps the zoom through `ZOOM_STEPS`; Ctrl/⌘ + wheel over the pages does the same. A side panel lists page
+/// thumbnails and the document's outline.
 export default function PdfView(props: Props) {
   const [doc, setDoc] = createSignal<PDFDocumentProxy>();
   // Page sizes in PDF points (scale 1). Pages take the first page's size until their own is known.
@@ -170,7 +170,7 @@ export default function PdfView(props: Props) {
   };
 
   const widest = () => sizes().reduce((w, s) => Math.max(w, s.w), 0);
-  const fitScale = () => (room() > 0 && widest() > 0 ? room() / widest() : 1);
+  const fitScale = () => fitWidthScale(room(), widest());
   const scale = () => {
     const z = zoom();
     return z === "fit" ? fitScale() : z / 100;
