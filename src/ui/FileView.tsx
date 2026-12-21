@@ -537,12 +537,13 @@ function ImageView(props: { src: string; alt: string }) {
           class="secondary small-button"
           title={t("file.zoomOut")}
           aria-label={t("file.zoomOut")}
-          disabled={percent() <= ZOOM_STEPS[0]}
+          disabled={!shown() || percent() <= ZOOM_STEPS[0]}
           onClick={() => step(-1)}
         >
           −
         </button>
         <select
+          disabled={!shown()}
           title={t("file.zoom")}
           value={zoom() === "fit" ? "fit" : String(zoom())}
           onChange={(e) => zoomTo(e.currentTarget.value === "fit" ? "fit" : Number(e.currentTarget.value))}
@@ -555,7 +556,7 @@ function ImageView(props: { src: string; alt: string }) {
           class="secondary small-button"
           title={t("file.zoomIn")}
           aria-label={t("file.zoomIn")}
-          disabled={percent() >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+          disabled={!shown() || percent() >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
           onClick={() => step(1)}
         >
           +

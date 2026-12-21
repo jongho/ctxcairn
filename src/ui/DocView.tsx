@@ -10,7 +10,7 @@
 // the Document fonts setting asks for the same look everywhere. They go by new names, not the document's, so the
 // app's own UI fonts are never replaced.
 
-import { createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, type JSX, on, onCleanup, Show } from "solid-js";
 import wasmUrl from "@rhwp/core/rhwp_bg.wasm?url";
 import { t } from "../i18n";
 import { settings } from "../settings";
@@ -35,6 +35,8 @@ const SERIF_NAMES = new Set(
 
 /// Other names that read as serif: "Liberation Serif", "Source Serif", "MS Mincho", "SimSun", "…명조".
 const SERIF_LIKE = /serif|명조|바탕|궁서|myeongjo|myungjo|batang|gungsuh|mincho|song|times|roman|garamond|georgia|cambria|palatino|antiqua/;
+/// Monospace names that aren't always paired with the generic `monospace` keyword.
+const MONO_LIKE = /\b(mono|consolas|courier|menlo|monaco|d2coding|inconsolata|fira\s*code|jetbrains|cascadia|source\s*code|dejavu\s*sans\s*mono|liberation\s*mono|sf\s*mono|ubuntu\s*mono|nanumgothiccoding)\b/;
 
 /// A CSS font-family list with the app's font put right after the document's first font (`system`), or first
 /// (`bundled`). Monospace lists are left as they are.
@@ -43,7 +45,7 @@ export function withDocFonts(list: string, mode: "system" | "bundled" = settings
   const names = list.split(",").map((n) => n.trim()).filter(Boolean);
   if (!names.length) return list;
   const bare = names.map((n) => n.replace(/^['"]|['"]$/g, "").toLowerCase());
-  if (bare.includes("monospace")) return list;
+  if (bare.includes("monospace") || MONO_LIKE.test(bare[0])) return list;
   const generic = [...bare].reverse().find((n) => n === "serif" || n === "sans-serif");
   const serif = generic ? generic === "serif" : SERIF_NAMES.has(bare[0]) || (SERIF_LIKE.test(bare[0]) && !/sans|gothic|고딕|돋움|굴림/.test(bare[0]));
   names.splice(mode === "bundled" ? 0 : 1, 0, serif ? DOC_SERIF : DOC_SANS);
@@ -79,6 +81,42 @@ function loadRhwp(): Promise<Rhwp> {
     },
   );
   return rhwpLoading;
+}
+
+const DROP_SVG_TAGS = new Set(["script", "foreignobject", "iframe", "object", "embed", "link", "meta", "base"]);
+
+/// Parses an SVG string into a sanitized DOM element so untrusted documents can't inject active content or external
+/// links. Also normalizes dimensions to a viewBox so it scales with its page box.
+function parseSafeSvg(raw: string): SVGSVGElement | null {
+  const parsed = new DOMParser().parseFromString(raw, "image/svg+xml");
+  const root = parsed.documentElement;
+  if (!root || root.localName.toLowerCase() !== "svg") return null;
+  for (const el of [...root.querySelectorAll("*")]) {
+    if (DROP_SVG_TAGS.has(el.localName.toLowerCase())) {
+      el.remove();
+      continue;
+    }
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on")) {
+        el.removeAttribute(attr.name);
+      } else if (name === "href" || name === "xlink:href") {
+        const val = attr.value.trim().toLowerCase();
+        if (!val.startsWith("#") && !val.startsWith("data:image/")) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
+  const svg = document.importNode(root, true) as unknown as SVGSVGElement;
+  if (!svg.getAttribute("viewBox")) {
+    const w = parseFloat(svg.getAttribute("width") ?? "");
+    const h = parseFloat(svg.getAttribute("height") ?? "");
+    if (w > 0 && h > 0) svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  }
+  svg.removeAttribute("width");
+  svg.removeAttribute("height");
+  return svg;
 }
 
 /// Gives every `id` in a page's SVG, and every reference to one, a prefix of its own. rhwp numbers the clip paths of
@@ -129,19 +167,15 @@ async function drawHwp(bytes: Uint8Array, pages: HTMLElement, onDone: (cleanup: 
         if (drawn.has(i)) continue;
         drawn.add(i);
         try {
-          page.innerHTML = svgWithDocFonts(scopeSvgIds(doc.renderPageSvg(i), `p${i}-`));
-          const svg = page.querySelector("svg");
-          if (svg) {
-            // Scales with the page box instead of keeping its own size.
-            if (!svg.getAttribute("viewBox")) {
-              const w = parseFloat(svg.getAttribute("width") ?? "");
-              const h = parseFloat(svg.getAttribute("height") ?? "");
-              if (w > 0 && h > 0) svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-            }
-            svg.removeAttribute("width");
-            svg.removeAttribute("height");
-          }
+          const svg = parseSafeSvg(svgWithDocFonts(scopeSvgIds(doc.renderPageSvg(i), `p${i}-`)));
+          if (!svg) throw new Error("invalid svg");
+          // Isolate each page's SVG and its own <style> block inside a shadow root so document styles can't leak out.
+          const shadow = page.shadowRoot ?? page.attachShadow({ mode: "open" });
+          const sheet = document.createElement("style");
+          sheet.textContent = ":host { display: block; } svg { display: block; width: 100%; height: 100%; }";
+          shadow.replaceChildren(sheet, svg);
         } catch {
+          page.shadowRoot?.replaceChildren();
           page.textContent = t("file.docPageFailed", { page: String(i + 1) });
           page.classList.add("failed");
         }
@@ -184,22 +218,37 @@ export default function DocView(props: { src: string; format: DocFormat; fallbac
   let pages!: HTMLDivElement;
   let cleanup: (() => void) | undefined;
   let alive = true;
+  let run = 0;
   onCleanup(() => {
     alive = false;
+    run++;
     cleanup?.();
+    cleanup = undefined;
   });
-  onMount(async () => {
-    try {
-      const bytes = bytesOf(props.src);
-      if (props.format === "docx") await drawDocx(bytes, pages);
-      else await drawHwp(bytes, pages, (c) => (alive ? (cleanup = c) : c()));
-      if (alive) setState("ready");
-    } catch (e) {
-      if (!alive) return;
-      setReason(e instanceof Error ? e.message : String(e));
-      setState("failed");
-    }
-  });
+  createEffect(
+    on([() => props.src, () => props.format], async ([src, format]) => {
+      const id = ++run;
+      cleanup?.();
+      cleanup = undefined;
+      pages.replaceChildren();
+      setReason("");
+      setState("loading");
+      try {
+        const bytes = bytesOf(src);
+        if (format === "docx") await drawDocx(bytes, pages);
+        else
+          await drawHwp(bytes, pages, (c) => {
+            if (alive && id === run) cleanup = c;
+            else c();
+          });
+        if (alive && id === run) setState("ready");
+      } catch (e) {
+        if (!alive || id !== run) return;
+        setReason(e instanceof Error ? e.message : String(e));
+        setState("failed");
+      }
+    }),
+  );
   return (
     <div class="doc-view">
       <Show when={state() === "loading"}>

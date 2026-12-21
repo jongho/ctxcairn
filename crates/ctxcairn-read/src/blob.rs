@@ -169,7 +169,7 @@ const OLE_MAGIC: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 /// container with `.doc` and `.xls`, so those two also need the extension.
 fn doc_format(extension: &str, data: &[u8]) -> Option<DocFormat> {
     if data.starts_with(ZIP_MAGIC) {
-        let head = &data[..data.len().min(256)];
+        let head = &data[..data.len().min(4096)];
         if head.windows(19).any(|w| w == b"application/hwp+zip") {
             return Some(DocFormat::Hwpx);
         }
