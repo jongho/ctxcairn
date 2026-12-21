@@ -1594,6 +1594,11 @@ code {
   display: none;
 }
 
+/* The box one run of drawing fills. It takes no room of its own, so the pages lay out as children of the scroller. */
+.doc-host {
+  display: contents;
+}
+
 /* One HWP page. Its size comes from the document and the zoom, keeping its shape. */
 .hwp-pages {
   display: flex;

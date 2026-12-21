@@ -348,7 +348,7 @@ export default function BrowseFiles(props: {
                   </Show>
                   <div class="browse-stage" classList={{ split: mode() === "split" && rendersAsDoc(path) }}>
                     <Show when={!showsDoc() || mode() === "split"}>
-                      <FileView session={props.session} commit={props.commit} path={path} hidePath={rendersAsDoc(path)} />
+                      <FileView session={props.session} commit={props.commit} path={path} hidePath={rendersAsDoc(path)} confirm={props.confirm} />
                     </Show>
                     <Show when={showsDoc()}>
                       <Show

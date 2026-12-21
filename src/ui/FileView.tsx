@@ -10,6 +10,7 @@ import { api, type BinaryInfo, type FileInfo, type FileKey, isStale, type LineMa
 import { encodingChoices, formatBytes, formatNumber, type MessageKey, t } from "../i18n";
 import { settings } from "../settings";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
+import type { ConfirmRequest } from "./Confirm";
 import DocView, { type DocFormat } from "./DocView";
 import FontView from "./FontView";
 import { heifToPng, isHeif } from "./heic";
@@ -43,6 +44,8 @@ interface Props {
    *  binary's info card then shows a button for it, labelled `openDefaultLabel` (worded per OS by the caller). */
   onOpenDefault?: () => void;
   openDefaultLabel?: string;
+  /** Asks before a link in a document opens in the browser. Without it, such links don't open. */
+  confirm?: (request: ConfirmRequest) => void;
 }
 
 export default function FileView(props: Props) {
@@ -299,6 +302,7 @@ export default function FileView(props: Props) {
                     <DocView
                       src={file().image ?? ""}
                       format={file().kind as DocFormat}
+                      confirm={props.confirm}
                       fallback={
                         <Show when={file().binary}>
                           {(bin) => (

@@ -3114,7 +3114,13 @@ export default function App() {
                                 />
                               }
                             >
-                              <FileView session={sessionId()!} commit={selected()!.id} path={f().path} onBack={() => setViewingFile(false)} />
+                              <FileView
+                                session={sessionId()!}
+                                commit={selected()!.id}
+                                path={f().path}
+                                onBack={() => setViewingFile(false)}
+                                confirm={setConfirming}
+                              />
                             </Show>
                           )}
                         </Show>
