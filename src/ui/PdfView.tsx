@@ -2,8 +2,8 @@
 // marking search results. Only pages near the visible part of the document are drawn.
 //
 // pdf.js is loaded the first time a PDF opens, so it costs nothing at startup. The document is only shown: there is no
-// scripting, form filling, link layer, or WebAssembly (the app's CSP doesn't allow it; pdf.js falls back to plain
-// JavaScript decoders). The files pdf.js reads at run time are served under `/pdfjs/` (see vite.config.ts).
+// scripting, form filling, link layer, or WebAssembly (pdf.js's WebAssembly decoders aren't shipped, so it uses
+// its plain JavaScript ones). The files pdf.js reads at run time are served under `/pdfjs/` (see vite.config.ts).
 
 import { composing } from "../ime";
 import { batch, createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js";
@@ -37,7 +37,7 @@ export function loadPdfJs(): Promise<PdfJs> {
 }
 
 /// The bytes of a base64 `data:` URL. Decoded here, since the CSP doesn't let `fetch` read `data:` URLs.
-function bytesOf(dataUrl: string): Uint8Array {
+export function bytesOf(dataUrl: string): Uint8Array {
   const text = atob(dataUrl.slice(dataUrl.indexOf(",") + 1));
   const out = new Uint8Array(text.length);
   for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);

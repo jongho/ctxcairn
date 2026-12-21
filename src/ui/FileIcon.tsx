@@ -37,7 +37,7 @@ const BY_EXT: Record<string, Kind> = {
   xml: k("<>", ORANGE), xsd: k("<>", ORANGE), xsl: k("<>", ORANGE), plist: k("<>", GRAY), html: k("<>", RED), htm: k("<>", RED), vue: k("VU", GREEN), svelte: k("SV", RED),
   css: k("#", PURPLE), scss: k("#", PINK), sass: k("#", PINK), less: k("#", PURPLE),
   sql: k("DB", PINK), db: k("DB", PINK), sqlite: k("DB", PINK), csv: k("CS", GREEN), tsv: k("CS", GREEN),
-  png: k("IM", GREEN), jpg: k("IM", GREEN), jpeg: k("IM", GREEN), gif: k("IM", GREEN), webp: k("IM", GREEN), bmp: k("IM", GREEN), ico: k("IM", GREEN), svg: k("SV", YELLOW), psd: k("PS", BLUE),
+  png: k("IM", GREEN), jpg: k("IM", GREEN), jpeg: k("IM", GREEN), gif: k("IM", GREEN), webp: k("IM", GREEN), bmp: k("IM", GREEN), heic: k("IM", GREEN), heif: k("IM", GREEN), ico: k("IM", GREEN), svg: k("SV", YELLOW), psd: k("PS", BLUE),
   pdf: k("PD", RED), doc: k("DC", BLUE), docx: k("DC", BLUE), xls: k("XL", GREEN), xlsx: k("XL", GREEN), ppt: k("PP", ORANGE), pptx: k("PP", ORANGE), hwp: k("HW", BLUE), hwpx: k("HW", BLUE),
   zip: k("ZP", YELLOW), gz: k("ZP", YELLOW), tgz: k("ZP", YELLOW), tar: k("ZP", YELLOW), "7z": k("ZP", YELLOW), rar: k("ZP", YELLOW), jar: k("JR", ORANGE),
   lock: k("LK", GRAY), bin: k("BN", GRAY), exe: k("EX", GRAY), dll: k("DL", GRAY), so: k("SO", GRAY), wasm: k("WA", PURPLE),

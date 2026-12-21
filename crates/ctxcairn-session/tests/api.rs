@@ -819,6 +819,35 @@ fn pdfs_come_back_as_data_urls_with_their_info() {
 }
 
 #[test]
+fn word_processor_documents_come_back_as_data_urls() {
+    let o = open("documents");
+    let ole = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00\x00\x00\x00";
+    std::fs::write(o.fixture.dir.join("form.hwp"), ole).unwrap();
+    std::fs::write(o.fixture.dir.join("old.doc"), ole).unwrap();
+    std::fs::write(o.fixture.dir.join("letter.docx"), b"PK\x03\x04\x14\x00\x00\x00").unwrap();
+    for (path, kind) in [("form.hwp", "hwp"), ("letter.docx", "docx"), ("old.doc", "binary")] {
+        let file = json!({ "commit": null, "path": path, "encoding": null });
+        let info = o.call("file_open", json!({ "file": file })).unwrap();
+        assert_eq!(info["kind"], kind, "{path}");
+        if kind != "binary" {
+            assert!(info["image"].as_str().unwrap().starts_with("data:application/octet-stream;base64,"), "{path}");
+            // The info card comes along for the footer and for when the document can't be drawn.
+            assert!(info["binary"].is_object(), "{path}");
+        }
+    }
+}
+
+#[test]
+fn heif_pictures_come_back_as_images() {
+    let o = open("heif");
+    std::fs::write(o.fixture.dir.join("photo.heic"), b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00").unwrap();
+    let file = json!({ "commit": null, "path": "photo.heic", "encoding": null });
+    let info = o.call("file_open", json!({ "file": file })).unwrap();
+    assert_eq!(info["kind"], "image");
+    assert!(info["image"].as_str().unwrap().starts_with("data:image/heic;base64,"));
+}
+
+#[test]
 fn a_hundred_megabyte_file_opens_without_stalling() {
     let o = open("huge");
     // 100 bytes per line × 1M lines = 100 MB.

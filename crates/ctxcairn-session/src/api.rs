@@ -1017,6 +1017,11 @@ pub(crate) fn file_open(v: &Viewer, input: FileIn) -> Api<Value> {
                 ("pdf", Some(format!("data:application/pdf;base64,{data}")), None)
             }
             Kind::Pdf => ("binary", None, None),
+            Kind::Document(format) if !open.raw.is_empty() => {
+                let data = base64::engine::general_purpose::STANDARD.encode(&open.raw);
+                (format.kind(), Some(format!("data:application/octet-stream;base64,{data}")), None)
+            }
+            Kind::Document(_) => ("binary", None, None),
             Kind::Font(_) => match &open.font {
                 Some((_, mime)) if !open.raw.is_empty() => {
                     let data = base64::engine::general_purpose::STANDARD.encode(&open.raw);

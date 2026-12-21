@@ -24,7 +24,7 @@ import { marksField, rulerBands, setMarks } from "./ChangeMarks";
 import DiffView from "./DiffView";
 import FileHistory from "./FileHistory";
 import FileIcon from "./FileIcon";
-import FileView from "./FileView";
+import FileView, { DOC_KINDS, PREVIEW_KINDS } from "./FileView";
 import Icon from "./Icon";
 import NestedRepos from "./NestedRepos";
 import { findFolded } from "../fold";
@@ -897,7 +897,7 @@ export default function EditMode(props: Props) {
     (x.file?.reason === "binary" ||
     (viewText()?.path === x.path &&
       (viewText()!.data.reason === "binary" || (viewText()!.data.reason === "too-large" && !viewText()!.data.format))) ||
-      (fileKind()?.path === x.path && ["binary", "image", "pdf", "font"].includes(fileKind()!.kind)));
+      (fileKind()?.path === x.path && ["binary", ...PREVIEW_KINDS].includes(fileKind()!.kind)));
   /// The view is showing a binary file's info card (not an image, PDF, or font preview). Gets a "Binary file" badge next to the path.
   const isBinaryFile = (x: Tab) => fileKind()?.path === x.path && fileKind()!.kind === "binary";
   const canEdit = (x: Tab) => !x.link && !isBinary(x) && !x.file?.reason && !(viewText()?.path === x.path && viewText()!.data.reason);
@@ -2171,7 +2171,7 @@ export default function EditMode(props: Props) {
     } else if (surface === "file") {
       selected = window.getSelection()?.toString() ?? "";
       const stage = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(".lines-inner, .binary-view, .notice");
-      canSelectAll = fileKind()?.kind !== "image" && fileKind()?.kind !== "pdf" && !!stage;
+      canSelectAll = !["image", "pdf", ...DOC_KINDS].includes(fileKind()?.kind ?? "") && !!stage;
       selectAll = () => selectElementContents(stage ?? undefined);
     } else {
       selected = window.getSelection()?.toString() ?? "";

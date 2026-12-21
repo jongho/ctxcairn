@@ -286,7 +286,7 @@ pub struct BinaryInfo {
 #[ts(export)]
 pub struct FileInfo {
     pub path: String,
-    /// `text` · `binary` · `image` · `pdf` · `font` · `lfs` · `too-large`
+    /// `text` · `binary` · `image` · `pdf` · `docx` · `hwp` · `hwpx` · `font` · `lfs` · `too-large`
     pub kind: String,
     #[ts(type = "number")]
     pub size: u64,
@@ -296,7 +296,7 @@ pub struct FileInfo {
     pub guessed: bool,
     pub had_errors: bool,
     pub language: Option<String>,
-    /// A `data:` URL for images, PDFs, and fonts.
+    /// A `data:` URL for images, PDFs, word-processor documents, and fonts.
     pub image: Option<String>,
     /// Real size the LFS pointer refers to.
     #[ts(type = "number | null")]

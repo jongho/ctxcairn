@@ -4,7 +4,7 @@ import type { FontInfo } from "./FontInfo";
 
 export type FileInfo = { path: string, 
 /**
- * `text` · `binary` · `image` · `pdf` · `font` · `lfs` · `too-large`
+ * `text` · `binary` · `image` · `pdf` · `docx` · `hwp` · `hwpx` · `font` · `lfs` · `too-large`
  */
 kind: string, size: number, lines: number, encoding: string, 
 /**
@@ -12,7 +12,7 @@ kind: string, size: number, lines: number, encoding: string,
  */
 guessed: boolean, hadErrors: boolean, language: string | null, 
 /**
- * A `data:` URL for images, PDFs, and fonts.
+ * A `data:` URL for images, PDFs, word-processor documents, and fonts.
  */
 image: string | null, 
 /**
