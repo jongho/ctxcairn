@@ -3,13 +3,79 @@
 // Both libraries are loaded the first time such a document opens, so they cost nothing at startup. The document is
 // only shown. rhwp draws each page as an SVG; only pages near the visible part are drawn. docx-preview lays out the
 // whole document as HTML pages at once.
+//
+// Documents name fonts that are often not installed. Each font list in a document gets the app's own serif or sans
+// font (`docFonts.css`): right after the document's first font by default, so an installed font still wins and a
+// missing one falls back to a font with Hangul in it rather than to whatever the system picks; or first of all, when
+// the Document fonts setting asks for the same look everywhere. They go by new names, not the document's, so the
+// app's own UI fonts are never replaced.
 
 import { createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
 import wasmUrl from "@rhwp/core/rhwp_bg.wasm?url";
 import { t } from "../i18n";
+import { settings } from "../settings";
 import { bytesOf } from "./PdfView";
 
 export type DocFormat = "docx" | "hwp" | "hwpx";
+
+const DOC_SERIF = '"CtxCairn Doc Serif"';
+const DOC_SANS = '"CtxCairn Doc Sans"';
+/// Font names treated as serif (Myeongjo) when a list doesn't end in a generic family. Lowercase.
+const SERIF_NAMES = new Set(
+  [
+    "Times New Roman", "Times", "Cambria", "Georgia", "Garamond", "Book Antiqua", "Palatino Linotype",
+    "바탕", "Batang", "바탕체", "BatangChe", "바탕글", "새바탕", "궁서", "Gungsuh", "궁서체", "GungsuhChe",
+    "함초롬바탕", "HCR Batang", "한컴바탕", "Haansoft Batang", "신명조", "명조", "휴먼명조", "신명 세명조",
+    "HY신명조", "HYSinMyeongJo", "HYSinMyeongJo-Medium", "한양신명조", "HY Sinmyeongjo",
+    "HY견명조", "HYMyeongJo-Extra", "한양견명조", "HY Gyeonmyeongjo",
+    "나눔명조", "Nanum Myeongjo", "NanumMyeongjo", "AppleMyungjo", "Noto Serif KR", "Noto Serif CJK KR",
+    "본명조", "Source Han Serif K",
+  ].map((n) => n.toLowerCase()),
+);
+
+/// Other names that read as serif: "Liberation Serif", "Source Serif", "MS Mincho", "SimSun", "…명조".
+const SERIF_LIKE = /serif|명조|바탕|궁서|myeongjo|myungjo|batang|gungsuh|mincho|song|times|roman|garamond|georgia|cambria|palatino|antiqua/;
+
+/// A CSS font-family list with the app's font put right after the document's first font (`system`), or first
+/// (`bundled`). Monospace lists are left as they are.
+export function withDocFonts(list: string, mode: "system" | "bundled" = settings.docFonts): string {
+  if (list.includes("CtxCairn Doc")) return list;
+  const names = list.split(",").map((n) => n.trim()).filter(Boolean);
+  if (!names.length) return list;
+  const bare = names.map((n) => n.replace(/^['"]|['"]$/g, "").toLowerCase());
+  if (bare.includes("monospace")) return list;
+  const generic = [...bare].reverse().find((n) => n === "serif" || n === "sans-serif");
+  const serif = generic ? generic === "serif" : SERIF_NAMES.has(bare[0]) || (SERIF_LIKE.test(bare[0]) && !/sans|gothic|고딕|돋움|굴림/.test(bare[0]));
+  names.splice(mode === "bundled" ? 0 : 1, 0, serif ? DOC_SERIF : DOC_SANS);
+  return names.join(",");
+}
+
+/// The same for a canvas `font` value ("italic 700 16px 'Name', serif"): only the family part changes.
+function canvasFont(font: string): string {
+  const m = /^(.*?\d(?:[\d.]*)px(?:\/\S+)?\s+)(.+)$/.exec(font);
+  return m ? m[1] + withDocFonts(m[2]) : font;
+}
+
+/// Font lists in SVG attributes and in CSS text.
+function svgWithDocFonts(svg: string): string {
+  return svg
+    .replace(/font-family="([^"]*)"/g, (_m, list: string) => `font-family="${withDocFonts(list).replace(/"/g, "'")}"`)
+    .replace(/font-family:\s*([^;"}]+)/g, (_m, list: string) => `font-family: ${withDocFonts(list).replace(/"/g, "'")}`);
+}
+
+let fontsLoading: Promise<void> | undefined;
+/// Loads the fallback fonts before a document is laid out: rhwp measures text with a canvas, and a font that is still
+/// loading would be measured as another one, breaking lines in the wrong places.
+function loadDocFonts(): Promise<void> {
+  fontsLoading ??= import("./docFonts.css").then(async () => {
+    const jobs: Promise<unknown>[] = [];
+    for (const family of [DOC_SERIF, DOC_SANS])
+      for (const style of ["normal", "italic"])
+        for (const weight of [400, 700]) jobs.push(document.fonts.load(`${style} ${weight} 16px ${family}`, "가Aα½").catch(() => null));
+    await Promise.all(jobs);
+  });
+  return fontsLoading;
+}
 
 type Rhwp = typeof import("@rhwp/core");
 let rhwpLoading: Promise<Rhwp> | undefined;
@@ -22,9 +88,11 @@ function loadRhwp(): Promise<Rhwp> {
       (globalThis as { measureTextWidth?: (font: string, text: string) => number }).measureTextWidth = (font, text) => {
         ctx ??= document.createElement("canvas").getContext("2d");
         if (!ctx) return text.length * 8;
-        if (font !== last) {
-          ctx.font = font;
-          last = font;
+        // The setting is part of the key: it changes which font the same name resolves to.
+        const key = settings.docFonts + font;
+        if (key !== last) {
+          ctx.font = canvasFont(font);
+          last = key;
         }
         return ctx.measureText(text).width;
       };
@@ -61,7 +129,7 @@ function pageSize(info: string): { w: number; h: number } {
 }
 
 async function drawHwp(bytes: Uint8Array, pages: HTMLElement, onDone: (cleanup: () => void) => void) {
-  const rhwp = await loadRhwp();
+  const [rhwp] = await Promise.all([loadRhwp(), loadDocFonts()]);
   const doc = new rhwp.HwpDocument(bytes);
   const count = doc.pageCount();
   if (!count) throw new Error("no pages");
@@ -87,7 +155,7 @@ async function drawHwp(bytes: Uint8Array, pages: HTMLElement, onDone: (cleanup: 
         if (drawn.has(i)) continue;
         drawn.add(i);
         try {
-          page.innerHTML = scopeSvgIds(doc.renderPageSvg(i), `p${i}-`);
+          page.innerHTML = svgWithDocFonts(scopeSvgIds(doc.renderPageSvg(i), `p${i}-`));
           const svg = page.querySelector("svg");
           if (svg) {
             // Scales with the page box instead of keeping its own size.
@@ -115,7 +183,7 @@ async function drawHwp(bytes: Uint8Array, pages: HTMLElement, onDone: (cleanup: 
 }
 
 async function drawDocx(bytes: Uint8Array, pages: HTMLElement) {
-  const [{ renderAsync }] = await Promise.all([import("docx-preview"), import("jszip")]);
+  const [{ renderAsync }] = await Promise.all([import("docx-preview"), import("jszip"), loadDocFonts()]);
   await renderAsync(bytes, pages, undefined, {
     className: "docx",
     inWrapper: true,
@@ -129,6 +197,11 @@ async function drawDocx(bytes: Uint8Array, pages: HTMLElement) {
     useBase64URL: true,
     experimental: false,
   });
+  // docx-preview writes fonts into its own style sheets and into elements' styles.
+  for (const style of pages.querySelectorAll("style")) {
+    style.textContent = (style.textContent ?? "").replace(/font-family:\s*([^;}]+)/g, (_m, list: string) => `font-family: ${withDocFonts(list)}`);
+  }
+  for (const el of pages.querySelectorAll<HTMLElement>('[style*="font-family"]')) el.style.fontFamily = withDocFonts(el.style.fontFamily);
 }
 
 export default function DocView(props: { src: string; format: DocFormat; fallback?: JSX.Element }) {

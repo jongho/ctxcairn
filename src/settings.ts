@@ -23,6 +23,9 @@ export interface Settings {
   fontUiWeight: FontWeight;
   fontTextWeight: FontWeight;
   fontCodeWeight: FontWeight;
+  /** Word and Hangul documents: `system` uses a font the document names when it is installed and the bundled fonts
+   *  only for missing ones; `bundled` always uses the bundled fonts, so a document looks the same on every machine. */
+  docFonts: "system" | "bundled";
   /** Screen colors. `system` follows the OS light/dark setting. */
   theme: Theme;
   diffMode: "unified" | "split";
@@ -203,6 +206,7 @@ function load(): Settings {
     fontUiWeight: 400,
     fontTextWeight: 400,
     fontCodeWeight: 400,
+    docFonts: "system",
     theme: "system",
     diffMode: "unified",
     filesView: "list",
@@ -286,6 +290,7 @@ function load(): Settings {
     if (!REPO_SORTS.includes(saved.repoSort)) saved.repoSort = defaults.repoSort;
     if (!REMOTE_SORTS.includes(saved.remoteSort)) saved.remoteSort = defaults.remoteSort;
     if (saved.dateFormat !== "locale") saved.dateFormat = "iso";
+    if (saved.docFonts !== "bundled") saved.docFonts = "system";
     // If a start mode is set, open in that mode regardless of the last mode.
     if (saved.startMode !== "last") saved.mode = saved.startMode;
     return saved;
