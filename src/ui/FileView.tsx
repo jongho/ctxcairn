@@ -8,6 +8,7 @@ import { batch, createEffect, createResource, createSignal, For, Match, on, onCl
 import { createStore, reconcile } from "solid-js/store";
 import { api, type BinaryInfo, type FileInfo, type FileKey, isStale, type LineMark } from "../api";
 import { encodingChoices, formatBytes, formatNumber, type MessageKey, t } from "../i18n";
+import { settings } from "../settings";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
 import DocView, { type DocFormat } from "./DocView";
 import FontView from "./FontView";
@@ -292,19 +293,24 @@ export default function FileView(props: Props) {
                 />
               </Match>
               <Match when={DOC_KINDS.includes(file().kind)}>
-                <DocView
-                  src={file().image ?? ""}
-                  format={file().kind as DocFormat}
-                  fallback={
-                    <Show when={file().binary}>
-                      {(bin) => (
-                        <div class="binary-view">
-                          <BinaryCard info={bin()} size={file().size} onOpen={props.onOpenDefault} openLabel={props.openDefaultLabel} />
-                        </div>
-                      )}
-                    </Show>
-                  }
-                />
+                {/* Drawn again when the Document fonts setting changes: fonts are fixed when a page is laid out. */}
+                <Show when={settings.docFonts} keyed>
+                  {(_mode) => (
+                    <DocView
+                      src={file().image ?? ""}
+                      format={file().kind as DocFormat}
+                      fallback={
+                        <Show when={file().binary}>
+                          {(bin) => (
+                            <div class="binary-view">
+                              <BinaryCard info={bin()} size={file().size} onOpen={props.onOpenDefault} openLabel={props.openDefaultLabel} />
+                            </div>
+                          )}
+                        </Show>
+                      }
+                    />
+                  )}
+                </Show>
               </Match>
               <Match when={file().kind === "font" && file().font}>
                 {(font) => (

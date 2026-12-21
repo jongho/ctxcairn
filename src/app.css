@@ -1622,6 +1622,11 @@ code {
   color: #555;
 }
 
+/* Text that names no font of its own (DOCX styles usually do) uses the app's document font rather than the UI's. */
+.docx-pages {
+  font-family: "CtxCairn Doc Sans", sans-serif;
+}
+
 /* docx-preview draws its own pages inside a wrapper with a grey background; the desk above already gives one. */
 .docx-pages .docx-wrapper {
   padding: 0;

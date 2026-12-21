@@ -3591,6 +3591,17 @@ export default function App() {
                 </div>
               )}
             </For>
+            <label>
+              <span>
+                {t("settings.docFonts")}
+                <br />
+                <small class="dim">{t("settings.docFontsHint")}</small>
+              </span>
+              <select value={settings.docFonts} onChange={(e) => setSettings("docFonts", e.currentTarget.value as "system" | "bundled")}>
+                <option value="system">{t("settings.docFontsSystem")}</option>
+                <option value="bundled">{t("settings.docFontsBundled")}</option>
+              </select>
+            </label>
             <h3 class="settings-section">
               <Icon name="branch" /> {t("settings.secGit")}
             </h3>
