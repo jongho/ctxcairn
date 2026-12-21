@@ -1633,6 +1633,22 @@ code {
   font-family: "CtxCairn Doc Sans", sans-serif;
 }
 
+/* Found text in a DOCX. The pages are white in either theme, so the colors are fixed rather than the theme's. */
+.docx-pages mark.doc-hit {
+  background: rgb(255 213 74 / 60%);
+  color: inherit;
+  border-radius: 1px;
+}
+
+.docx-pages mark.doc-hit.current {
+  background: rgb(255 140 0 / 65%);
+  outline: 1px solid rgb(230 110 0);
+}
+
+.doc-pages:focus {
+  outline: none;
+}
+
 /* docx-preview draws its own pages inside a wrapper with a grey background; the desk above already gives one. */
 .docx-pages .docx-wrapper {
   padding: 0;

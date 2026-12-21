@@ -10,13 +10,17 @@
 // the Document fonts setting asks for the same look everywhere. They go by new names, not the document's, so the
 // app's own UI fonts are never replaced.
 
-import { createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import wasmUrl from "@rhwp/core/rhwp_bg.wasm?url";
 import { api } from "../api";
+import { composing } from "../ime";
 import { t } from "../i18n";
 import { settings } from "../settings";
 import type { ConfirmRequest } from "./Confirm";
 import { bytesOf } from "./PdfView";
+import { findInPage, type PdfMatch } from "./pdfFind";
+import { shortcutAttrs, withKey } from "../shortcuts";
+import Icon from "./Icon";
 import { fitWidthScale, nextZoomStep, ZOOM_STEPS } from "./zoom";
 
 export type DocFormat = "docx" | "hwp" | "hwpx";
@@ -171,15 +175,53 @@ function pageSize(info: string): { w: number; h: number } {
 
 /// Draws an HWP or HWPX document into `pages`. Each page holder gets `--w`, its width at 100%; the zoom sets each
 /// holder's width from it (see `.doc-page` in app.css). Returns the widest page's width at 100%.
-async function drawHwp(bytes: Uint8Array, pages: HTMLElement, scroller: HTMLElement, onDone: (cleanup: () => void) => void): Promise<number> {
+/// One run of text on an HWP page, as rhwp lays it out: its box in page pixels, and where each character starts
+/// (`charX`, one more than the characters, counted in Unicode scalars from the run's left edge).
+interface HwpRun {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  charX: number[];
+}
+
+/// A drawn HWP document, for finding text in it.
+interface HwpDoc {
+  sizes: { w: number; h: number }[];
+  holders: HTMLElement[];
+  /// The text runs of page `i` (0-based), read from rhwp the first time they're asked for. Empty once the document is
+  /// let go.
+  runs(i: number): HwpRun[];
+}
+
+/// The page style inside each HWP page's shadow root. `.marks` holds the boxes over found text.
+const HWP_PAGE_STYLE = `:host { display: block; position: relative; }
+svg { display: block; width: 100%; height: 100%; }
+text { font-variant-numeric: tabular-nums; }
+.marks { position: absolute; inset: 0; pointer-events: none; }
+.marks span { position: absolute; background: rgb(255 213 74 / 45%); border-radius: 1px; }
+.marks span.current { background: rgb(255 140 0 / 55%); outline: 1px solid rgb(230 110 0); }`;
+
+/// Draws an HWP or HWPX document into `pages`. `afterDraw` gets each page's layer for marking found text once the page
+/// is drawn.
+async function drawHwp(
+  bytes: Uint8Array,
+  pages: HTMLElement,
+  scroller: HTMLElement,
+  afterDraw: (i: number, layer: HTMLElement) => void,
+  onDone: (cleanup: () => void) => void,
+): Promise<{ widest: number; doc: HwpDoc }> {
   const [rhwp] = await Promise.all([loadRhwp(), loadDocFonts()]);
   const doc = new rhwp.HwpDocument(bytes);
   const count = doc.pageCount();
   if (!count) throw new Error("no pages");
   const holders: HTMLElement[] = [];
+  const sizes: { w: number; h: number }[] = [];
   let widest = 0;
   for (let i = 0; i < count; i++) {
     const { w, h } = pageSize(doc.getPageInfo(i));
+    sizes.push({ w, h });
     const page = document.createElement("div");
     page.className = "doc-page";
     page.style.setProperty("--w", `${w}px`);
@@ -205,8 +247,11 @@ async function drawHwp(bytes: Uint8Array, pages: HTMLElement, scroller: HTMLElem
           // Isolate each page's SVG and its own <style> block inside a shadow root so document styles can't leak out.
           const shadow = page.shadowRoot ?? page.attachShadow({ mode: "open" });
           const sheet = document.createElement("style");
-          sheet.textContent = ":host { display: block; } svg { display: block; width: 100%; height: 100%; } text { font-variant-numeric: tabular-nums; }";
-          shadow.replaceChildren(sheet, svg);
+          sheet.textContent = HWP_PAGE_STYLE;
+          const layer = document.createElement("div");
+          layer.className = "marks";
+          shadow.replaceChildren(sheet, svg, layer);
+          afterDraw(i, layer);
         } catch {
           page.shadowRoot?.replaceChildren();
           page.textContent = t("file.docPageFailed", { page: String(i + 1) });
@@ -217,11 +262,29 @@ async function drawHwp(bytes: Uint8Array, pages: HTMLElement, scroller: HTMLElem
     { root: scroller, rootMargin: "150% 0px" },
   );
   holders.forEach((h) => observer.observe(h));
+  let freed = false;
+  const runCache = new Map<number, HwpRun[]>();
   onDone(() => {
     observer.disconnect();
+    freed = true;
+    runCache.clear();
     doc.free();
   });
-  return widest;
+  const runs = (i: number): HwpRun[] => {
+    if (freed) return [];
+    let list = runCache.get(i);
+    if (!list) {
+      try {
+        list = (JSON.parse(doc.getPageTextLayout(i)) as { runs?: HwpRun[] }).runs ?? [];
+      } catch {
+        list = [];
+      }
+      list = list.map((r) => ({ ...r, text: replaceLookalikes(r.text) }));
+      runCache.set(i, list);
+    }
+    return list;
+  };
+  return { widest, doc: { sizes, holders, runs } };
 }
 
 /// Draws a DOCX document into `pages`. The zoom scales docx-preview's wrapper as a whole (`zoom`), since its pages are
@@ -269,6 +332,10 @@ function cssLength(value: string): number {
   return m[2] === "pt" ? (parseFloat(m[1]) * 96) / 72 : parseFloat(m[1]);
 }
 
+export interface DocHandle {
+  openFind(): void;
+}
+
 /// Pages one under another, fitted to the width at first (but no larger than 125%). The bar below steps the zoom
 /// through `ZOOM_STEPS`; Ctrl/⌘ + wheel over the pages does the same.
 export default function DocView(props: {
@@ -277,6 +344,8 @@ export default function DocView(props: {
   fallback?: JSX.Element;
   /** Asks before a link in the document opens in the browser. Without it, outside links don't open. */
   confirm?: (request: ConfirmRequest) => void;
+  /** Receives the find command (⌘F in the file viewer). */
+  handle?: (h: DocHandle) => void;
 }) {
   const [state, setState] = createSignal<"loading" | "ready" | "failed">("loading");
   const [reason, setReason] = createSignal("");
@@ -315,6 +384,225 @@ export default function DocView(props: {
     e.stopPropagation();
     step(e.deltaY < 0 ? 1 : -1);
   }
+  // ── Find ──────────────────────────────────────────
+  // A box at the top, opened with ⌘F or the bar's button and closed with Escape, as in the PDF view. Matching is the
+  // PDF view's (`findInPage`): case, accents, and width folded unless matching case; spaces ignored.
+  // HWP: page by page from rhwp's text layout, which also gives each character's box for marking, so pages need not
+  // be drawn to be searched. DOCX: over the text of the drawn pages, marked in place.
+  const [findOpen, setFindOpen] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  const [matchCase, setMatchCase] = createSignal(false);
+  const [matches, setMatches] = createSignal<PdfMatch[]>([]);
+  const [selected, setSelected] = createSignal(0);
+  const [searching, setSearching] = createSignal(false);
+  let findBox: HTMLInputElement | undefined;
+  let searchRun = 0;
+  let reveal = false;
+  let hwp: HwpDoc | undefined;
+  const layers = new Map<number, HTMLElement>();
+  // DOCX: the text nodes searched, and the marks put in for them (to take out again).
+  let textNodes: Text[] = [];
+  let marked: { node: Text; parts: Node[] }[] = [];
+
+  function docxText(): Text[] {
+    const host = pages.querySelector(".doc-host");
+    if (!host) return [];
+    const out: Text[] = [];
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (n.parentElement?.closest("style, script") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) out.push(n as Text);
+    return out;
+  }
+  function unmarkDocx() {
+    for (const { node, parts } of marked) {
+      const first = parts[0];
+      if (first?.parentNode) first.parentNode.insertBefore(node, first);
+      for (const p of parts) p.parentNode?.removeChild(p);
+    }
+    marked = [];
+  }
+  /// Puts the DOCX matches in as `<mark>`s; returns the selected one's first mark.
+  function markDocx(all: PdfMatch[], chosen: PdfMatch | undefined): HTMLElement | undefined {
+    unmarkDocx();
+    const ranges = new Map<number, { from: number; to: number; current: boolean }[]>();
+    for (const m of all) {
+      for (let item = m.start.item; item <= m.end.item; item++) {
+        const len = textNodes[item]?.data.length ?? 0;
+        const from = item === m.start.item ? m.start.at : 0;
+        const to = item === m.end.item ? m.end.at : len;
+        if (to > from) ranges.set(item, [...(ranges.get(item) ?? []), { from, to, current: m === chosen }]);
+      }
+    }
+    let found: HTMLElement | undefined;
+    for (const [item, list] of ranges) {
+      const node = textNodes[item];
+      if (!node?.parentNode) continue;
+      const str = node.data;
+      const parts: Node[] = [];
+      let at = 0;
+      for (const r of list.sort((a, b) => a.from - b.from)) {
+        if (r.from < at) continue;
+        if (r.from > at) parts.push(document.createTextNode(str.slice(at, r.from)));
+        const mark = document.createElement("mark");
+        mark.className = r.current ? "doc-hit current" : "doc-hit";
+        mark.textContent = str.slice(r.from, r.to);
+        parts.push(mark);
+        if (r.current) found ??= mark;
+        at = r.to;
+      }
+      if (at < str.length) parts.push(document.createTextNode(str.slice(at)));
+      const parent = node.parentNode;
+      for (const p of parts) parent.insertBefore(p, node);
+      parent.removeChild(node);
+      marked.push({ node, parts });
+    }
+    return found;
+  }
+  /// Draws the boxes over the matches on HWP page `i` (0-based), if it is drawn. Returns the selected match's box.
+  function markHwpPage(i: number): { top: number } | undefined {
+    const layer = layers.get(i);
+    const doc = hwp;
+    if (!layer || !doc) return undefined;
+    layer.replaceChildren();
+    const { w: W, h: H } = doc.sizes[i];
+    const runs = doc.runs(i);
+    const chosen = matches()[selected()];
+    let found: { top: number } | undefined;
+    for (const m of matches()) {
+      if (m.page !== i + 1) continue;
+      for (let item = m.start.item; item <= m.end.item; item++) {
+        const run = runs[item];
+        if (!run) continue;
+        // Offsets are UTF-16 units; `charX` counts Unicode scalars.
+        const scalar = (at: number) => [...run.text.slice(0, at)].length;
+        const a = scalar(item === m.start.item ? m.start.at : 0);
+        const b = scalar(item === m.end.item ? m.end.at : run.text.length);
+        const x1 = run.x + (run.charX[a] ?? 0);
+        const x2 = run.x + (run.charX[b] ?? run.w);
+        if (x2 <= x1) continue;
+        const box = document.createElement("span");
+        if (m === chosen) box.className = "current";
+        box.style.left = `${(x1 / W) * 100}%`;
+        box.style.width = `${((x2 - x1) / W) * 100}%`;
+        box.style.top = `${(run.y / H) * 100}%`;
+        box.style.height = `${(run.h / H) * 100}%`;
+        layer.appendChild(box);
+        if (m === chosen) found ??= { top: run.y / H };
+      }
+    }
+    return found;
+  }
+  /// Marks the matches, and scrolls to the selected one if asked to.
+  function paint() {
+    const all = matches();
+    const chosen = all[selected()];
+    if (props.format === "docx") {
+      const el = markDocx(all, chosen);
+      if (el && reveal) {
+        reveal = false;
+        el.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+      return;
+    }
+    for (const i of layers.keys()) markHwpPage(i);
+    if (reveal && chosen && hwp) {
+      reveal = false;
+      const holder = hwp.holders[chosen.page - 1];
+      const runs = hwp.runs(chosen.page - 1);
+      const run = runs[chosen.start.item];
+      const into = run ? run.y / hwp.sizes[chosen.page - 1].h : 0;
+      const top = holder.getBoundingClientRect().top - pages.getBoundingClientRect().top + pages.scrollTop;
+      pages.scrollTop = top + into * holder.clientHeight - pages.clientHeight / 2;
+    }
+  }
+  function afterDraw(i: number, layer: HTMLElement) {
+    layers.set(i, layer);
+    if (matches().some((m) => m.page === i + 1)) markHwpPage(i);
+  }
+
+  async function search() {
+    const run = ++searchRun;
+    const text = query();
+    batch(() => {
+      setMatches([]);
+      setSelected(0);
+      setSearching(false);
+    });
+    if (props.format === "docx") unmarkDocx();
+    else for (const layer of layers.values()) layer.replaceChildren();
+    if (!text.trim() || state() !== "ready") return;
+    if (props.format === "docx") {
+      textNodes = docxText();
+      const found = findInPage(
+        textNodes.map((n) => n.data),
+        text,
+        1,
+        matchCase(),
+      );
+      reveal = true;
+      setMatches(found);
+      return;
+    }
+    const doc = hwp;
+    if (!doc) return;
+    setSearching(true);
+    const found: PdfMatch[] = [];
+    let shown = false;
+    const count = doc.sizes.length;
+    for (let i = 0; i < count; i++) {
+      // A few pages at a time: rhwp lays out a page's text in a few milliseconds, and a long document has hundreds.
+      if (i % 4 === 3) await new Promise((r) => setTimeout(r, 0));
+      if (run !== searchRun) return;
+      found.push(...findInPage(doc.runs(i).map((r) => r.text), text, i + 1, matchCase()));
+      if (found.length && !shown) {
+        shown = true;
+        reveal = true;
+        setMatches([...found]);
+      } else if (i % 20 === 19) setMatches([...found]);
+    }
+    setMatches([...found]);
+    setSearching(false);
+  }
+  createEffect(on([matches, selected], paint, { defer: true }));
+  let searchTimer: number | undefined;
+  // Waits briefly so a long document isn't read again on every keystroke.
+  function searchSoon() {
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => void search(), 150);
+  }
+  onCleanup(() => {
+    window.clearTimeout(searchTimer);
+    searchRun++;
+  });
+  function openFind() {
+    if (state() !== "ready") return;
+    setFindOpen(true);
+    queueMicrotask(() => {
+      findBox?.focus();
+      findBox?.select();
+      if (query() && !matches().length) void search();
+    });
+  }
+  function closeFind() {
+    searchRun++;
+    batch(() => {
+      setFindOpen(false);
+      setMatches([]);
+      setSearching(false);
+    });
+    if (props.format === "docx") unmarkDocx();
+    else for (const layer of layers.values()) layer.replaceChildren();
+    pages.focus();
+  }
+  function stepMatch(by: 1 | -1) {
+    const all = matches();
+    if (!all.length) return;
+    reveal = true;
+    setSelected((selected() + by + all.length) % all.length);
+  }
+  props.handle?.({ openFind });
+
   // A link in a document never takes the app's window with it. One to a bookmark scrolls there; one to an outside
   // address opens in the browser after asking, showing where it goes.
   function onClick(e: MouseEvent) {
@@ -372,20 +660,34 @@ export default function DocView(props: {
       setState("loading");
       setZoom("fit");
       setWidest(0);
+      searchRun++;
+      hwp = undefined;
+      layers.clear();
+      textNodes = [];
+      marked = [];
+      batch(() => {
+        setMatches([]);
+        setSelected(0);
+        setSearching(false);
+      });
       try {
         const bytes = bytesOf(src);
-        const wide =
-          format === "docx"
-            ? await drawDocx(bytes, host)
-            : await drawHwp(bytes, host, pages, (c) => {
-                if (alive && id === run) cleanup = c;
-                else c();
-              });
+        let wide: number;
+        if (format === "docx") wide = await drawDocx(bytes, host);
+        else {
+          const drawn = await drawHwp(bytes, host, pages, afterDraw, (c) => {
+            if (alive && id === run) cleanup = c;
+            else c();
+          });
+          wide = drawn.widest;
+          if (alive && id === run) hwp = drawn.doc;
+        }
         if (alive && id === run) {
           setWidest(wide);
           const wrapper = pages.querySelector<HTMLElement>(".docx-wrapper");
           if (wrapper) wrapper.style.zoom = String(scale());
           setState("ready");
+          if (findOpen() && query()) void search();
         }
       } catch (e) {
         if (!alive || id !== run) return;
@@ -403,17 +705,88 @@ export default function DocView(props: {
         <div class="notice">{t("file.docFailed", { reason: reason() })}</div>
         {props.fallback}
       </Show>
+      <Show when={findOpen() && state() === "ready"}>
+        <div
+          class="view-find"
+          role="search"
+          onKeyDown={(e) => {
+            // The text box handles its own Esc; any other control here closes the bar, and the key goes no further.
+            if (e.key !== "Escape" || e.isComposing || e.target === findBox) return;
+            e.preventDefault();
+            e.stopPropagation();
+            closeFind();
+          }}
+        >
+          <input
+            ref={findBox}
+            type="text"
+            placeholder={t("viewFind.placeholder")}
+            value={query()}
+            onInput={(e) => (setQuery(e.currentTarget.value), searchSoon())}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !composing(e)) stepMatch(e.shiftKey ? -1 : 1);
+              else if (e.key === "Escape") closeFind();
+              else return;
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            spellcheck={false}
+          />
+          <span class="dim view-find-count">
+            {query()
+              ? matches().length
+                ? `${selected() + 1} / ${matches().length}${searching() ? "+" : ""}`
+                : searching()
+                  ? t("file.pdfSearching")
+                  : t("search.none")
+              : ""}
+          </span>
+          <button type="button" disabled={matches().length === 0} onClick={() => stepMatch(1)}>
+            {t("viewFind.next")}
+          </button>
+          <button type="button" disabled={matches().length === 0} onClick={() => stepMatch(-1)}>
+            {t("viewFind.prev")}
+          </button>
+          <label>
+            <input type="checkbox" checked={matchCase()} onChange={(e) => (setMatchCase(e.currentTarget.checked), void search())} />
+            {t("viewFind.case")}
+          </label>
+          <button type="button" class="view-find-close" title={t("settings.close")} aria-label={t("settings.close")} onClick={closeFind}>
+            ×
+          </button>
+        </div>
+      </Show>
+      {/* Focusable, so a click on a page keeps keys (find, scrolling) within the viewer. */}
       <div
         class={`doc-pages ${props.format === "docx" ? "docx-pages" : "hwp-pages"}`}
         ref={pages}
+        tabIndex={0}
         hidden={state() === "failed"}
         onWheel={onWheel}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape" || !findOpen() || e.isComposing) return;
+          closeFind();
+          e.preventDefault();
+          e.stopPropagation();
+        }}
         onClick={onClick}
         // A middle click would otherwise open a link inside the app's own window.
         onAuxClick={(e) => (e.target as Element).closest?.("a") && e.preventDefault()}
       />
       <Show when={state() === "ready"}>
         <div class="image-zoom pdf-bar" role="group" aria-label={t("file.pdfZoom")}>
+          <button
+            type="button"
+            class="secondary small-button"
+            classList={{ on: findOpen() }}
+            aria-pressed={findOpen()}
+            title={withKey(t("file.pdfFind"), "findInEditor")}
+            aria-label={t("file.pdfFind")}
+            {...shortcutAttrs("findInEditor")}
+            onClick={() => (findOpen() ? closeFind() : openFind())}
+          >
+            <Icon name="search" />
+          </button>
           <span class="spacer" />
           <button
             type="button"
