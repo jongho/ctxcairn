@@ -5,7 +5,7 @@ to these fonts, through `src/ui/docFonts.css`, when a document's own font is mis
 
 | Files | Font | Used for | License |
 |---|---|---|---|
-| `MaruBuri.otf`, `MaruBuri-Bold.otf` | MaruBuri 2.000, Regular and Bold | Hangul in serif (Myeongjo) text | NAVER font license (`MaruBuri-LICENSE.txt`) |
+| `MaruBuri.otf`, `MaruBuri-Bold.otf` | MaruBuri 2.000, Regular and Bold | Hangul in serif (Myeongjo) text | SIL OFL 1.1 (`MaruBuri-LICENSE.txt`) |
 | `Pretendard.otf`, `Pretendard-Bold.otf` | Pretendard 1.309, Regular and Bold | Hangul, Latin, and digits in sans-serif (Gothic) text | SIL OFL 1.1 (`Pretendard-LICENSE.txt`) |
 | `Literata.ttf`, `Literata-Italic.ttf` | Literata 3.103, variable | Latin and digits in serif text, italic serif Latin, characters the Hangul fonts lack | SIL OFL 1.1 (`Literata-OFL.txt`) |
 | `Inter.ttf`, `Inter-Italic.ttf` | Inter 4.001, variable | Italic sans-serif Latin, characters the Hangul fonts lack | SIL OFL 1.1 (`Inter-OFL.txt`) |
