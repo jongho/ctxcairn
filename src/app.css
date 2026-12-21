@@ -1594,7 +1594,7 @@ code {
   display: none;
 }
 
-/* One HWP page. Its size comes from the document; it shrinks to the box, keeping its shape. */
+/* One HWP page. Its size comes from the document and the zoom, keeping its shape. */
 .hwp-pages {
   display: flex;
   flex-direction: column;
@@ -1603,7 +1603,8 @@ code {
 
 .doc-page {
   flex: none;
-  width: 100%;
+  /* --w: the page's width at 100%, set per page; --doc-scale: the zoom, set on the pages box. */
+  width: calc(var(--w, 794px) * var(--doc-scale, 1));
   margin: 0 auto;
   background: #fff;
   box-shadow: 0 1px 3px rgb(0 0 0 / 25%);

@@ -16,7 +16,7 @@ import { heifToPng, isHeif } from "./heic";
 import Icon from "./Icon";
 import PdfView, { type PdfHandle } from "./PdfView";
 import { stableKey } from "./stableKey";
-import { nextZoomStep, ZOOM_STEPS } from "./zoom";
+import { FIT_MAX, nextZoomStep, ZOOM_STEPS } from "./zoom";
 
 const PAGE = 200;
 /// Kinds drawn as a preview instead of text. Word-processor documents are drawn by `DocView`.
@@ -450,14 +450,15 @@ function ImageView(props: { src: string; alt: string }) {
   const [natural, setNatural] = createSignal<{ w: number; h: number }>();
   const [room, setRoom] = createSignal({ w: 0, h: 0 });
   let box!: HTMLDivElement;
-  // An SVG scales cleanly, so fitting may enlarge it. A bitmap is only shrunk, never blown up past its own size.
+  // An SVG scales cleanly, so fitting may enlarge it, up to `FIT_MAX`. A bitmap is only shrunk, never blown up past
+  // its own size.
   const vector = () => props.src.startsWith("data:image/svg+xml");
   const fitScale = () => {
     const n = natural();
     const r = room();
     if (!n || !n.w || !n.h || r.w <= 0 || r.h <= 0) return 1;
     const s = Math.min(r.w / n.w, r.h / n.h);
-    return vector() ? s : Math.min(s, 1);
+    return Math.min(s, vector() ? FIT_MAX : 1);
   };
   const scale = () => {
     const z = zoom();

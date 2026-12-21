@@ -428,7 +428,7 @@ export const en: Messages = {
   "settings.docFonts": "Document fonts",
   "settings.docFontsHint": "Fonts for Word and Hangul (HWP, HWPX) documents. The app carries Myeongjo and Gothic fonts with Hangul for fonts a document names but the system lacks.",
   "settings.docFontsSystem": "System fonts first",
-  "settings.docFontsBundled": "App's fonts first (same look everywhere)",
+  "settings.docFontsBundled": "App's fonts first",
   "settings.hanLang": "Han character forms",
   "settings.hanLangHint": "The same Han character is drawn differently in each language. Choose which forms files, diffs, and commit messages use.",
   "settings.hanAuto": "Automatic (UI language)",

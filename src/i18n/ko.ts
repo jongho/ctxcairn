@@ -412,7 +412,7 @@ export const ko = {
   "settings.docFonts": "문서 글꼴",
   "settings.docFontsHint": "Word·한글(HWP, HWPX) 문서에 쓰는 글꼴입니다. 문서가 지정한 글꼴이 시스템에 없으면 앱에 넣은 명조·고딕 글꼴로 대신합니다.",
   "settings.docFontsSystem": "시스템 글꼴 우선",
-  "settings.docFontsBundled": "앱 내장 글꼴 우선(어디서나 같은 모양)",
+  "settings.docFontsBundled": "앱 내장 글꼴 우선",
   "settings.hanLang": "한자 표시 기준",
   "settings.hanLangHint": "같은 한자도 언어마다 글자 모양이 다릅니다. 파일·diff·커밋 메시지의 한자를 어느 언어 모양으로 보일지 정합니다.",
   "settings.hanAuto": "자동 (UI 언어)",
