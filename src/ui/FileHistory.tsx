@@ -5,6 +5,7 @@
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import { api, type FileCommit } from "../api";
 import { formatTime, t, type MessageKey } from "../i18n";
+import type { ConfirmRequest } from "./Confirm";
 import { copyText } from "./ContextMenu";
 import DiffView from "./DiffView";
 import FileView from "./FileView";
@@ -17,6 +18,8 @@ interface Props {
   /** Shows this commit in Git mode's graph. */
   onShowCommit: (id: string) => void;
   onError: (e: unknown) => void;
+  /** Asks before a link in a document opens in the browser. */
+  confirm?: (request: ConfirmRequest) => void;
 }
 
 export default function FileHistory(props: Props) {
@@ -180,7 +183,7 @@ export default function FileHistory(props: Props) {
                         />
                       }
                     >
-                      <FileView session={props.session} commit={commit().id} path={commit().path} />
+                      <FileView session={props.session} commit={commit().id} path={commit().path} confirm={props.confirm} />
                     </Show>
                   </div>
                 </>

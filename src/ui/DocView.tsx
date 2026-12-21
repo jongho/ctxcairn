@@ -12,8 +12,10 @@
 
 import { createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js";
 import wasmUrl from "@rhwp/core/rhwp_bg.wasm?url";
+import { api } from "../api";
 import { t } from "../i18n";
 import { settings } from "../settings";
+import type { ConfirmRequest } from "./Confirm";
 import { bytesOf } from "./PdfView";
 import { fitWidthScale, nextZoomStep, ZOOM_STEPS } from "./zoom";
 
@@ -169,7 +171,7 @@ function pageSize(info: string): { w: number; h: number } {
 
 /// Draws an HWP or HWPX document into `pages`. Each page holder gets `--w`, its width at 100%; the zoom sets each
 /// holder's width from it (see `.doc-page` in app.css). Returns the widest page's width at 100%.
-async function drawHwp(bytes: Uint8Array, pages: HTMLElement, onDone: (cleanup: () => void) => void): Promise<number> {
+async function drawHwp(bytes: Uint8Array, pages: HTMLElement, scroller: HTMLElement, onDone: (cleanup: () => void) => void): Promise<number> {
   const [rhwp] = await Promise.all([loadRhwp(), loadDocFonts()]);
   const doc = new rhwp.HwpDocument(bytes);
   const count = doc.pageCount();
@@ -212,7 +214,7 @@ async function drawHwp(bytes: Uint8Array, pages: HTMLElement, onDone: (cleanup: 
         }
       }
     },
-    { root: pages, rootMargin: "150% 0px" },
+    { root: scroller, rootMargin: "150% 0px" },
   );
   holders.forEach((h) => observer.observe(h));
   onDone(() => {
@@ -237,6 +239,8 @@ async function drawDocx(bytes: Uint8Array, pages: HTMLElement): Promise<number> 
     renderEndnotes: true,
     // `blob:` URLs aren't allowed for images by the CSP; `data:` URLs are.
     useBase64URL: true,
+    // HTML pasted into a document whole, which docx-preview would show in an iframe of the app's own origin.
+    renderAltChunks: false,
     experimental: false,
   });
   // docx-preview writes fonts into its own style sheets and into elements' styles.
@@ -244,14 +248,36 @@ async function drawDocx(bytes: Uint8Array, pages: HTMLElement): Promise<number> 
     style.textContent = (style.textContent ?? "").replace(/font-family:\s*([^;}]+)/g, (_m, list: string) => `font-family: ${withDocFonts(list)}`);
   }
   for (const el of pages.querySelectorAll<HTMLElement>('[style*="font-family"]')) el.style.fontFamily = withDocFonts(el.style.fontFamily);
+  return docxWidest(pages);
+}
+
+/// The widest DOCX page at 100%, or 0 while the pages aren't laid out (the view hidden). docx-preview gives each page
+/// its width in its style, in points or pixels; that holds while hidden too.
+function docxWidest(pages: HTMLElement): number {
   let widest = 0;
-  for (const section of pages.querySelectorAll<HTMLElement>("section.docx")) widest = Math.max(widest, section.offsetWidth);
+  for (const section of pages.querySelectorAll<HTMLElement>("section.docx")) {
+    const zoom = parseFloat(section.closest<HTMLElement>(".docx-wrapper")?.style.zoom || "1") || 1;
+    widest = Math.max(widest, section.offsetWidth / zoom || cssLength(section.style.width));
+  }
   return widest;
+}
+
+/// A CSS length in `pt` or `px` as pixels; 0 for anything else.
+function cssLength(value: string): number {
+  const m = /^([\d.]+)(pt|px)$/.exec(value.trim());
+  if (!m) return 0;
+  return m[2] === "pt" ? (parseFloat(m[1]) * 96) / 72 : parseFloat(m[1]);
 }
 
 /// Pages one under another, fitted to the width at first (but no larger than 150%). The bar below steps the zoom
 /// through `ZOOM_STEPS`; Ctrl/⌘ + wheel over the pages does the same.
-export default function DocView(props: { src: string; format: DocFormat; fallback?: JSX.Element }) {
+export default function DocView(props: {
+  src: string;
+  format: DocFormat;
+  fallback?: JSX.Element;
+  /** Asks before a link in the document opens in the browser. Without it, outside links don't open. */
+  confirm?: (request: ConfirmRequest) => void;
+}) {
   const [state, setState] = createSignal<"loading" | "ready" | "failed">("loading");
   const [reason, setReason] = createSignal("");
   const [zoom, setZoom] = createSignal<number | "fit">("fit");
@@ -289,10 +315,35 @@ export default function DocView(props: { src: string; format: DocFormat; fallbac
     e.stopPropagation();
     step(e.deltaY < 0 ? 1 : -1);
   }
+  // A link in a document never takes the app's window with it. One to a bookmark scrolls there; one to an outside
+  // address opens in the browser after asking, showing where it goes.
+  function onClick(e: MouseEvent) {
+    const anchor = (e.target as Element).closest?.("a");
+    if (!anchor) return;
+    e.preventDefault();
+    const href = anchor.getAttribute("href")?.trim() ?? "";
+    if (href.startsWith("#")) {
+      const name = href.slice(1);
+      if (!name) return;
+      const target = pages.querySelector(`[id="${CSS.escape(name)}"], [name="${CSS.escape(name)}"]`);
+      target?.scrollIntoView({ block: "start" });
+      return;
+    }
+    if (!/^(https?:|mailto:)/i.test(href)) return;
+    props.confirm?.({
+      title: t("edit.openOutsideTitle"),
+      body: href,
+      safe: true,
+      ok: t("edit.openOutside"),
+      run: () => void api.openUrl(href).catch(() => undefined),
+    });
+  }
   onMount(() => {
     const measure = () => {
       const style = getComputedStyle(pages);
       setRoom(pages.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+      // A DOCX drawn while the view was hidden had no width to measure; it has one now.
+      if (!widest() && state() === "ready" && props.format === "docx") setWidest(docxWidest(pages));
     };
     const observer = new ResizeObserver(measure);
     observer.observe(pages);
@@ -312,7 +363,11 @@ export default function DocView(props: { src: string; format: DocFormat; fallbac
       const id = ++run;
       cleanup?.();
       cleanup = undefined;
-      pages.replaceChildren();
+      // Each run draws into a box of its own. A run overtaken by a newer one (another file picked while this one was
+      // still loading) goes on drawing into a box that is no longer on the page, so its pages never show.
+      const host = document.createElement("div");
+      host.className = "doc-host";
+      pages.replaceChildren(host);
       setReason("");
       setState("loading");
       setZoom("fit");
@@ -321,8 +376,8 @@ export default function DocView(props: { src: string; format: DocFormat; fallbac
         const bytes = bytesOf(src);
         const wide =
           format === "docx"
-            ? await drawDocx(bytes, pages)
-            : await drawHwp(bytes, pages, (c) => {
+            ? await drawDocx(bytes, host)
+            : await drawHwp(bytes, host, pages, (c) => {
                 if (alive && id === run) cleanup = c;
                 else c();
               });
@@ -353,6 +408,9 @@ export default function DocView(props: { src: string; format: DocFormat; fallbac
         ref={pages}
         hidden={state() === "failed"}
         onWheel={onWheel}
+        onClick={onClick}
+        // A middle click would otherwise open a link inside the app's own window.
+        onAuxClick={(e) => (e.target as Element).closest?.("a") && e.preventDefault()}
       />
       <Show when={state() === "ready"}>
         <div class="image-zoom pdf-bar" role="group" aria-label={t("file.pdfZoom")}>

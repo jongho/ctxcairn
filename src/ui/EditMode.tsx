@@ -3187,6 +3187,7 @@ export default function EditMode(props: Props) {
                           openDefaultLabel={t(osOpen)}
                           onContextMenu={(e) => viewMenu(e, "file")}
                           findHandle={(open) => (fileFind = open)}
+                          confirm={props.confirm}
                         />
                       }
                     >
@@ -3413,6 +3414,7 @@ export default function EditMode(props: Props) {
             onClose={() => setHistoryOf(undefined)}
             onShowCommit={(id) => (setHistoryOf(undefined), props.onShowCommit(id))}
             onError={props.onError}
+            confirm={props.confirm}
           />
         )}
       </Show>
