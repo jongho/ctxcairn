@@ -66,7 +66,7 @@ interface Props {
   handle?: (handle: PdfHandle) => void;
 }
 
-/// Pages one under another, fitted to the width at first (but no larger than 150%). The bar below shows the page in
+/// Pages one under another, fitted to the width at first (but no larger than 125%). The bar below shows the page in
 /// view and steps the zoom through `ZOOM_STEPS`; Ctrl/⌘ + wheel over the pages does the same. A side panel lists page
 /// thumbnails and the document's outline.
 export default function PdfView(props: Props) {

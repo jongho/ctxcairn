@@ -84,7 +84,7 @@ Shown in light or dark to match your GitHub theme.
 - Word (DOCX) and Hangul (HWP, HWPX) documents shown page by page, read-only, with zoom. Fonts a document names but
   the system lacks fall back to bundled serif and sans-serif fonts with Hangul (MaruBuri, Pretendard, Literata,
   Inter); a setting uses the bundled fonts first instead, so a document looks the same on every machine. Documents
-  and PDFs open fitted to the width, up to 150%.
+  and PDFs open fitted to the width, up to 125%.
 - Font files (TTF, OTF, WOFF, WOFF2, TTC) shown as type samples at any size, with variable-font axes, font names,
   version, and license, and writing-system coverage (Latin, Cyrillic, kana, Hangul including KS X 1001, and the Han
   character sets of JIS X 0208, GB 2312, Big5, and KS X 1001). Fonts with Han characters show them in each language's

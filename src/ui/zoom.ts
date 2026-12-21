@@ -8,7 +8,7 @@ export function nextZoomStep(now: number, dir: 1 | -1): number | undefined {
 }
 
 /// The most a view opens at when it fits to the width: a wide window doesn't blow a page or picture up past this.
-export const FIT_MAX = 1.5;
+export const FIT_MAX = 1.25;
 
 /// The scale that fits `natural` (the content's width at 100%) into `room`, capped at `FIT_MAX`; 1 until both are known.
 export function fitWidthScale(room: number, natural: number): number {

@@ -269,7 +269,7 @@ function cssLength(value: string): number {
   return m[2] === "pt" ? (parseFloat(m[1]) * 96) / 72 : parseFloat(m[1]);
 }
 
-/// Pages one under another, fitted to the width at first (but no larger than 150%). The bar below steps the zoom
+/// Pages one under another, fitted to the width at first (but no larger than 125%). The bar below steps the zoom
 /// through `ZOOM_STEPS`; Ctrl/⌘ + wheel over the pages does the same.
 export default function DocView(props: {
   src: string;
