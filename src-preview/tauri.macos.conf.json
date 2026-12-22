@@ -89,7 +89,6 @@
           "mjs",
           "cjs",
           "jsx",
-          "ts",
           "tsx",
           "mts",
           "cts",
@@ -118,11 +117,18 @@
           "tex",
           "diff",
           "patch",
-          "toml",
           "ini",
           "cfg",
           "conf",
           "log"
+        ]
+      },
+      {
+        "name": "TypeScript source",
+        "role": "Viewer",
+        "rank": "None",
+        "ext": [
+          "ts"
         ]
       }
     ]

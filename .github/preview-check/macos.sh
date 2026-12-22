@@ -20,6 +20,10 @@ printf 'plain\n' > "$work/notes.txt"
 printf '%%PDF-1.4\n' > "$work/doc.pdf"
 printf 'PK\003\004' > "$work/doc.docx"
 printf 'x' > "$work/doc.hwp"
+# One more file for every extension the app registers, so none takes over a default app unnoticed.
+for ext in $(jq -r '.bundle.fileAssociations[].ext[]' src-preview/tauri.macos.conf.json) toml md html json yaml xml plist; do
+  printf 'x\n' > "$work/any.$ext"
+done
 files=("$work"/*)
 swiftc -o "$RUNNER_TEMP/apps" "$here/apps.swift"
 
@@ -45,6 +49,7 @@ ditto "$app" "/Applications/CtxCairn Preview.app"
 sleep 10; "$RUNNER_TEMP/apps" "${files[@]}" > "$out/copied.txt"
 grep -q 'preview=/Applications' "$out/copied.txt" && echo "found without registering" || { echo "needs registering"; "$lsregister" -f "/Applications/CtxCairn Preview.app"; sleep 3; }
 "$RUNNER_TEMP/apps" "${files[@]}" | tee "$out/after.txt"
+grep "preview=no" "$out/after.txt" | cut -f1,2 | sed 's/^/not offered: /'
 check "offered for every file" '! grep -q "preview=no" "$out/after.txt"'
 check "defaults unchanged where there was one" 'diff <(cut -f1,3 "$out/before.txt" | grep -v default=none) <(cut -f1,3 "$out/after.txt" | grep -F -f <(grep -v default=none "$out/before.txt" | cut -f1))'
 
