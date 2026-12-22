@@ -257,6 +257,8 @@ pub fn run() {
         }
     });
     builder
+        // Before `setup`: macOS hands over the file the app was started with even earlier than that.
+        .manage(FileToOpen::default())
         .setup(|app| {
             let handle = app.handle().clone();
             // Pass core events (repository changed externally, etc.) straight to the UI.
@@ -274,8 +276,9 @@ pub fn run() {
             app.manage(manager);
             ctxcairn_session::warm_up();
             // Given a file, the app opens its folder with the file in edit mode.
-            let file = path_argument().filter(|s| std::path::Path::new(s).is_file()).and_then(|s| std::path::absolute(s).ok());
-            app.manage(FileToOpen(std::sync::Mutex::new(file.map(|p| p.display().to_string()))));
+            if let Some(file) = path_argument().filter(|s| std::path::Path::new(s).is_file()).and_then(|s| std::path::absolute(s).ok()) {
+                *app.state::<FileToOpen>().0.lock().unwrap() = Some(file.display().to_string());
+            }
             // The window is created hidden (`tauri.conf.json`). It is shown after being set to last time's size and position.
             app.manage(window_state::Remembered::default());
             if let Some(window) = app.get_webview_window("main") {
