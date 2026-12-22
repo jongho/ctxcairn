@@ -19,6 +19,8 @@ use tauri::{AppHandle, DragDropEvent, Manager, WebviewEvent, WebviewUrl, Webview
 use tauri_plugin_dialog::DialogExt as _;
 
 const PRODUCT: &str = "CtxCairn Preview";
+/// The main app's identifier.
+const MAIN_APP: &str = "org.zwolf.ctxcairn";
 
 /// What a window shows.
 #[derive(Clone)]
@@ -65,14 +67,62 @@ fn rpc(window: WebviewWindow, command: String, args: Value) -> Result<Value, Api
     result
 }
 
-/// The name of the file this window shows. None for a window opened without a file.
+/// What the page needs to know about its window's file.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileHere {
+    name: String,
+    /// The main app may be there to open the file in.
+    main_app: bool,
+}
+
+/// The file this window shows. None for a window opened without a file.
 #[tauri::command]
-fn preview_file(window: WebviewWindow) -> Result<Option<String>, ApiError> {
+fn preview_file(window: WebviewWindow) -> Result<Option<FileHere>, ApiError> {
     match window.state::<Windows>().get(window.label()) {
-        Some(Shown::File(file)) => Ok(Some(file.name().to_owned())),
+        Some(Shown::File(file)) => Ok(Some(FileHere { name: file.name().to_owned(), main_app: main_app().is_some() })),
         Some(Shown::Failed(e)) => Err(e),
         Some(Shown::Nothing) | None => Ok(None),
     }
+}
+
+/// How to start the main app, if it is installed. macOS finds it by its identifier, wherever it is, so there it is only
+/// known to be missing once opening fails. Elsewhere both programs are installed in one folder.
+fn main_app() -> Option<std::process::Command> {
+    if cfg!(target_os = "macos") {
+        let mut open = std::process::Command::new("open");
+        open.args(["-b", MAIN_APP]);
+        return Some(open);
+    }
+    let program = std::env::current_exe().ok()?.with_file_name(format!("ctxcairn-app{}", std::env::consts::EXE_SUFFIX));
+    program.is_file().then(|| std::process::Command::new(program))
+}
+
+/// Opens this window's file in the main app, for editing. The page can't name another file.
+#[tauri::command(async)]
+fn preview_open_main(window: WebviewWindow) -> Result<(), ApiError> {
+    let Some(Shown::File(file)) = window.state::<Windows>().get(window.label()) else { return Err(no_file()) };
+    let missing = |why: String| ApiError { code: "no-app", message: why };
+    let mut command = main_app().ok_or_else(|| missing("not installed".to_owned()))?;
+    let mut child = command.arg(file.path()).spawn().map_err(|e| missing(e.to_string()))?;
+    if cfg!(target_os = "macos") {
+        // `open` ends at once and says whether the app was found.
+        let status = child.wait().map_err(|e| missing(e.to_string()))?;
+        return if status.success() { Ok(()) } else { Err(missing("not found".to_owned())) };
+    }
+    // Waited for elsewhere, so it doesn't stay as a zombie once closed.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// The main app's look settings (theme, language, fonts, …), as it last left them, for the page to start with. None if
+/// it was never used. The page checks each value as it does its own stored ones.
+fn look(app: &AppHandle) -> Option<Value> {
+    let path = app.path().config_dir().ok()?.join(MAIN_APP).join("look.json");
+    if std::fs::metadata(&path).ok()?.len() > 64 * 1024 {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok().filter(Value::is_object)
 }
 
 /// Asks for files and opens each in its own window. A window whose file couldn't be opened gives way to them.
@@ -139,8 +189,11 @@ fn open_window(app: &AppHandle, name: Option<String>, shown: Shown) {
         None => PRODUCT.to_owned(),
     };
     trace(|| format!("window {title}"));
+    // Set before the page's own scripts run, so it never shows in other colors first.
+    let look = format!("window.__CTXCAIRN_LOOK__ = {};", look(app).unwrap_or(Value::Null));
     let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("preview.html".into()))
         .title(title)
+        .initialization_script(look)
         .inner_size(960.0, 720.0)
         .min_inner_size(480.0, 320.0)
         .build();
@@ -198,7 +251,7 @@ fn main() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Windows::default())
-        .invoke_handler(tauri::generate_handler![rpc, preview_file, preview_pick])
+        .invoke_handler(tauri::generate_handler![rpc, preview_file, preview_pick, preview_open_main])
         .on_window_event(|window, event| {
             match event {
                 WindowEvent::Destroyed => {

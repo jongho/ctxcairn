@@ -6653,3 +6653,8 @@ kbd {
 .preview-empty p {
   margin: 0;
 }
+
+/* In a column under the bar, unlike in edit mode where the stage is part of a row. */
+.viewer > .edit-stage {
+  min-height: 0;
+}

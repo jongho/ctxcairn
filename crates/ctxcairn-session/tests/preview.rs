@@ -109,6 +109,47 @@ fn a_link_opens_under_its_own_name() {
 }
 
 #[test]
+fn renders_a_document_with_images_from_its_folder_only() {
+    let dir = Dir::new("doc");
+    std::fs::create_dir_all(dir.0.join("in/img")).unwrap();
+    dir.file("outside.png", b"\x89PNG\r\n\x1a\n");
+    dir.file("in/img/a.png", b"\x89PNG\r\n\x1a\n");
+    dir.file("in/secret.txt", b"secret");
+    dir.file("in/fake.html", b"<p>x</p>");
+    let p = Preview::open(&dir.file("in/readme.md", b"# Title\n\n![a](img/a.png)\n")).unwrap();
+    let html = p.dispatch("md_render", json!({ "session": 0, "path": "readme.md" })).unwrap()["html"].as_str().unwrap().to_owned();
+    assert!(html.contains("<h1") && html.contains("data-path=\"img/a.png\""), "{html}");
+    assert_eq!(p.dispatch("file_open", json!({ "file": key("img/a.png") })).unwrap()["kind"], "image");
+    for path in ["../outside.png", "secret.txt", "fake.html", "img", "/etc/hosts", "img/none.png"] {
+        assert!(p.dispatch("file_open", json!({ "file": key(path) })).is_err(), "{path}");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.0.join("outside.png"), dir.0.join("in/link.png")).unwrap();
+        assert!(p.dispatch("file_open", json!({ "file": key("link.png") })).is_err());
+    }
+    // The document is still the open file, and other kinds of file get no images.
+    assert_eq!(p.dispatch("file_search", json!({ "file": key("readme.md"), "query": "Title" })).unwrap()["lines"], json!([0]));
+    let p = Preview::open(&dir.0.join("in/secret.txt")).unwrap();
+    assert!(p.dispatch("file_open", json!({ "file": key("img/a.png") })).is_err());
+}
+
+#[test]
+fn tidies_json_and_keeps_yaml_as_written() {
+    let dir = Dir::new("pretty");
+    let p = Preview::open(&dir.file("a.json", b"{\"a\":[1,2]}")).unwrap();
+    let view = p.dispatch("text_view", json!({ "path": "a.json", "pretty": true })).unwrap();
+    assert_eq!((view["kind"].as_str(), view["formatted"].as_bool()), (Some("json"), Some(true)));
+    assert!(view["text"].as_str().unwrap().contains("\n  \"a\""), "{view}");
+    assert!(p.dispatch("text_view", json!({ "path": "a.json", "pretty": true, "text": "{}" })).is_err());
+    assert!(p.dispatch("text_view", json!({ "path": "../a.json", "pretty": true })).is_err());
+
+    let yaml = "b:   1   # note\na: 2\n";
+    let p = Preview::open(&dir.file("a.yaml", yaml.as_bytes())).unwrap();
+    assert_eq!(p.dispatch("text_view", json!({ "path": "a.yaml", "pretty": true })).unwrap()["text"], yaml);
+}
+
+#[test]
 fn only_web_and_mail_addresses_leave_the_app() {
     for url in ["file:///etc/passwd", "javascript:alert(1)", "/bin/sh", "-a Terminal"] {
         assert!(ctxcairn_session::preview::open_external(json!({ "url": url })).is_err(), "{url}");

@@ -341,6 +341,16 @@ pub(crate) fn view_file(f: &FolderSession, real_name: Option<&str>, command: &st
     }
 }
 
+/// Reads one file of the folder as `file_open` does, but only if it is an image. The file being viewed stays the open one.
+pub(crate) fn view_image(f: &FolderSession, path: &str) -> Api<Value> {
+    let viewer = Viewer { slot: &Mutex::new(None), workdir: Some(f.workdir()), repo: None, real_name: None };
+    // Told by the name alone first, so nothing else is even read.
+    if !matches!(blob::classify(path, b""), Kind::Image { .. }) {
+        return Err(ApiError::new("bad-request", "not an image"));
+    }
+    file_open(&viewer, FileIn { file: FileKey { commit: None, path: path.to_owned(), encoding: None } })
+}
+
 /// Commands for a folder open in folder mode: edit mode, without anything that needs git.
 fn folder_dispatch(manager: &Manager, f: &FolderSession, command: &str, input: Value) -> Api<Value> {
     let w = f.workdir();

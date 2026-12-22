@@ -155,9 +155,15 @@ export const api = {
   localPath: (session: number, path: string) => rpc<string>("local_path", { session, path }),
   initialRepo: () => (isTauri ? invoke<string | null>("initial_repo") : Promise.resolve(null)),
   /** Preview app only: the name of the file this window shows, or null for a window without one. Fails if it couldn't be opened. */
-  previewFile: () => command<string | null>("preview_file", {}),
+  previewFile: () => command<{ name: string; mainApp: boolean } | null>("preview_file", {}),
   /** Preview app only: asks for files with the system's dialog and opens each in its own window. */
   previewPick: () => command<void>("preview_pick", {}),
+  /** Preview app only: opens this window's file in the main app. Fails with `no-app` when that isn't found. */
+  previewOpenMain: () => command<void>("preview_open_main", {}),
+  /** Leaves the look settings for the preview app. */
+  shareLook: (look: Record<string, unknown>) => (isTauri ? command<void>("share_look", { look }) : Promise.resolve()),
+  /** A file the system asked the app to open, once. */
+  fileToOpen: () => (isTauri ? invoke<string | null>("file_to_open") : Promise.resolve(null)),
   /** Opens a repository, or a folder git doesn't manage (folder mode). `asFolder` opens the folder alone even inside a repository. */
   openRepo: (path: string, asFolder = false) => rpc<Summary>("open_repo", { path, asFolder }),
   /** For a folder session: whether `git init` has run in it since. */
@@ -419,6 +425,13 @@ export function beforeClose(handler: () => Promise<void>, limit = 1500): () => v
 export function onOpenSettings(handler: () => void): () => void {
   if (!isTauri) return () => {};
   const unlisten = listen("open-settings", () => handler());
+  return () => void unlisten.then((stop) => stop());
+}
+
+/** The system asked the running app to open a file: take it with `api.fileToOpen`. */
+export function onOpenFile(handler: () => void): () => void {
+  if (!isTauri) return () => {};
+  const unlisten = listen("open-file", () => handler());
   return () => void unlisten.then((stop) => stop());
 }
 

@@ -75,5 +75,27 @@ open -a "/Applications/CtxCairn Preview.app" --env CTXCAIRN_TRACE=1 --stderr "$l
 check "started alone shows the empty window" 'grep -q "window CtxCairn Preview" "$log2"'
 screencapture -x "$out/3-empty.png"
 pkill -f "CtxCairn Preview.app/Contents/MacOS"
+
+echo "== documents"
+log3="$out/app-doc.log"; : > "$log3"
+printf '# Title\n\n![p](picture.png)\n\n```mermaid\ngraph LR\n  A --> B\n```\n' > "$work/doc.md"
+printf '{"a":[1,2]}\n' > "$work/data.json"
+open -a "/Applications/CtxCairn Preview.app" --env CTXCAIRN_TRACE=1 --stderr "$log3" "$work/data.json"; sleep 6
+open -a "/Applications/CtxCairn Preview.app" "$work/doc.md"; sleep 8
+check "a document is rendered with its image" 'grep -q "file_open doc.md image" "$log3"'
+screencapture -x "$out/4-document.png"
+pkill -f "CtxCairn Preview.app/Contents/MacOS"
+
+echo "== handing a file to the main app"
+ditto target/debug/bundle/macos/CtxCairn.app /Applications/CtxCairn.app; sleep 8
+main="$out/main.log"; : > "$main"
+open -b org.zwolf.ctxcairn --env CTXCAIRN_TRACE=1 --stderr "$main" "$work/doc.md"; sleep 20
+check "cold start opens the file" 'grep -q "rpc md_render ok" "$main"'
+screencapture -x "$out/5-main.png"
+open -b org.zwolf.ctxcairn "$work/code file.rs"; sleep 8
+check "running main app opens the file" '[ "$(grep -c "rpc local_path ok" "$main")" -ge 2 ]'
+screencapture -x "$out/6-main-running.png"
+pkill -f "CtxCairn.app/Contents/MacOS"
+grep -E "^rpc (open_repo|local_path|md_render|file_open|text_view)" "$main"
 echo "== log"; cat "$log" "$log2"
 exit $failed

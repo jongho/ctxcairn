@@ -818,6 +818,7 @@ name = "ctxcairn-preview"
 version = "0.6.16"
 dependencies = [
  "ctxcairn-session",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",

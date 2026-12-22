@@ -32,6 +32,8 @@ jobs:
       - name: Build the app
         working-directory: src-preview
         run: ../node_modules/.bin/tauri build --debug --bundles app
+      - name: Build the main app
+        run: node_modules/.bin/tauri build --debug --bundles app
       - name: Check
         run: bash .github/preview-check/macos.sh "target/debug/bundle/macos/CtxCairn Preview.app"
       - name: Pack

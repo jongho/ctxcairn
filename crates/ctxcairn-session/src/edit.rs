@@ -556,8 +556,14 @@ fn token_of(path: &Path) -> std::io::Result<String> {
 
 /// Converts Markdown, or an HTML file, into HTML for preview.
 pub fn md_render(w: &Workdir, input: PathIn) -> Api<Value> {
-    let (_, path) = follow(w, &input.path, inside(w, &input.path)?)?;
-    let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
+    // Chosen by the name the screen asked for, as the screen does, even when that name is a link to another file.
+    md_render_as(w, &input.path, &input.path)
+}
+
+/// `md_render` of the file at `rel`, taken for Markdown or HTML by the name `shown`.
+pub(crate) fn md_render_as(w: &Workdir, rel: &str, shown: &str) -> Api<Value> {
+    let (_, path) = follow(w, rel, inside(w, rel)?)?;
+    let meta = std::fs::metadata(&path).map_err(|e| io(rel, e))?;
     if !meta.is_file() {
         return Err(bad("not a regular file"));
     }
@@ -565,10 +571,9 @@ pub fn md_render(w: &Workdir, input: PathIn) -> Api<Value> {
     if size > MAX_MD_BYTES {
         return Err(ApiError::new("too-large", format!("too large to preview ({size} bytes)")));
     }
-    let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
+    let bytes = std::fs::read(&path).map_err(|e| io(rel, e))?;
     let decoded = text::decode(&bytes, None);
-    // Chosen by the name the screen asked for, as the screen does, even when that name is a link to another file.
-    let rendered = if htmldoc::is_html(&input.path) { htmldoc::render(&decoded.text) } else { markdown::render(&decoded.text) };
+    let rendered = if htmldoc::is_html(shown) { htmldoc::render(&decoded.text) } else { markdown::render(&decoded.text) };
     json(MdRendered {
         html: rendered.html,
         headings: rendered.headings.into_iter().map(|h| MdHeading { level: h.level, text: h.text, id: h.id }).collect(),
@@ -611,8 +616,8 @@ fn format_text_view(kind: Option<pretty::Kind>, pretty: bool, raw: String, out: 
 /// The normal view (file viewer) fetches only visible lines and so opens even 100 MB files. This command returns
 /// the whole text at once, so size is limited. Past the limit only the reason is returned and the screen stays in the normal view.
 pub fn text_view(w: &Workdir, input: ViewIn) -> Api<Value> {
-    let checked = inside(w, &input.path)?;
     if let Some(raw) = input.text {
+        inside(w, &input.path)?;
         let kind = pretty::Kind::for_path(&input.path);
         let mut out = TextView { kind: kind.map(|k| k.name().to_owned()).unwrap_or_default(), ..Default::default() };
         if raw.len() as u64 > MAX_EDIT_BYTES {
@@ -622,8 +627,13 @@ pub fn text_view(w: &Workdir, input: ViewIn) -> Api<Value> {
         format_text_view(kind, input.pretty, normalize_eol(&raw), &mut out);
         return json(out);
     }
-    let (rel, path) = follow(w, &input.path, checked)?;
-    let meta = std::fs::metadata(&path).map_err(|e| io(&input.path, e))?;
+    text_view_as(w, &input.path, None, input.pretty)
+}
+
+/// `text_view` of the file at `rel` as it is on disk. Its kind goes by `shown` if given, otherwise by the file's own name.
+pub(crate) fn text_view_as(w: &Workdir, asked: &str, shown: Option<&str>, pretty: bool) -> Api<Value> {
+    let (rel, path) = follow(w, asked, inside(w, asked)?)?;
+    let meta = std::fs::metadata(&path).map_err(|e| io(asked, e))?;
     if meta.is_dir() {
         return Err(bad("is a folder"));
     }
@@ -631,21 +641,21 @@ pub fn text_view(w: &Workdir, input: ViewIn) -> Api<Value> {
     if !meta.is_file() {
         return Err(bad("not a regular file"));
     }
-    let kind = pretty::Kind::for_path(&rel);
+    let kind = pretty::Kind::for_path(shown.unwrap_or(&rel));
     let mut out = TextView { kind: kind.map(|k| k.name().to_owned()).unwrap_or_default(), ..Default::default() };
     if meta.len() > MAX_EDIT_BYTES {
         out.reason = "too-large".to_owned();
         out.format = sample_format(&path);
         return json(out);
     }
-    let bytes = std::fs::read(&path).map_err(|e| io(&input.path, e))?;
+    let bytes = std::fs::read(&path).map_err(|e| io(asked, e))?;
     if is_binary(&bytes) {
         out.reason = "binary".to_owned();
         return json(out);
     }
     let decoded = text::decode(&bytes, None);
     out.format = Some(format_of(&bytes, &decoded, false));
-    format_text_view(kind, input.pretty, normalize_eol(&decoded.text), &mut out);
+    format_text_view(kind, pretty, normalize_eol(&decoded.text), &mut out);
     json(out)
 }
 

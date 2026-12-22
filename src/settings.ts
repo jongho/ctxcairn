@@ -194,6 +194,11 @@ const TEXT_BOLD_OF: Record<FontWeight, number> = { 300: 700, 400: 700, 500: 700 
 
 const KEY = "ctxcairn.settings.v1";
 
+/// Settings of how things look, which the preview app takes over from the main app.
+const LOOK = ["language", "dateFormat", "hanLang", "fontUi", "fontText", "fontCode", "docFonts", "theme", "editBackground", "editTint", "mdWidth", "mdColors", "mdDiagrams"] as const;
+const pickLook = (from: Partial<Settings>) => Object.fromEntries(LOOK.filter((key) => typeof from[key] === "string").map((key) => [key, from[key]]));
+export const look = () => pickLook(settings);
+
 function load(): Settings {
   const defaults: Settings = {
     // Initially follows the OS language. If unknown or unsupported, i18n shows English.
@@ -260,6 +265,8 @@ function load(): Settings {
   try {
     // Even if the stored value is corrupt or storage is unavailable, it starts with defaults.
     const stored = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    // In the preview app: the main app's look, which wins over the one kept from an earlier window.
+    Object.assign(stored, pickLook((window as { __CTXCAIRN_LOOK__?: Partial<Settings> }).__CTXCAIRN_LOOK__ ?? {}));
     // The grid used to be an on/off switch (`editGrid`). Carry it over to the pattern choice.
     if (stored.editBackground === undefined && typeof stored.editGrid === "boolean") stored.editBackground = stored.editGrid ? "grid" : "none";
     delete stored.editGrid;

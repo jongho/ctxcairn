@@ -10,6 +10,7 @@ import { shortcutKey } from "./shortcuts";
 import "./theme";
 import Confirm, { type ConfirmRequest } from "./ui/Confirm";
 import FileView from "./ui/FileView";
+import PreviewDoc, { hasPreviewDoc } from "./ui/PreviewDoc";
 import { zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
 
@@ -19,7 +20,7 @@ function Preview() {
   // The languages lean the encoding guess, so they are set before the file is read.
   const [file] = createResource(async () => {
     await api.setLanguages(userLanguages()).catch(() => {});
-    return { name: await api.previewFile() };
+    return { here: await api.previewFile() };
   });
   const [confirming, setConfirming] = createSignal<ConfirmRequest>();
   let find: (() => boolean) | undefined;
@@ -39,6 +40,12 @@ function Preview() {
   onMount(() => window.addEventListener("keydown", onKey));
   onCleanup(() => window.removeEventListener("keydown", onKey));
 
+  const openMain = () =>
+    void api.previewOpenMain().catch((e) => {
+      console.error("preview_open_main", e);
+      setConfirming({ title: t("preview.noMain"), body: "", ok: t("settings.close"), safe: true, single: true, run: () => {} });
+    });
+
   const empty = (message: string, detail?: string) => (
     <div class="preview-empty">
       <p>{message}</p>
@@ -53,7 +60,26 @@ function Preview() {
     <div class="app">
       <Switch>
         <Match when={file.error}>{empty(t("preview.failed"), String(file.error?.message ?? file.error))}</Match>
-        <Match when={file()?.name}>{(name) => <FileView session={0} commit={null} path={name()} hidePath confirm={setConfirming} findHandle={(open) => (find = open)} />}</Match>
+        <Match when={file()?.here}>
+          {(here) => {
+            const { name, mainApp } = here();
+            const actions = () => (
+              <Show when={mainApp}>
+                <button type="button" class="secondary small-button" title={t("preview.openMainHint")} onClick={openMain}>
+                  {t("preview.openMain")}
+                </button>
+              </Show>
+            );
+            const viewer = () => (
+              <FileView session={0} commit={null} path={name} hidePath actions={mainApp ? actions() : undefined} confirm={setConfirming} findHandle={(open) => (find = open)} />
+            );
+            return (
+              <Show when={hasPreviewDoc(name)} fallback={viewer()}>
+                <PreviewDoc session={0} path={name} actions={actions()} confirm={setConfirming} findHandle={(open) => (find = open)} fallback={viewer()} />
+              </Show>
+            );
+          }}
+        </Match>
         <Match when={file()}>{empty(t("preview.empty"))}</Match>
       </Switch>
       <Show when={confirming()}>{(request) => <Confirm request={request()} onClose={() => setConfirming(undefined)} />}</Show>

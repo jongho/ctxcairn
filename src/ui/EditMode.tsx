@@ -7,12 +7,11 @@
 import { composing } from "../ime";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { foldGutter, foldKeymap, HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
+import { foldGutter, foldKeymap } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { EditorSelection, EditorState, type Extension, type Text as Doc } from "@codemirror/state";
+import { EditorSelection, EditorState, type Text as Doc } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
-import { tags } from "@lezer/highlight";
 import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { ApiError, api, isTauri, type DirEntryDto, type Draft, type GrepResult, type LineMark, type LinkInfo, type MdRendered, type NestedRepo, type ReplaceResult, type TextFile, type TextFormat, type TextView, type WorkStatus } from "../api";
@@ -27,14 +26,17 @@ import FileIcon from "./FileIcon";
 import FileView, { DOC_KINDS, PREVIEW_KINDS } from "./FileView";
 import Icon from "./Icon";
 import NestedRepos from "./NestedRepos";
-import { findFolded } from "../fold";
 import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./repoStore";
 import { followCursor } from "./followCursor";
 import { modal } from "./dialogFocus";
-import { drawDiagrams, hiddenFromFind, keepDiagrams, toggleDiagramCode } from "./mermaid";
-import { addCopyButton, copyCode } from "./mdCode";
+import { toggleDiagramCode } from "./mermaid";
+import { copyCode } from "./mdCode";
+import { HIGHLIGHT, languageOf, loadLanguage, searchPhrases, viewOnly } from "./codeEditor";
+import { createDocFind } from "./docFind";
+import { baseOf, dirOf, isHtml, isMarkdown, prettyKind, resolvePath, safeDecode } from "./fileKinds";
+import { fillDocument, jumpTo } from "./renderedDoc";
 
 const ROW_H = 22;
 const AUTOSAVE_MS = 1500;
@@ -217,96 +219,6 @@ const SYMLINK_REASONS: Record<string, MessageKey> = {
   "unreadable-link": "edit.symlinkReason.unreadable-link",
 };
 
-/// Text colors for the editor and pretty view. Colors use the app's theme variables as is (same colors as the file viewer and diff).
-const HIGHLIGHT = syntaxHighlighting(
-  HighlightStyle.define([
-    { tag: [tags.comment, tags.meta, tags.processingInstruction, tags.documentMeta], color: "var(--tok-comment)", fontStyle: "italic" },
-    { tag: [tags.string, tags.special(tags.string), tags.attributeValue, tags.regexp, tags.escape, tags.character], color: "var(--tok-string)" },
-    { tag: [tags.number, tags.bool, tags.null, tags.atom], color: "var(--tok-number)" },
-    { tag: [tags.keyword, tags.operatorKeyword, tags.controlKeyword, tags.definitionKeyword, tags.moduleKeyword, tags.modifier, tags.self], color: "var(--tok-keyword)" },
-    { tag: [tags.typeName, tags.className, tags.namespace, tags.propertyName, tags.definition(tags.propertyName)], color: "var(--tok-type)" },
-    { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.macroName, tags.definition(tags.function(tags.variableName))], color: "var(--tok-function)" },
-    { tag: [tags.constant(tags.variableName), tags.standard(tags.variableName), tags.labelName, tags.unit, tags.color], color: "var(--tok-constant)" },
-    { tag: [tags.tagName, tags.angleBracket], color: "var(--tok-tag)" },
-    { tag: tags.attributeName, color: "var(--tok-attribute)" },
-    { tag: tags.heading, color: "var(--tok-keyword)", fontWeight: "var(--mono-w-bold)" },
-    { tag: tags.strong, fontWeight: "var(--mono-w-bold)" },
-    { tag: tags.emphasis, fontStyle: "italic" },
-    { tag: tags.strikethrough, textDecoration: "line-through" },
-    { tag: [tags.link, tags.url], color: "var(--accent)" },
-    { tag: tags.invalid, color: "var(--minus)" },
-  ]),
-);
-
-/// Kinds that can be shown pretty. Must match the core's `pretty::Kind::for_path` list —
-/// used here only to decide whether to show the button and to pick the editor syntax. The core does the indenting.
-export function prettyKind(path: string): "json" | "yaml" | "xml" | undefined {
-  const name = baseOf(path).toLowerCase();
-  const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
-  if (/^(json|jsonc|json5|geojson|webmanifest|ipynb|map|har|tfstate|jsonl|ndjson)$/.test(ext)) return "json";
-  if ([".babelrc", ".eslintrc", ".prettierrc", "composer.lock"].includes(name)) return "json";
-  if (ext === "yaml" || ext === "yml") return "yaml";
-  if (/^(xml|svg|plist|xsd|xsl|xslt|csproj|vbproj|props|targets|resx|xaml|nuspec|wsdl|rss|atom|kml|gpx|iml)$/.test(ext)) return "xml";
-  return undefined;
-}
-
-/// Picks the syntax by file name. Syntaxes from the bundle (`@codemirror/language-data`) are loaded only as needed —
-/// loading them all at startup would make the app heavy. Names the bundle doesn't know are looked up again by kind (`.jsonl` → JSON).
-function describe(path: string): LanguageDescription | null {
-  const name = baseOf(path);
-  const lower = name.toLowerCase();
-  const byKind = prettyKind(path);
-  return (
-    LanguageDescription.matchFilename(languages, name) ??
-    (byKind ? LanguageDescription.matchLanguageName(languages, byKind) : null) ??
-    // Common names the bundle doesn't know.
-    (/^(justfile|makefile)$|\.mk$/.test(lower) ? LanguageDescription.matchLanguageName(languages, "shell") : null) ??
-    (/^\.env|\.(conf|cfg|ini|properties|editorconfig)$|^\.(gitignore|gitattributes|npmrc)$/.test(lower)
-      ? LanguageDescription.matchLanguageName(languages, "properties files")
-      : null)
-  );
-}
-
-/// Loads a syntax. Only after this does `languageOf` return it.
-async function loadLanguage(path: string) {
-  const found = describe(path);
-  if (found && !found.support) await found.load().catch((e) => console.error("language", path, e));
-}
-
-/// An already loaded syntax. Empty if not yet (shown without colors).
-const languageOf = (path: string): Extension[] => {
-  const support = describe(path)?.support;
-  return support ? [support] : [];
-};
-
-/// Strings for the editor's find, replace, and fold UI. CodeMirror ships English strings, so each one is mapped
-/// to an i18n key (`cm.*`) and filled in with the UI language.
-const PHRASES: Record<string, MessageKey> = {
-  Find: "cm.find",
-  Replace: "cm.replace",
-  next: "cm.next",
-  previous: "cm.previous",
-  all: "cm.all",
-  "match case": "cm.matchCase",
-  regexp: "cm.regexp",
-  "by word": "cm.byWord",
-  replace: "cm.replaceOne",
-  "replace all": "cm.replaceAll",
-  close: "cm.close",
-  "current match": "cm.currentMatch",
-  "replaced $ matches": "cm.replacedMatches",
-  "replaced match on line $": "cm.replacedOnLine",
-  "on line": "cm.onLine",
-  "Go to line": "cm.goToLine",
-  go: "cm.go",
-  "Folded lines": "cm.foldedLines",
-  "Unfolded lines": "cm.unfoldedLines",
-  "Fold line": "cm.foldLine",
-  "Unfold line": "cm.unfoldLine",
-};
-const searchPhrases = () =>
-  EditorState.phrases.of(Object.fromEntries(Object.entries(PHRASES).map(([phrase, key]) => [phrase, t(key)])));
-
 /// Opens the find box and focuses the replace box. In view-only mode there's no replace box, so focus stays on find.
 function openReplace(view: EditorView): boolean {
   openSearchPanel(view);
@@ -320,43 +232,9 @@ function openReplace(view: EditorView): boolean {
   return true;
 }
 
-export const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
-export const isHtml = (path: string) => /\.(html?|xhtml)$/i.test(path);
 /// Markdown, and web pages cleaned up the same way, open in a rendered view first.
 const hasRenderedView = (path: string) => isMarkdown(path) || isHtml(path);
-const dirOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
-const baseOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-/// Resolves a relative path seen from document `from` into a working-folder path. `undefined` if it leaves the folder.
-export function resolvePath(from: string, target: string): string | undefined {
-  const parts = target.startsWith("/") ? [] : dirOf(from).split("/").filter(Boolean);
-  for (const part of target.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") {
-      if (parts.length === 0) return undefined;
-      parts.pop();
-    } else parts.push(part);
-  }
-  return parts.join("/");
-}
-
-/// Reduces a heading so it can be compared with a URL `#anchor` (similar to what GitHub does).
-const slug = (text: string) =>
-  text
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]/gu, "")
-    .replace(/\s+/g, "-");
-
-/// Decodes `%xx` in a link, or leaves it as written when it isn't valid escaping (`growth_100%.png`), instead of
-/// throwing and stopping the image or link from loading.
-export function safeDecode(text: string, decode: (s: string) => string): string {
-  try {
-    return decode(text);
-  } catch {
-    return text;
-  }
-}
 
 export default function EditMode(props: Props) {
   // ── Tree ─────────────────────────────────────────
@@ -1641,103 +1519,8 @@ export default function EditMode(props: Props) {
     return names();
   }
 
-  // ── Find in rendered Markdown ─────────────────────────────────────────
-  // The rendered view is HTML, not the editor, so the editor's find box can't be used. A separate box with the same look and keys is provided.
-  // Matches are marked by wrapping text pieces in <mark> — the document HTML is sanitized by the core, so only text pieces are handled.
-  const [mdFindOpen, setMdFindOpen] = createSignal(false);
-  const [mdQuery, setMdQuery] = createSignal("");
-  const [mdCase, setMdCase] = createSignal(false);
-  const [mdCount, setMdCount] = createSignal(0);
-  const [mdAt, setMdAt] = createSignal(0);
-  let mdFindBox: HTMLInputElement | undefined;
-
-  function clearMdMarks() {
-    const box = viewBox();
-    if (!box) return;
-    for (const mark of [...box.querySelectorAll("mark.md-hit")]) {
-      const parent = mark.parentNode;
-      if (!parent) continue;
-      parent.replaceChild(document.createTextNode(mark.textContent ?? ""), mark);
-      parent.normalize();
-    }
-  }
-
-  function runMdFind(reset = true) {
-    clearMdMarks();
-    const query = mdQuery();
-    const box = viewBox();
-    if (!box || !query) return void (setMdCount(0), setMdAt(0));
-    // Without "match case", the same folding as everywhere else (accents, `ß`, full width). Ranges are found in the
-    // text itself, never in a lowercased copy whose length can differ (`İ`).
-    const nextHit = (text: string, from: number): [number, number] | undefined => {
-      if (mdCase()) {
-        const at = text.indexOf(query, from);
-        return at >= 0 ? [at, at + query.length] : undefined;
-      }
-      const hit = findFolded(text.slice(from), query);
-      return hit && [hit[0] + from, hit[1] + from];
-    };
-    // Not inside a drawn diagram, nor the code it stands for (see `hiddenFromFind`).
-    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => (hiddenFromFind(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
-    });
-    const nodes: Text[] = [];
-    while (walker.nextNode()) nodes.push(walker.currentNode as Text);
-    let count = 0;
-    for (const node of nodes) {
-      const text = node.data;
-      let from = 0;
-      let hit = nextHit(text, from);
-      if (!hit) continue;
-      const pieces = document.createDocumentFragment();
-      while (hit && hit[1] > hit[0]) {
-        pieces.append(text.slice(from, hit[0]));
-        const mark = document.createElement("mark");
-        mark.className = "md-hit";
-        mark.textContent = text.slice(hit[0], hit[1]);
-        pieces.append(mark);
-        count++;
-        from = hit[1];
-        hit = nextHit(text, from);
-      }
-      pieces.append(text.slice(from));
-      node.replaceWith(pieces);
-    }
-    setMdCount(count);
-    const next = reset ? 0 : Math.min(mdAt(), Math.max(0, count - 1));
-    setMdAt(next);
-    showMdHit(next);
-  }
-
-  function showMdHit(index: number) {
-    const box = viewBox();
-    if (!box) return;
-    const marks = [...box.querySelectorAll<HTMLElement>("mark.md-hit")];
-    marks.forEach((m, i) => m.classList.toggle("current", i === index));
-    marks[index]?.scrollIntoView({ block: "center" });
-  }
-
-  function moveMd(delta: number) {
-    const count = mdCount();
-    if (count === 0) return;
-    const next = (mdAt() + delta + count) % count;
-    setMdAt(next);
-    showMdHit(next);
-  }
-
-  function openMdFind() {
-    setMdFindOpen(true);
-    queueMicrotask(() => {
-      mdFindBox?.focus();
-      mdFindBox?.select();
-      if (mdQuery()) runMdFind(false);
-    });
-  }
-
-  function closeMdFind() {
-    clearMdMarks();
-    setMdFindOpen(false);
-  }
+  // The rendered view is HTML, not the editor, so it has a find box of its own.
+  const { isOpen: mdFindOpen, run: runMdFind, open: openMdFind, close: closeMdFind, Bar: MdFindBar } = createDocFind(viewBox);
 
   /// Opens the file viewer's find box, set by the viewer while one is shown.
   let fileFind: (() => boolean) | undefined;
@@ -1757,36 +1540,20 @@ export default function EditMode(props: Props) {
   /// Inserts the rendered HTML and fills in images from the repository. The core has already turned internet images into text.
   function fill(box: HTMLDivElement | undefined, html: string | undefined, from: string) {
     if (!box) return;
-    // The same file again (the preview while typing): its diagrams stay where they were until redrawn.
-    const kept = box.dataset.from === from ? keepDiagrams(box) : [];
-    box.dataset.from = from;
-    box.innerHTML = html ?? "";
-    for (const pre of box.querySelectorAll<HTMLPreElement>("pre.md-code")) addCopyButton(pre);
-    if (box.querySelector('pre.md-code[data-lang="mermaid" i]')) {
-      // Diagrams change the height of what is below them: remeasure the scroll-sync positions as each is drawn, and
-      // mark matches again, as the code a diagram replaces is no longer searched.
-      void drawDiagrams(box, kept, () => {
+    const session = props.session;
+    fillDocument(box, html ?? "", from, {
+      image: (path) => api.fileOpen(session, { commit: null, path, encoding: null }).then((info) => info.image),
+      // Diagrams and images change the height of what is below them: remeasure the scroll-sync positions as each is
+      // drawn, and mark matches again, as the code a diagram replaces is no longer searched.
+      onDiagram: () => {
         if (box === previewBox) sync.invalidate();
         if (box === viewBox() && mdFindOpen()) runMdFind(false);
-      });
-    }
+      },
+      onImage: () => box === previewBox && sync.invalidate(),
+    });
     if (box === previewBox) sync.invalidate();
     // Inserting new text removes match marks. If the find box is open, search again.
     if (box === viewBox() && mdFindOpen()) queueMicrotask(() => runMdFind(false));
-    const session = props.session;
-    for (const img of box.querySelectorAll<HTMLImageElement>("img.md-image")) {
-      const path = resolvePath(from, safeDecode(img.dataset.path ?? "", decodeURI).split("#")[0]);
-      if (!path) continue;
-      void api
-        .fileOpen(session, { commit: null, path, encoding: null })
-        .then((info) => {
-          // When an image loads, blocks below shift. Remeasure the scroll-sync positions.
-          if (box === previewBox) img.addEventListener("load", sync.invalidate, { once: true });
-          if (info.image) img.src = info.image;
-          else img.replaceWith(document.createTextNode(`[${img.alt || path}]`));
-        })
-        .catch(() => img.replaceWith(document.createTextNode(`[${img.alt || path}]`)));
-    }
   }
 
   async function follow(from: string, target: string) {
@@ -1815,10 +1582,7 @@ export default function EditMode(props: Props) {
     const x = tab();
     const box = x?.mode === "split" ? previewBox : viewBox();
     if (!x || !box || !fragment) return;
-    const headings = (x.mode === "split" ? preview() : x.rendered)?.headings ?? [];
-    const wanted = slug(safeDecode(fragment, decodeURIComponent));
-    const id = headings.find((h) => h.id === fragment)?.id ?? headings.find((h) => slug(h.text) === wanted)?.id ?? fragment;
-    if (id) box.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView({ block: "start" });
+    jumpTo(box, (x.mode === "split" ? preview() : x.rendered)?.headings ?? [], fragment);
   }
 
   function onDocClick(e: MouseEvent) {
@@ -2513,20 +2277,7 @@ export default function EditMode(props: Props) {
       viewer.setState(
         EditorState.create({
           doc: data.text,
-          extensions: [
-            lineNumbers(),
-            foldGutter(),
-            drawSelection(),
-            search({ top: true }),
-            HIGHLIGHT,
-            searchPhrases(),
-            marksField,
-            ...languageOf(path),
-            ...(wrap ? [EditorView.lineWrapping] : []),
-            // Keep the cursor — selecting and finding text must work. Only editing is blocked.
-            EditorState.readOnly.of(true),
-            keymap.of([...defaultKeymap, ...searchKeymap, ...foldKeymap]),
-          ],
+          extensions: viewOnly(path, wrap, marksField),
         }),
       );
       if (!data.formatted) viewer.dispatch({ effects: setMarks.of(tab()?.marks ?? []) });
@@ -3200,49 +2951,7 @@ export default function EditMode(props: Props) {
                         />
                       }
                     >
-                      <Show when={mdFindOpen()}>
-                        <div
-                          class="view-find"
-                          role="search"
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape" && !composing(e) && e.target !== mdFindBox) {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              closeMdFind();
-                            }
-                          }}
-                        >
-                          <input
-                            ref={mdFindBox}
-                            type="text"
-                            placeholder={t("viewFind.placeholder")}
-                            value={mdQuery()}
-                            onInput={(e) => (setMdQuery(e.currentTarget.value), runMdFind())}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && !composing(e)) moveMd(e.shiftKey ? -1 : 1);
-                              else if (e.key === "Escape") closeMdFind();
-                              else return;
-                              e.preventDefault();
-                              e.stopPropagation();
-                            }}
-                            spellcheck={false}
-                          />
-                          <span class="dim view-find-count">{mdQuery() ? (mdCount() ? `${mdAt() + 1} / ${mdCount()}` : t("search.none")) : ""}</span>
-                          <button type="button" disabled={mdCount() === 0} onClick={() => moveMd(1)}>
-                            {t("viewFind.next")}
-                          </button>
-                          <button type="button" disabled={mdCount() === 0} onClick={() => moveMd(-1)}>
-                            {t("viewFind.prev")}
-                          </button>
-                          <label>
-                            <input type="checkbox" checked={mdCase()} onChange={(e) => (setMdCase(e.currentTarget.checked), runMdFind())} />
-                            {t("viewFind.case")}
-                          </label>
-                          <button type="button" class="view-find-close" title={t("settings.close")} aria-label={t("settings.close")} onClick={closeMdFind}>
-                            ×
-                          </button>
-                        </div>
-                      </Show>
+                      <MdFindBar />
                       <div
                         class="md-body"
                         classList={{ "md-html": isHtml(x().path) }}

@@ -136,12 +136,37 @@ fn shell_path(full: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// A file the system asked to open, until the page takes it: it may come before the page listens for `open-file`.
+#[derive(Default)]
+struct FileToOpen(std::sync::Mutex<Option<String>>);
+
+#[tauri::command]
+fn file_to_open(file: State<'_, FileToOpen>) -> Option<String> {
+    file.0.lock().unwrap().take()
+}
+
+/// Keeps the look settings where the preview app reads them as it opens a window (`look.json` in the config folder).
+/// The page's own storage can't be shared between two apps.
+#[tauri::command(async)]
+fn share_look(app: tauri::AppHandle, look: serde_json::Map<String, Value>) -> Result<(), ApiError> {
+    let fail = |e: String| ApiError { code: "io", message: format!("look: {e}") };
+    let dir = app.path().app_config_dir().map_err(|e| fail(e.to_string()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| fail(e.to_string()))?;
+    let (path, temp) = (dir.join("look.json"), dir.join("look.json.tmp"));
+    // Renamed into place, so the other app never reads half a file.
+    std::fs::write(&temp, Value::Object(look).to_string()).and_then(|()| std::fs::rename(&temp, &path)).map_err(|e| fail(e.to_string()))
+}
+
 /// Reports the repository given via `CTXCAIRN_REPO` or the first argument, so benchmarks don't need picking by hand.
 #[tauri::command]
 fn initial_repo() -> Option<String> {
     // An empty variable counts as unset. macOS may pass `-psn_…` when started from Finder; options aren't paths.
     let from_env = std::env::var("CTXCAIRN_REPO").ok().filter(|s| !s.is_empty());
-    from_env.or_else(|| std::env::args().nth(1).filter(|s| !s.is_empty() && !s.starts_with('-')))
+    from_env.or_else(|| path_argument().filter(|s| !std::path::Path::new(s).is_file()))
+}
+
+fn path_argument() -> Option<String> {
+    std::env::args().nth(1).filter(|s| !s.is_empty() && !s.starts_with('-'))
 }
 
 /// Localizes the text of items we added to the app menu to the UI language. The menu is built on the Rust side and doesn't know the UI's language setting.
@@ -248,6 +273,9 @@ pub fn run() {
             }
             app.manage(manager);
             ctxcairn_session::warm_up();
+            // Given a file, the app opens its folder with the file in edit mode.
+            let file = path_argument().filter(|s| std::path::Path::new(s).is_file()).and_then(|s| std::path::absolute(s).ok());
+            app.manage(FileToOpen(std::sync::Mutex::new(file.map(|p| p.display().to_string()))));
             // The window is created hidden (`tauri.conf.json`). It is shown after being set to last time's size and position.
             app.manage(window_state::Remembered::default());
             if let Some(window) = app.get_webview_window("main") {
@@ -256,9 +284,19 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(window_state::on_event)
-        .invoke_handler(tauri::generate_handler![rpc, initial_repo, set_menu_text, reveal, open_default])
-        .run(tauri::generate_context!())
-        .expect("failed to start the Tauri app");
+        .invoke_handler(tauri::generate_handler![rpc, initial_repo, file_to_open, share_look, set_menu_text, reveal, open_default])
+        .build(tauri::generate_context!())
+        .expect("failed to start the Tauri app")
+        .run(|_app, _event| {
+            // macOS hands over files in an event, also while the app runs.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event
+                && let Some(path) = urls.iter().filter_map(|url| url.to_file_path().ok()).find(|p| p.is_file())
+            {
+                *_app.state::<FileToOpen>().0.lock().unwrap() = Some(path.display().to_string());
+                let _ = _app.emit("open-file", ());
+            }
+        });
 }
 
 #[cfg(test)]

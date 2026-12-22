@@ -3,10 +3,10 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { dayBefore, textDates, withoutTokens } from "./searchDates";
 import { latestRelease, newer, type Release } from "./updates";
-import { ApiError, api, beforeClose, onFileDrop, type PatchOf, type PatchSource, type PatchTarget, pickPatchSave, closeWindow, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenSettings, setMenuText, type OpHistory, type OpResult, type RefDto, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
+import { ApiError, api, beforeClose, onFileDrop, type PatchOf, type PatchSource, type PatchTarget, pickPatchSave, closeWindow, type BranchList, type DraftUsage, type GitInfo, pickFile, type RememberedAuth, type FileChangeDto, type Filter, type InitResult, isStale, isTauri, onEvent, onCloseTab, onOpenFile, onOpenSettings, setMenuText, type OpHistory, type OpResult, type RefDto, type Row, type Summary, type WorkStatus, type WorktreeInfo } from "./api";
 import type { MessageKey } from "./i18n";
 import { currentLanguage, userLanguages, formatBytes, formatClock, formatNumber, type Language, languages, t } from "./i18n";
-import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type HanLang, MD_COLORS, MD_DIAGRAMS, type MdColors, type MdDiagrams, type Mode, setSettings, settings, type Theme } from "./settings";
+import { type DefaultFileView, type DefaultMdView, EDIT_BACKGROUNDS, EDIT_TINTS, type EditBackground, type EditTint, type HanLang, look, MD_COLORS, MD_DIAGRAMS, type MdColors, type MdDiagrams, type Mode, setSettings, settings, type Theme } from "./settings";
 import { isDark } from "./theme";
 import wordmarkDark from "./assets/brand/ctxcairn-wordmark-dark.svg";
 import wordmarkLight from "./assets/brand/ctxcairn-wordmark-light.svg";
@@ -774,6 +774,29 @@ export default function App() {
     }
     setSettings("mode", "edit");
     edit?.open(path);
+  }
+
+  /// Opens a file the system handed over (from the preview app, say) in edit mode: in the repository or folder on screen
+  /// if it is in there, otherwise in its own folder, or the repository that is in.
+  async function openHandedFile(): Promise<boolean> {
+    const given = await api.fileToOpen().catch(() => null);
+    if (!given) return false;
+    // `\` separates folders only on Windows; elsewhere it may be part of a name.
+    const slashes = (path: string) => (/^([a-z]:|\\\\)/i.test(path) ? path.replace(/\\/g, "/") : path);
+    const file = slashes(given);
+    const root = slashes(summary()?.path ?? "").replace(/\/$/, "");
+    if (root && !summary()?.browse && file.startsWith(`${root}/`)) {
+      await openInEdit(file.slice(root.length + 1));
+      return true;
+    }
+    const at = file.lastIndexOf("/");
+    const dir = file.slice(0, at) || "/";
+    // Not added to the list: it was opened for one file.
+    if ((await open(/^[a-z]:$/i.test(dir) ? `${dir}/` : dir, { register: false })) !== true) return true;
+    const from = summary()?.openedFrom;
+    setOpenedFrom(undefined);
+    await openInEdit(`${from ? `${from}/` : ""}${file.slice(at + 1)}`);
+    return true;
   }
 
   /// "View changes" from edit mode — opens that file's diff in Git mode's working changes.
@@ -1905,6 +1928,8 @@ export default function App() {
     // Guessing a file's encoding leans toward the old encodings of the user's languages.
     api.setLanguages(userLanguages()).catch(() => {});
   });
+  // The preview app looks the way this one does.
+  createEffect(() => void api.shareLook(look()).catch((e) => console.error("share_look", e)));
   createEffect(() => {
     currentLanguage();
     setMenuText({ settings: `${t("app.settings")}…`, "close-tab": t("menubar.closeTab"), "close-window": t("menubar.closeWindow") });
@@ -2206,6 +2231,7 @@ export default function App() {
     // In the Mac app, the app menu's "Settings…" receives ⌘, first. When it comes from the menu, open (don't toggle closed).
     // The Mac app menu takes ⌘, and ⌘W before the page does, so the guard for an open dialog is repeated here: neither
     // reaches past one to the screen behind.
+    const stopOpenFile = onOpenFile(() => void openHandedFile());
     const stopMenu = onOpenSettings(() => {
       if (hasVisibleModal() && !showSettings()) return;
       refreshRemembered();
@@ -2241,6 +2267,7 @@ export default function App() {
     onCleanup(() => {
       stop();
       stopMenu();
+      stopOpenFile();
       stopClose();
       stopDrop();
       window.removeEventListener("dragover", onDragOver);
@@ -2257,6 +2284,7 @@ export default function App() {
     });
     // git must be chosen before anything runs it.
     await locateGit();
+    if (await openHandedFile()) return;
     const initial = (await api.initialRepo().catch(() => null)) ?? settings.lastRepo;
     if (initial) await openEntry(initial);
   });

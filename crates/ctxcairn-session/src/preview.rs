@@ -2,7 +2,8 @@
 //!
 //! The file is read through the same code as in edit mode, with its folder as the working folder. Only the commands
 //! listed in `dispatch` exist here and they answer for that one file, so a preview window can neither change a file nor
-//! read another one. No watcher, password broker, or git is started.
+//! read another one — except the images of a Markdown or HTML document, which may lie in its folder or below it.
+//! No watcher, password broker, or git is started.
 
 use std::path::{Path, PathBuf};
 
@@ -55,14 +56,39 @@ impl Preview {
     }
 
     pub fn dispatch(&self, command: &str, input: Value) -> Api<Value> {
-        if !matches!(command, "file_open" | "file_lines" | "file_tokens" | "file_search") {
-            return Err(ApiError::new("read-only", format!("not available in a preview: {command}")));
+        let other = || ApiError::new("bad-request", "a preview shows only the file it was opened with");
+        match command {
+            "file_open" | "file_lines" | "file_tokens" | "file_search" => {
+                let file = &input["file"];
+                let path = file["path"].as_str().filter(|_| file["commit"].is_null()).ok_or_else(other)?;
+                if path == self.name {
+                    return api::view_file(&self.folder, Some(&self.real_name), command, input);
+                }
+                if command == "file_open" && self.is_document() {
+                    // `inside` keeps it in the folder, through links too.
+                    return api::view_image(&self.folder, path);
+                }
+                Err(other())
+            }
+            "md_render" | "text_view" => {
+                // Unsaved text to show instead of the file exists only where there is an editor.
+                if input["path"].as_str() != Some(&self.name) || !input["text"].is_null() {
+                    return Err(other());
+                }
+                let w = self.folder.workdir();
+                if command == "md_render" {
+                    return crate::edit::md_render_as(&w, &self.real_name, &self.name);
+                }
+                crate::edit::text_view_as(&w, &self.real_name, Some(&self.name), input["pretty"] == true)
+            }
+            _ => Err(ApiError::new("read-only", format!("not available in a preview: {command}"))),
         }
-        let file = &input["file"];
-        if !file["commit"].is_null() || file["path"].as_str() != Some(&self.name) {
-            return Err(ApiError::new("bad-request", "a preview shows only the file it was opened with"));
-        }
-        api::view_file(&self.folder, Some(&self.real_name), command, input)
+    }
+
+    /// Markdown or HTML, which are shown rendered with their images.
+    fn is_document(&self) -> bool {
+        let extension = Path::new(&self.name).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        matches!(extension.as_str(), "md" | "markdown" | "mdx" | "html" | "htm" | "xhtml")
     }
 }
 

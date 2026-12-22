@@ -127,6 +127,244 @@
           "txt"
         ],
         "mimeType": "text/plain"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "hwp"
+        ],
+        "mimeType": "application/vnd.hancom.hwp"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "hwpx"
+        ],
+        "mimeType": "application/vnd.hancom.hwpx"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "heif"
+        ],
+        "mimeType": "image/heic"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "icns"
+        ],
+        "mimeType": "image/x-icns"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "md"
+        ],
+        "mimeType": "text/markdown"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "html"
+        ],
+        "mimeType": "text/html"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "xhtml"
+        ],
+        "mimeType": "application/xhtml+xml"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "json"
+        ],
+        "mimeType": "application/json"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "yaml"
+        ],
+        "mimeType": "application/yaml"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "yaml"
+        ],
+        "mimeType": "application/x-yaml"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "xml"
+        ],
+        "mimeType": "application/xml"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "xml"
+        ],
+        "mimeType": "text/xml"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "rs"
+        ],
+        "mimeType": "text/rust"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "py"
+        ],
+        "mimeType": "text/x-python"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "py"
+        ],
+        "mimeType": "text/x-python3"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "rb"
+        ],
+        "mimeType": "application/x-ruby"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "go"
+        ],
+        "mimeType": "text/x-go"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "c"
+        ],
+        "mimeType": "text/x-csrc"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "h"
+        ],
+        "mimeType": "text/x-chdr"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "cpp"
+        ],
+        "mimeType": "text/x-c++src"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "hpp"
+        ],
+        "mimeType": "text/x-c++hdr"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "cs"
+        ],
+        "mimeType": "text/x-csharp"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "java"
+        ],
+        "mimeType": "text/x-java"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "js"
+        ],
+        "mimeType": "text/javascript"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "js"
+        ],
+        "mimeType": "application/javascript"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "ts"
+        ],
+        "mimeType": "application/typescript"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "css"
+        ],
+        "mimeType": "text/css"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "php"
+        ],
+        "mimeType": "application/x-php"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "sh"
+        ],
+        "mimeType": "application/x-shellscript"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "sql"
+        ],
+        "mimeType": "application/sql"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "toml"
+        ],
+        "mimeType": "application/toml"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "diff"
+        ],
+        "mimeType": "text/x-patch"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "lua"
+        ],
+        "mimeType": "text/x-lua"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "log"
+        ],
+        "mimeType": "text/x-log"
       }
     ]
   }
