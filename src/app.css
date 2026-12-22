@@ -36,12 +36,17 @@
   --badge-fg: #ffffff;
   --ref-branch: #2f6fca;
   --ref-remote: #6b7480;
-  --ref-tag: #a8791a;
+  --ref-tag: #8a610c;
   --ref-worktree: #1b7a6e;
   /* Colors for changed file and folder names in the tree. */
   --git-modified: #9a6700;
   --git-added: #1a7f37;
   --git-conflict: #c4302b;
+  --alert-note: #1d68cd;
+  --alert-tip: #1a7f37;
+  --alert-important: #6f42c1;
+  --alert-warning: #9a6700;
+  --alert-caution: #c4302b;
 
   --add-bg: #e3f6e8;
   --add-mark: #a9e2b8;
@@ -163,6 +168,11 @@
     --tok-parameter: #e3c08a;
     --tok-tag: #ff9b93;
     --tok-attribute: #e3c08a;
+    --alert-note: #58a6ff;
+    --alert-tip: #3fb950;
+    --alert-important: #a371f7;
+    --alert-warning: #d29922;
+    --alert-caution: #ff7b72;
   }
 }
 
@@ -217,6 +227,11 @@
   --tok-parameter: #e3c08a;
   --tok-tag: #ff9b93;
   --tok-attribute: #e3c08a;
+  --alert-note: #58a6ff;
+  --alert-tip: #3fb950;
+  --alert-important: #a371f7;
+  --alert-warning: #d29922;
+  --alert-caution: #ff7b72;
 }
 
 /* If light is chosen even though the system is dark, make built-in parts like scrollbars and date fields light too. */
@@ -4434,38 +4449,38 @@ button.outline-row {
 }
 
 .md-body blockquote.md-alert-note {
-  border-left-color: #2f81f7;
+  border-left-color: var(--alert-note);
 }
 .md-body blockquote.md-alert-note > p.md-alert-title {
-  color: #2f81f7;
+  color: var(--alert-note);
 }
 
 .md-body blockquote.md-alert-tip {
-  border-left-color: #2ea043;
+  border-left-color: var(--alert-tip);
 }
 .md-body blockquote.md-alert-tip > p.md-alert-title {
-  color: #2ea043;
+  color: var(--alert-tip);
 }
 
 .md-body blockquote.md-alert-important {
-  border-left-color: #8957e5;
+  border-left-color: var(--alert-important);
 }
 .md-body blockquote.md-alert-important > p.md-alert-title {
-  color: #8957e5;
+  color: var(--alert-important);
 }
 
 .md-body blockquote.md-alert-warning {
-  border-left-color: #d29922;
+  border-left-color: var(--alert-warning);
 }
 .md-body blockquote.md-alert-warning > p.md-alert-title {
-  color: #d29922;
+  color: var(--alert-warning);
 }
 
 .md-body blockquote.md-alert-caution {
-  border-left-color: #f85149;
+  border-left-color: var(--alert-caution);
 }
 .md-body blockquote.md-alert-caution > p.md-alert-title {
-  color: #f85149;
+  color: var(--alert-caution);
 }
 
 .md-body kbd {

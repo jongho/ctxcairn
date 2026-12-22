@@ -1144,7 +1144,18 @@ impl Manager {
             }
         }
         // Dropped after releasing `recent` and the session maps: dropping a session stops its watchers and may wait on their threads.
+        let closed_paths: Vec<PathBuf> = evicted
+            .iter()
+            .filter_map(|(session, _)| {
+                let s = session.as_ref()?;
+                crate::browse::cancel_reads(s);
+                Some(s.path.clone())
+            })
+            .collect();
         drop(evicted);
+        for path in closed_paths {
+            crate::browse::closed(self, &path);
+        }
     }
 
     /// Paths of open repositories. Most recently used last.

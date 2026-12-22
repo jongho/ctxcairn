@@ -98,11 +98,7 @@ function parseSafeSvg(raw: string): SVGSVGElement | null {
   const parsed = new DOMParser().parseFromString(raw, "image/svg+xml");
   const root = parsed.documentElement;
   if (!root || root.localName.toLowerCase() !== "svg") return null;
-  for (const el of [...root.querySelectorAll("*")]) {
-    if (DROP_SVG_TAGS.has(el.localName.toLowerCase())) {
-      el.remove();
-      continue;
-    }
+  const stripAttrs = (el: Element) => {
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
       if (name.startsWith("on")) {
@@ -114,6 +110,14 @@ function parseSafeSvg(raw: string): SVGSVGElement | null {
         }
       }
     }
+  };
+  stripAttrs(root);
+  for (const el of [...root.querySelectorAll("*")]) {
+    if (DROP_SVG_TAGS.has(el.localName.toLowerCase())) {
+      el.remove();
+      continue;
+    }
+    stripAttrs(el);
   }
   const svg = document.importNode(root, true) as unknown as SVGSVGElement;
   if (!svg.getAttribute("viewBox")) {

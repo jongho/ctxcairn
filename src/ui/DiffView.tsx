@@ -465,7 +465,21 @@ export function DiffSide(p: {
         current: !!p.current,
       }}
     >
-      <span class="gutter" classList={{ selectable: !!p.selectable }} onClick={() => p.onGutter?.()}>
+      <span
+        class="gutter"
+        classList={{ selectable: !!p.selectable }}
+        role={p.selectable ? "button" : undefined}
+        tabIndex={p.selectable ? 0 : undefined}
+        aria-pressed={p.selectable ? !!p.picked : undefined}
+        aria-label={p.selectable ? t("diff.pickLine") : undefined}
+        onClick={() => p.onGutter?.()}
+        onKeyDown={(e) => {
+          if (p.selectable && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            p.onGutter?.();
+          }
+        }}
+      >
         <Show when={p.side === "both"}>
           <span class="ln">{p.cell?.line.o || ""}</span>
         </Show>

@@ -262,6 +262,7 @@ impl Broker {
     pub fn end(&self, op: Op) {
         lock(&self.inner.used).remove(&op);
         lock(&self.inner.sites).remove(&op);
+        lock(&self.inner.one_shot).retain(|(o, _, _), _| *o != op);
     }
 
     /// Whether a question of operation `op` is waiting for an answer: the operation waits on a person, it isn't stuck.
@@ -312,9 +313,29 @@ fn permitted(sites: &[String], kind: Kind, target: &str) -> bool {
     }
 }
 
-/// Whether `url` is on `site`: the site itself, or followed by a path or a port.
+/// Normalizes an HTTP(S) URL's default port (`http` → 80, `https` → 443) so `https://host:443/x` matches `https://host/x`.
+fn normalize_default_port(url: &str) -> String {
+    let lower = url.to_ascii_lowercase();
+    let Some((scheme, rest)) = lower.split_once("://") else { return lower };
+    let default_port = match scheme {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return lower,
+    };
+    let end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if let Some(stripped) = authority.strip_suffix(default_port) {
+        format!("{scheme}://{stripped}{}", &rest[end..])
+    } else {
+        lower
+    }
+}
+
+/// Whether `url` is on `site`: the exact same scheme and host:port (with default ports normalized), followed by end or `/`.
 fn of_site(site: &str, url: &str) -> bool {
-    url.strip_prefix(site).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':']))
+    let site = normalize_default_port(site);
+    let url = normalize_default_port(url);
+    url.strip_prefix(&site).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -580,7 +601,8 @@ mod tests {
     fn a_site_is_matched_whole() {
         assert!(of_site("https://git.example.test", "https://git.example.test"));
         assert!(of_site("https://git.example.test", "https://git.example.test/hana/notes.git"));
-        assert!(of_site("https://git.example.test", "https://git.example.test:8443/x"));
+        assert!(of_site("https://git.example.test", "https://git.example.test:443/x"));
+        assert!(!of_site("https://git.example.test", "https://git.example.test:8443/x"));
         assert!(!of_site("https://git.example.test", "https://git.example.testing.example/x"));
         assert!(!of_site("https://git.example", "https://git.example.test"));
     }
