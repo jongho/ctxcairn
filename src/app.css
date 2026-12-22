@@ -1370,6 +1370,11 @@ code {
   color: var(--fg);
 }
 
+.gutter.selectable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .diff-side.picked .gutter {
   box-shadow: inset 3px 0 0 var(--accent);
   background: var(--selected);
