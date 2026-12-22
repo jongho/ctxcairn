@@ -193,9 +193,7 @@ fn clone_dir_name(url: &str) -> &str {
 /// Clones a remote repository under `parent`. Returns the path of the cloned folder.
 fn clone(manager: &Manager, url: &str, parent: &str) -> Api<Value> {
     let url = url.trim();
-    if url.is_empty() || url.starts_with('-') {
-        return Err(ApiError::new("bad-request", "the address is not valid"));
-    }
+    crate::remotes::valid_url(url)?;
     let parent_dir = PathBuf::from(parent);
     if !parent_dir.is_dir() {
         return Err(ApiError::new("not-found", format!("no such folder to clone into: {parent}")));

@@ -1,6 +1,6 @@
 // Resource keys that change only when a value in them does.
 
-import { type Accessor, createMemo } from "solid-js";
+import { type Accessor, createMemo, type Resource } from "solid-js";
 
 /**
  * Wraps a resource key built as a fresh object. `createResource` refetches whenever its key function runs
@@ -10,4 +10,12 @@ import { type Accessor, createMemo } from "solid-js";
  */
 export function stableKey<T>(make: () => T): Accessor<T> {
   return createMemo(make, undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+}
+
+/**
+ * Reads a `createResource` without throwing when it is in the errored state (SolidJS throws on `resource()`
+ * when `resource.error` is set).
+ */
+export function ready<T>(resource: Resource<T>): T | undefined {
+  return resource.state === "ready" ? resource() : undefined;
 }

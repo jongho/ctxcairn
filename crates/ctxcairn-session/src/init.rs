@@ -333,10 +333,8 @@ pub fn init(manager: &Manager, input: InitIn) -> Api<Value> {
     let git = Git::new(&real);
     let version = git.version().map_err(|e| ApiError::new("git", e.to_string()))?;
     crate::remote::valid_name(&git, &input.branch)?;
-    if let Some(url) = &input.remote
-        && (url.trim().is_empty() || url.trim().starts_with('-'))
-    {
-        return Err(bad(format!("not a valid remote: {url}")));
+    if let Some(url) = &input.remote {
+        crate::remotes::valid_url(url.trim())?;
     }
     let branch_ref = format!("refs/heads/{}", input.branch);
     let made = if supports_b(&version) {

@@ -4,6 +4,7 @@ import { createEffect, createResource, createSignal, For, onCleanup, onMount, Sh
 import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { t } from "../i18n";
 import { PdfPage, type Size } from "./PdfView";
+import { ready } from "./stableKey";
 
 /// Thumbnail width in CSS pixels.
 const THUMB_WIDTH = 120;
@@ -108,8 +109,8 @@ export default function PdfSide(props: {
             type="button"
             classList={{ on: tab() === "outline" }}
             aria-pressed={tab() === "outline"}
-            disabled={!outline()?.length}
-            title={outline() && !outline()!.length ? t("file.pdfNoOutline") : undefined}
+            disabled={!ready(outline)?.length}
+            title={ready(outline) && !ready(outline)!.length ? t("file.pdfNoOutline") : undefined}
             onClick={() => setTab("outline")}
           >
             {t("file.pdfOutline")}
@@ -121,7 +122,7 @@ export default function PdfSide(props: {
           when={tab() === "pages"}
           fallback={
             <nav class="pdf-outline" aria-label={t("file.pdfOutline")}>
-              <Entries entries={outline() ?? []} />
+              <Entries entries={ready(outline) ?? []} />
             </nav>
           }
         >

@@ -4,7 +4,7 @@ import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { api, type FileChangeDto } from "../api";
 import { contentLang, formatNumber, formatTime, t } from "../i18n";
 import { setSettings, settings } from "../settings";
-import { stableKey } from "./stableKey";
+import { ready, stableKey } from "./stableKey";
 import Icon, { badges, refIcon } from "./Icon";
 
 interface Props {
@@ -84,7 +84,7 @@ export default function DetailPanel(props: Props) {
         <Show when={detail.error}>
           <div class="notice error">{String(detail.error?.message ?? detail.error)}</div>
         </Show>
-        <Show when={detail()}>
+        <Show when={ready(detail)}>
           {(d) => (
             <section class="commit-info">
               <h2 lang={contentLang()}>{subject()}</h2>

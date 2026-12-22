@@ -11,7 +11,7 @@ import { formatNumber, formatTime, type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import { build, DiffNotice, DiffSide, hasNotice, type RowItem } from "./DiffView";
 import { LINE_H } from "./LineView";
-import { stableKey } from "./stableKey";
+import { ready, stableKey } from "./stableKey";
 
 /// Context lines around each change, the same default as the single-file view.
 const CONTEXT = 3;
@@ -58,9 +58,11 @@ export default function CommitDiff(props: Props) {
   }
   onCleanup(() => observer?.disconnect());
 
+  const filesOk = () => ready(files);
+  const detailOk = () => ready(detail);
   /// Totals over the listed files. Undefined while any file's counts are still unknown.
   const totals = createMemo(() => {
-    const list = files()?.files ?? [];
+    const list = filesOk()?.files ?? [];
     if (list.some((f) => f.added == null && !f.binary && !f.submodule)) return undefined;
     return list.reduce((sum, f) => ({ added: sum.added + (f.added ?? 0), removed: sum.removed + (f.removed ?? 0) }), { added: 0, removed: 0 });
   });
@@ -68,7 +70,7 @@ export default function CommitDiff(props: Props) {
   return (
     <div class="viewer">
       <header class="viewer-bar">
-        <Show when={files()} fallback={<span class="dim">{t("fh.loading")}</span>}>
+        <Show when={filesOk()} fallback={<span class="dim">{t("fh.loading")}</span>}>
           {(f) => (
             <>
               <strong>{t("commit.files", { count: formatNumber(f().total) })}</strong>
@@ -86,7 +88,7 @@ export default function CommitDiff(props: Props) {
           )}
         </Show>
         <span class="spacer" />
-        <Show when={detail()}>
+        <Show when={detailOk()}>
           {(d) => (
             <span class="dim cd-times">
               <span title={`${t("commit.author")}: ${d().author.name}`}>{t("diff.authored", { time: formatTime(d().author.time) })}</span>
@@ -107,10 +109,10 @@ export default function CommitDiff(props: Props) {
         <div class="notice error">{String(files.error?.message ?? files.error)}</div>
       </Show>
       <div class="commit-diff" ref={scroller}>
-        <Show when={files()?.files.length === 0}>
+        <Show when={filesOk()?.files.length === 0}>
           <div class="notice">{t("commit.noFiles")}</div>
         </Show>
-        <For each={files()?.files ?? []}>
+        <For each={filesOk()?.files ?? []}>
           {(file) => (
             <FileSection session={props.session} commit={props.commit} file={file} watch={watch} enqueue={enqueue} onOpen={() => props.onOpen(file)} />
           )}
