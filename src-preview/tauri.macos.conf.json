@@ -47,9 +47,17 @@
         "role": "Viewer",
         "rank": "Alternate",
         "ext": [
-          "ttf",
-          "otf",
-          "ttc",
+          "ttc"
+        ],
+        "contentTypes": [
+          "public.font"
+        ]
+      },
+      {
+        "name": "Web font",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "ext": [
           "woff",
           "woff2"
         ]
@@ -84,13 +92,10 @@
           "hh",
           "cxx",
           "cs",
-          "java",
           "js",
           "mjs",
           "cjs",
           "jsx",
-          "tsx",
-          "mts",
           "cts",
           "css",
           "php",
@@ -115,8 +120,6 @@
           "lisp",
           "groovy",
           "tex",
-          "diff",
-          "patch",
           "ini",
           "cfg",
           "conf",
@@ -128,7 +131,8 @@
         "role": "Viewer",
         "rank": "None",
         "ext": [
-          "ts"
+          "ts",
+          "mts"
         ]
       }
     ]

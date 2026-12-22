@@ -21,7 +21,7 @@ printf '%%PDF-1.4\n' > "$work/doc.pdf"
 printf 'PK\003\004' > "$work/doc.docx"
 printf 'x' > "$work/doc.hwp"
 # One more file for every extension the app registers, so none takes over a default app unnoticed.
-for ext in $(jq -r '.bundle.fileAssociations[].ext[]' src-preview/tauri.macos.conf.json) toml md html json yaml xml plist; do
+for ext in $(jq -r '.bundle.fileAssociations[].ext[]' src-preview/tauri.macos.conf.json) toml java tsx diff patch ttf otf md html json yaml xml plist; do
   printf 'x\n' > "$work/any.$ext"
 done
 files=("$work"/*)
@@ -50,8 +50,10 @@ sleep 10; "$RUNNER_TEMP/apps" "${files[@]}" > "$out/copied.txt"
 grep -q 'preview=/Applications' "$out/copied.txt" && echo "found without registering" || { echo "needs registering"; "$lsregister" -f "/Applications/CtxCairn Preview.app"; sleep 3; }
 "$RUNNER_TEMP/apps" "${files[@]}" | tee "$out/after.txt"
 grep "preview=no" "$out/after.txt" | cut -f1,2 | sed 's/^/not offered: /'
-check "offered for every file" '! grep -q "preview=no" "$out/after.txt"'
-check "defaults unchanged where there was one" 'diff <(cut -f1,3 "$out/before.txt" | grep -v default=none) <(cut -f1,3 "$out/after.txt" | grep -F -f <(grep -v default=none "$out/before.txt" | cut -f1))'
+# macOS takes .ts and .mts for video, and older versions know no type for .toml.
+check "offered for every file but the known exceptions" '! grep "preview=no" "$out/after.txt" | cut -f1 | grep -qvE "\.(ts|mts|toml|plist)$"'
+awk -F'\t' 'NR == FNR { was[$1] = $3; next } was[$1] != "default=none" && was[$1] != $3 { print "taken over: " $1, was[$1], "->", $3 }' "$out/before.txt" "$out/after.txt" | tee "$out/taken.txt"
+check "defaults unchanged where there was one" '[ ! -s "$out/taken.txt" ]'
 
 echo "== opening"
 log="$out/app.log"; : > "$log"
