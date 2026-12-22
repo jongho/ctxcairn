@@ -324,7 +324,8 @@ impl Git {
         while let Ok(line) = line_rx.recv_timeout(Duration::from_millis(60)) {
             take(line, &mut log);
         }
-        let stdout = out_rx.recv().unwrap_or_default();
+        // Wait long enough for large stdout to drain, but bound it in case a grandchild kept the pipe open.
+        let stdout = out_rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default();
         let code = status.and_then(|s| s.code());
         if code == Some(0) {
             return Ok(Output { stdout, stderr: log });

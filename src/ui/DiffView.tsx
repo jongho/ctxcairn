@@ -471,7 +471,7 @@ export function DiffSide(p: {
         role={p.selectable ? "button" : undefined}
         tabIndex={p.selectable ? 0 : undefined}
         aria-pressed={p.selectable ? !!p.picked : undefined}
-        aria-label={p.selectable ? t("diff.pickLine") : undefined}
+        aria-label={p.selectable ? t("diff.pickLine", { line: (p.side === "old" ? p.cell?.line.o : p.cell?.line.n) || p.cell?.line.o || "" }) : undefined}
         onClick={() => p.onGutter?.()}
         onKeyDown={(e) => {
           if (p.selectable && (e.key === "Enter" || e.key === " ")) {

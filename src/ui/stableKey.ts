@@ -14,8 +14,8 @@ export function stableKey<T>(make: () => T): Accessor<T> {
 
 /**
  * Reads a `createResource` without throwing when it is in the errored state (SolidJS throws on `resource()`
- * when `resource.error` is set).
+ * when `resource.error` is set), while preserving the previous value during `refreshing`.
  */
 export function ready<T>(resource: Resource<T>): T | undefined {
-  return resource.state === "ready" ? resource() : undefined;
+  return resource.state === "errored" ? undefined : resource();
 }
