@@ -45,12 +45,14 @@ export default function DetailPanel(props: Props) {
   const [files] = createResource(key, (k) => api.commitFiles(k.session, k.id));
   const [copied, setCopied] = createSignal(false);
 
-  const subject = () => detail()?.message.split("\n")[0] ?? "";
-  const body = () => detail()?.message.split("\n").slice(1).join("\n").trim() ?? "";
-  const tree = createMemo(() => toTree(files()?.files ?? []));
+  const detailOk = () => ready(detail);
+  const filesOk = () => ready(files);
+  const subject = () => detailOk()?.message.split("\n")[0] ?? "";
+  const body = () => detailOk()?.message.split("\n").slice(1).join("\n").trim() ?? "";
+  const tree = createMemo(() => toTree(filesOk()?.files ?? []));
 
   async function copyId() {
-    const id = detail()?.id;
+    const id = detailOk()?.id;
     if (!id) return;
     await navigator.clipboard.writeText(id).catch(() => undefined);
     setCopied(true);
@@ -84,7 +86,7 @@ export default function DetailPanel(props: Props) {
         <Show when={detail.error}>
           <div class="notice error">{String(detail.error?.message ?? detail.error)}</div>
         </Show>
-        <Show when={ready(detail)}>
+        <Show when={detailOk()}>
           {(d) => (
             <section class="commit-info">
               <h2 lang={contentLang()}>{subject()}</h2>
@@ -138,7 +140,7 @@ export default function DetailPanel(props: Props) {
         </Show>
         <section class="files">
           <header>
-            <h3>{t("commit.files", { count: formatNumber(files()?.total ?? 0) })}</h3>
+            <h3>{t("commit.files", { count: formatNumber(filesOk()?.total ?? 0) })}</h3>
             <div class="segmented" role="group">
               <button classList={{ on: settings.filesView === "list" }} onClick={() => setSettings("filesView", "list")}>
                 {t("commit.viewList")}
@@ -148,7 +150,10 @@ export default function DetailPanel(props: Props) {
               </button>
             </div>
           </header>
-          <Show when={files()}>
+          <Show when={files.error}>
+            <div class="notice error">{String(files.error?.message ?? files.error)}</div>
+          </Show>
+          <Show when={filesOk()}>
             {(f) => (
               <>
                 <Show when={f().total === 0}>

@@ -21,7 +21,7 @@ const MAX_FOUND: usize = 500;
 const MAX_DEPTH: usize = 4;
 
 /// `inside`: a repository found inside the open folder rather than one the user added, whose config is not to run
-/// programs ([`foreign_repo_envs`](ctxcairn_write::git::foreign_repo_envs)).
+/// programs ([`Git::foreign`]).
 fn badge(path: &str, inside: bool) -> RepoBadge {
     let dir = Path::new(path);
     let name = dir.file_name().map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
@@ -31,8 +31,8 @@ fn badge(path: &str, inside: bool) -> RepoBadge {
     if crate::folder::no_repository(dir) {
         return RepoBadge { path: path.to_owned(), name, ok: true, folder: true, ..Default::default() };
     }
-    let git = if inside { Git::new(dir).with_envs(ctxcairn_write::git::foreign_repo_envs()) } else { Git::new(dir) };
-    match status::read(&git) {
+    let git = if inside { Git::foreign(dir) } else { Ok(Git::new(dir)) };
+    match git.and_then(|git| status::read(&git)) {
         Ok(s) => RepoBadge {
             path: path.to_owned(),
             name,

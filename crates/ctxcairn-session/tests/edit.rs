@@ -1177,6 +1177,44 @@ fn listing_a_repository_inside_runs_none_of_its_programs() {
     assert!(!ran.exists(), "the inner repository's core.fsmonitor ran");
 }
 
+#[cfg(unix)]
+#[test]
+fn counting_changes_in_a_repository_inside_runs_no_filter_of_its_own() {
+    let r = open("e-nested-filter");
+    let root = r.fixture.dir.clone();
+    let ran = root.with_extension("filter-ran");
+    let _ = std::fs::remove_file(&ran);
+    // A repository with a filter, and one more like it as its submodule.
+    let library = root.join("library");
+    let inner = root.join("inner");
+    for dir in [&library, &inner] {
+        std::fs::create_dir_all(dir).unwrap();
+        git_in(dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join(".gitattributes"), "*.txt filter=x\n").unwrap();
+        git_in(dir, &["add", "."]);
+        git_in(dir, &["commit", "-q", "-m", "first"]);
+    }
+    git_in(&inner, &["submodule", "add", "-q", &library.to_string_lossy(), "sub"]);
+    git_in(&inner, &["commit", "-q", "-m", "submodule"]);
+    for dir in [inner.clone(), inner.join("sub")] {
+        for name in ["clean", "process"] {
+            git_in(&dir, &["config", &format!("filter.x.{name}"), &format!("touch '{}'; cat", ran.display())]);
+        }
+        git_in(&dir, &["config", "filter.x.required", "true"]);
+        // Same size, so only its content tells whether it changed.
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+    }
+
+    let path = inner.to_string_lossy().into_owned();
+    let badges = ctxcairn_session::dispatch(&r.manager, "repo_badges", json!({ "paths": [path], "inside": true })).unwrap();
+    assert_eq!(badges[0]["ok"], true, "{badges}");
+    assert_eq!(badges[0]["changes"], 1, "{badges}");
+    r.call("nested_file_names", json!({ "repo": "inner" })).unwrap();
+    r.call("find_in_files", json!({ "query": "two", "nested": true })).unwrap();
+    assert!(!ran.exists(), "a filter of the inner repository ran");
+}
+
 #[test]
 fn crlf_gitignore_blank_line_does_not_mark_all_nested_repos_ignored() {
     let r = open("e-nested-crlf-ignore");
