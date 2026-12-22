@@ -1,0 +1,133 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "fileAssociations": [
+      {
+        "role": "Viewer",
+        "ext": [
+          "png"
+        ],
+        "mimeType": "image/png"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "jpg"
+        ],
+        "mimeType": "image/jpeg"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "gif"
+        ],
+        "mimeType": "image/gif"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "webp"
+        ],
+        "mimeType": "image/webp"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "bmp"
+        ],
+        "mimeType": "image/bmp"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "ico"
+        ],
+        "mimeType": "image/vnd.microsoft.icon"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "avif"
+        ],
+        "mimeType": "image/avif"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "heic"
+        ],
+        "mimeType": "image/heif"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "svg"
+        ],
+        "mimeType": "image/svg+xml"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "pdf"
+        ],
+        "mimeType": "application/pdf"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "docx"
+        ],
+        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "hwp"
+        ],
+        "mimeType": "application/x-hwp"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "ttf"
+        ],
+        "mimeType": "font/ttf"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "otf"
+        ],
+        "mimeType": "font/otf"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "ttc"
+        ],
+        "mimeType": "font/collection"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "woff"
+        ],
+        "mimeType": "font/woff"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "woff2"
+        ],
+        "mimeType": "font/woff2"
+      },
+      {
+        "role": "Viewer",
+        "ext": [
+          "txt"
+        ],
+        "mimeType": "text/plain"
+      }
+    ]
+  }
+}

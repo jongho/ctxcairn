@@ -1415,4 +1415,8 @@ export const en: Messages = {
   "undo.reason.remote": "Changes to remotes aren't undone",
   "manage.folderPrompt": "Path of the folder",
   "nested.showInManage": "Show in Manage",
+
+  "preview.empty": "Choose a file to preview.",
+  "preview.open": "Open file…",
+  "preview.failed": "Couldn't open the file.",
 };

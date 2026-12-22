@@ -6635,3 +6635,21 @@ kbd {
 .browse-stage.split > .md-body { border-left: 1px solid var(--border); }
 .browse-doc-error { margin: 16px; }
 .browse-empty { margin: 24px; }
+
+/* ── Preview app ────────────────────────────────────── */
+
+.preview-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.preview-empty p {
+  margin: 0;
+}

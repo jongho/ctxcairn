@@ -154,6 +154,10 @@ export const api = {
   /// Fails with `not-found` when the file isn't in the working folder (any more).
   localPath: (session: number, path: string) => rpc<string>("local_path", { session, path }),
   initialRepo: () => (isTauri ? invoke<string | null>("initial_repo") : Promise.resolve(null)),
+  /** Preview app only: the name of the file this window shows, or null for a window without one. Fails if it couldn't be opened. */
+  previewFile: () => command<string | null>("preview_file", {}),
+  /** Preview app only: asks for files with the system's dialog and opens each in its own window. */
+  previewPick: () => command<void>("preview_pick", {}),
   /** Opens a repository, or a folder git doesn't manage (folder mode). `asFolder` opens the folder alone even inside a repository. */
   openRepo: (path: string, asFolder = false) => rpc<Summary>("open_repo", { path, asFolder }),
   /** For a folder session: whether `git init` has run in it since. */

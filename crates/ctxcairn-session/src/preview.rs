@@ -1,0 +1,78 @@
+//! One file shown read-only, without a repository or an open folder — what the preview app needs from the core.
+//!
+//! The file is read through the same code as in edit mode, with its folder as the working folder. Only the commands
+//! listed in `dispatch` exist here and they answer for that one file, so a preview window can neither change a file nor
+//! read another one. No watcher, password broker, or git is started.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::api::{self, Api, ApiError};
+use crate::folder::FolderSession;
+
+pub struct Preview {
+    folder: FolderSession,
+    path: PathBuf,
+    /// As shown, and in the requests' `path`.
+    name: String,
+    /// In the folder.
+    real_name: String,
+}
+
+impl Preview {
+    /// Links are resolved first, so a link to a file in another folder opens too. It keeps the link's name, the one the
+    /// person opened, unless only the target's name has the extension that says what the file is.
+    pub fn open(path: &Path) -> Result<Self, ApiError> {
+        let shown = path.display();
+        let real = dunce::canonicalize(path).map_err(|e| {
+            let code = if e.kind() == std::io::ErrorKind::NotFound { "not-found" } else { "io" };
+            ApiError::new(code, format!("{shown}: {e}"))
+        })?;
+        // A pipe or device would block or never end, and a folder has nothing to show.
+        if !real.is_file() {
+            return Err(ApiError::new("bad-request", format!("{shown}: not a file")));
+        }
+        let (Some(dir), Some(real_name)) = (real.parent(), real.file_name().and_then(|n| n.to_str())) else {
+            return Err(ApiError::new("bad-request", format!("{shown}: the name can't be read")));
+        };
+        let real_name = real_name.to_owned();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| Path::new(n).extension().is_some() || Path::new(&real_name).extension().is_none())
+            .map_or_else(|| real_name.clone(), str::to_owned);
+        Ok(Self { folder: FolderSession::new(0, dir.to_owned()), name, real_name, path: real })
+    }
+
+    /// The file's real path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn dispatch(&self, command: &str, input: Value) -> Api<Value> {
+        if !matches!(command, "file_open" | "file_lines" | "file_tokens" | "file_search") {
+            return Err(ApiError::new("read-only", format!("not available in a preview: {command}")));
+        }
+        let file = &input["file"];
+        if !file["commit"].is_null() || file["path"].as_str() != Some(&self.name) {
+            return Err(ApiError::new("bad-request", "a preview shows only the file it was opened with"));
+        }
+        api::view_file(&self.folder, Some(&self.real_name), command, input)
+    }
+}
+
+/// Opens a web or mail address in the browser, as the main app does. Any other address is refused.
+pub fn open_external(args: Value) -> Result<(), ApiError> {
+    let input = serde_json::from_value(args).map_err(|e| ApiError::new("bad-request", format!("invalid arguments: {e}")))?;
+    crate::edit::open_external(input).map(|_| ())
+}
+
+/// See `ctxcairn_read::text::set_languages`. Process-wide, so it needs no open file.
+pub fn set_languages(tags: &[String]) {
+    ctxcairn_read::text::set_languages(tags);
+}

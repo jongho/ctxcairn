@@ -68,3 +68,7 @@ install: app
     rm -rf "$HOME/Applications/CtxCairn.app"
     mv target/release/bundle/macos/CtxCairn.app "$HOME/Applications/"
     @echo "Installed: $HOME/Applications/CtxCairn.app"
+
+# Launch the preview app in dev mode, opening the given file: just preview ~/Pictures/a.png
+preview file="":
+    cd src-preview && cargo tauri dev -- -- "{{file}}"

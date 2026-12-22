@@ -1,0 +1,130 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "fileAssociations": [
+      {
+        "name": "Image",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "ext": [
+          "png",
+          "jpg",
+          "jpeg",
+          "gif",
+          "webp",
+          "bmp",
+          "ico",
+          "avif",
+          "heic",
+          "heif",
+          "svg",
+          "icns"
+        ],
+        "contentTypes": [
+          "public.image"
+        ]
+      },
+      {
+        "name": "PDF document",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "ext": [
+          "pdf"
+        ]
+      },
+      {
+        "name": "Document",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "ext": [
+          "docx",
+          "hwp",
+          "hwpx"
+        ]
+      },
+      {
+        "name": "Font",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "ext": [
+          "ttf",
+          "otf",
+          "ttc",
+          "woff",
+          "woff2"
+        ]
+      },
+      {
+        "name": "Text",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "ext": [
+          "txt"
+        ],
+        "contentTypes": [
+          "public.text",
+          "public.source-code",
+          "public.script"
+        ]
+      },
+      {
+        "name": "Source code",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "ext": [
+          "rs",
+          "py",
+          "rb",
+          "go",
+          "c",
+          "h",
+          "cpp",
+          "hpp",
+          "cc",
+          "hh",
+          "cxx",
+          "cs",
+          "java",
+          "js",
+          "mjs",
+          "cjs",
+          "jsx",
+          "ts",
+          "tsx",
+          "mts",
+          "cts",
+          "css",
+          "php",
+          "swift",
+          "kt",
+          "scala",
+          "lua",
+          "pl",
+          "r",
+          "sql",
+          "sh",
+          "bash",
+          "zsh",
+          "bat",
+          "ps1",
+          "m",
+          "mm",
+          "d",
+          "hs",
+          "erl",
+          "clj",
+          "lisp",
+          "groovy",
+          "tex",
+          "diff",
+          "patch",
+          "toml",
+          "ini",
+          "cfg",
+          "conf",
+          "log"
+        ]
+      }
+    ]
+  }
+}

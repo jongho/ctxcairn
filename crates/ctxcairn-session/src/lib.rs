@@ -15,6 +15,7 @@ mod merge;
 mod nested;
 mod nav;
 mod patch;
+pub mod preview;
 mod query;
 mod remote;
 mod remotes;

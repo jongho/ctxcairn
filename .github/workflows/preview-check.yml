@@ -1,0 +1,45 @@
+# Checks on a real Mac what can't be checked elsewhere: that Finder's "Open With" offers the preview app, that files
+# reach it, and that installing it leaves the default apps alone. Runs only on the preview-app branch.
+name: Preview app check
+
+on:
+  push:
+    branches: [preview-app]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-check
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      - name: Build the app
+        working-directory: src-preview
+        run: ../node_modules/.bin/tauri build --debug --bundles app
+      - name: Check
+        run: bash .github/preview-check/macos.sh "target/debug/bundle/macos/CtxCairn Preview.app"
+      - name: Pack
+        if: always()
+        run: ditto -c -k --keepParent "target/debug/bundle/macos/CtxCairn Preview.app" "$RUNNER_TEMP/preview/CtxCairn-Preview-debug.zip"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: preview-check
+          path: ${{ runner.temp }}/preview
+          retention-days: 7

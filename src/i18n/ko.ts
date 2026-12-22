@@ -1374,6 +1374,10 @@ export const ko = {
   "undo.reason.remote": "원격 설정 변경은 되돌리지 않습니다",
   "manage.folderPrompt": "폴더의 경로",
   "nested.showInManage": "관리 창에서 보기",
+
+  "preview.empty": "파일을 선택해 미리 보세요.",
+  "preview.open": "파일 열기…",
+  "preview.failed": "파일을 열지 못했습니다.",
 } as const;
 
 export type MessageKey = keyof typeof ko;
