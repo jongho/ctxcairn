@@ -6,6 +6,7 @@
 import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { api, type ConflictFile, type ConflictPick, type ConflictSegment, type OpResult } from "../api";
 import { contentLang, t } from "../i18n";
+import { ready } from "./stableKey";
 
 interface Chosen {
   pick: ConflictPick;
@@ -81,12 +82,13 @@ export default function ConflictView(props: Props) {
   const oursName = () => t(rebase() ? "conflict.oursRebase" : "conflict.oursMerge");
   const theirsName = () => t(rebase() ? "conflict.theirsRebase" : "conflict.theirsMerge");
   /// Segment index → which conflict it is.
+  const fileOk = () => ready(file);
   const order = createMemo(() => {
     let n = 0;
-    return (file()?.segments ?? []).map((s) => (s.conflict ? n++ : -1));
+    return (fileOk()?.segments ?? []).map((s) => (s.conflict ? n++ : -1));
   });
   const chosenCount = () => Object.keys(chosen()).length;
-  const allChosen = () => !!file() && chosenCount() === file()!.conflicts;
+  const allChosen = () => !!fileOk() && chosenCount() === fileOk()!.conflicts;
 
   const choose = (index: number, value: Chosen) => setChosen({ ...chosen(), [index]: value });
   const chooseAll = (pick: ConflictPick) =>
@@ -121,11 +123,11 @@ export default function ConflictView(props: Props) {
         <span class="viewer-path" title={props.path}>
           {props.path}
         </span>
-        <Show when={file()?.editable}>
-          <span class="dim">{t("conflict.title", { count: file()!.conflicts, chosen: chosenCount() })}</span>
+        <Show when={fileOk()?.editable}>
+          <span class="dim">{t("conflict.title", { count: fileOk()!.conflicts, chosen: chosenCount() })}</span>
         </Show>
         <span class="spacer" />
-        <Show when={file()?.editable}>
+        <Show when={fileOk()?.editable}>
           <button class="quiet" disabled={busy()} onClick={() => chooseAll("ours")}>
             {t("conflict.allOurs", { side: oursName() })}
           </button>
@@ -140,7 +142,7 @@ export default function ConflictView(props: Props) {
       <Show when={file.error}>
         <div class="notice error">{String(file.error?.message ?? file.error)}</div>
       </Show>
-      <Show when={file()}>
+      <Show when={fileOk()}>
         {(f) => (
           <Show
             when={f().editable}

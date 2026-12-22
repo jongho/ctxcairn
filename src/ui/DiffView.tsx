@@ -11,7 +11,7 @@ import { formatBytes, type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import type { ConfirmRequest } from "./Confirm";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
-import { stableKey } from "./stableKey";
+import { ready, stableKey } from "./stableKey";
 
 /// Steps for widening the context. The last value is "whole file".
 const CONTEXTS = [3, 10, 30, 1_000_000];
@@ -167,8 +167,9 @@ export default function DiffView(props: Props) {
     },
   );
 
+  const diffOk = () => ready(diff);
   const rows = createMemo(() => {
-    const d = diff();
+    const d = diffOk();
     return d ? build(d, tokens(), settings.diffMode) : [];
   });
   const needle = () => query().trim();
@@ -211,7 +212,7 @@ export default function DiffView(props: Props) {
 
   /// Stages, unstages, or discards the selected lines (or a whole hunk).
   async function apply(action: "stage" | "unstage" | "discard", lines: [number, number][]) {
-    const d = diff();
+    const d = diffOk();
     if (!d || busy() || lines.length === 0) return;
     const run = async () => {
       setBusy(true);
@@ -233,13 +234,13 @@ export default function DiffView(props: Props) {
   }
 
   const hunkLines = (h: number): [number, number][] =>
-    (diff()?.hunks[h]?.lines ?? []).flatMap((line, i) => (line.k === " " ? [] : [[h, i] as [number, number]]));
+    (diffOk()?.hunks[h]?.lines ?? []).flatMap((line, i) => (line.k === " " ? [] : [[h, i] as [number, number]]));
   const pickedLines = (): [number, number][] => [...picked()].map((k) => k.split(":").map(Number) as [number, number]);
   /// Handling a deleted file line by line leaves an empty file. Only whole-file operations are allowed.
-  const lineActions = () => !!work() && props.status !== "D" && !diff()?.binary;
+  const lineActions = () => !!work() && props.status !== "D" && !diffOk()?.binary;
   /// Lines of an untracked file can be staged but not discarded. The diff says so itself: the status passed in may be
   /// a guess when the file isn't in the loaded list.
-  const untracked = () => props.status === "?" || !!diff()?.untracked;
+  const untracked = () => props.status === "?" || !!diffOk()?.untracked;
 
   const Side = (p: { cell?: Cell; side: "old" | "new" | "both"; current?: boolean }) => {
     const selectable = () => lineActions() && !!p.cell && p.cell.line.k !== " ";
@@ -316,7 +317,7 @@ export default function DiffView(props: Props) {
           {props.path}
         </span>
         <Show when={props.oldPath}>{(old) => <span class="dim">{t("diff.renamedFrom", { path: old() })}</span>}</Show>
-        <Show when={diff()}>
+        <Show when={diffOk()}>
           {(d) => (
             <span class="stat">
               <span class="plus">+{d().added}</span> <span class="minus">−{d().removed}</span>
@@ -404,7 +405,7 @@ export default function DiffView(props: Props) {
       <Show when={diff.error}>
         <div class="notice error">{String(diff.error?.message ?? diff.error)}</div>
       </Show>
-      <Show when={diff()}>
+      <Show when={diffOk()}>
         {(d) => (
           <Switch
             fallback={

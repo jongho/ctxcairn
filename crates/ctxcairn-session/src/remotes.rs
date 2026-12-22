@@ -70,8 +70,19 @@ fn is_drive(url: &str) -> bool {
 /// The user info (`name:token`) of a URL address, if it has any.
 fn user_info(url: &str) -> Option<&str> {
     let (_, rest) = url.split_once("://")?;
-    let authority = rest.split('/').next()?;
+    let authority = rest.split(['/', '?', '#']).next()?;
     authority.rfind('@').map(|at| &authority[..at])
+}
+
+/// The scheme and `host:port` (without user info) of a URL address, lowercased.
+fn url_origin(url: &str) -> Option<(String, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if host_port.is_empty() {
+        return None;
+    }
+    Some((scheme.to_ascii_lowercase(), host_port.to_ascii_lowercase()))
 }
 
 pub fn remote_list(session: &Session) -> Api<Value> {
@@ -182,14 +193,20 @@ pub(crate) fn valid_url(url: &str) -> Api<()> {
 }
 
 /// The screen only ever saw the masked address. If what comes back still holds the mask (`***@`), the user changed
-/// another part: put the user info it hid back.
+/// another part: put the user info it hid back only when scheme and host:port still match.
 fn unmask(new: &str, old: Option<&str>) -> Api<String> {
     if !new.contains("***@") {
         return Ok(new.to_owned());
     }
-    match old.and_then(user_info) {
-        Some(info) => Ok(new.replacen("***@", &format!("{info}@"), 1)),
-        None => Err(ApiError::new("bad-request", "the address holds a masked part (***) to replace")),
+    let Some(old_url) = old else {
+        return Err(ApiError::new("bad-request", "the address holds a masked part (***) to replace"));
+    };
+    let Some(info) = user_info(old_url) else {
+        return Err(ApiError::new("bad-request", "the address holds a masked part (***) to replace"));
+    };
+    match (url_origin(old_url), url_origin(new)) {
+        (Some(old_o), Some(new_o)) if old_o == new_o => Ok(new.replacen("***@", &format!("{info}@"), 1)),
+        _ => Err(ApiError::new("bad-request", "the address changed server or protocol; enter the credentials again")),
     }
 }
 
@@ -435,8 +452,12 @@ mod tests {
     fn a_masked_address_keeps_the_user_info_it_hid() {
         let old = Some("https://me:tok@h/old.git");
         assert_eq!(unmask("https://***@h/new.git", old).unwrap(), "https://me:tok@h/new.git");
+        assert_eq!(unmask("https://***@H/new.git", old).unwrap(), "https://me:tok@H/new.git");
         assert_eq!(unmask("https://h/new.git", old).unwrap(), "https://h/new.git");
         assert!(unmask("https://***@h/new.git", Some("https://h/old.git")).is_err());
+        assert!(unmask("https://***@evil.example/new.git", old).is_err());
+        assert!(unmask("http://***@h/new.git", old).is_err());
+        assert!(unmask("https://***@h:8443/new.git", old).is_err());
         assert_eq!(user_info("https://me:tok@h:8443/x"), Some("me:tok"));
         assert_eq!(user_info("https://h/x@y"), None);
     }

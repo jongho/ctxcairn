@@ -16,7 +16,7 @@ import FontView from "./FontView";
 import { heifToPng, isHeif } from "./heic";
 import Icon from "./Icon";
 import PdfView, { type PdfHandle } from "./PdfView";
-import { stableKey } from "./stableKey";
+import { ready, stableKey } from "./stableKey";
 import { FIT_MAX, nextZoomStep, ZOOM_STEPS } from "./zoom";
 
 const PAGE = 200;
@@ -75,9 +75,10 @@ export default function FileView(props: Props) {
   let pdf: PdfHandle | undefined;
   // Word and Hangul documents have one too.
   let docFind: DocHandle | undefined;
+  const infoOk = () => ready(info);
   /// Opens the find box that fits the file: the PDF or document viewer's, or the search field in the bar for text.
   function openFind(): boolean {
-    const kind = info()?.kind;
+    const kind = infoOk()?.kind;
     if (kind === "pdf" && pdf) {
       pdf.openFind();
       return true;
@@ -116,15 +117,15 @@ export default function FileView(props: Props) {
   );
 
   createEffect(() => {
-    const file = info();
+    const file = infoOk();
     // A binary shown as an info card reports "binary" even when it is also too large to read whole.
     if (file) props.onKind?.(file.binary && ![...PREVIEW_KINDS].includes(file.kind) ? "binary" : file.kind);
   });
 
-  const showBar = () => Boolean(props.onBack || props.commit || !props.hidePath || info()?.kind === "text");
+  const showBar = () => Boolean(props.onBack || props.commit || !props.hidePath || infoOk()?.kind === "text");
 
   function need(first: number, last: number) {
-    const file = info();
+    const file = infoOk();
     if (!file || file.kind !== "text") return;
     const k = key();
     for (let page = Math.floor(first / PAGE); page <= Math.floor(Math.max(first, last - 1) / PAGE); page++) {
@@ -204,7 +205,7 @@ export default function FileView(props: Props) {
           </Show>
           <Show when={props.commit}>{(c) => <span class="dim">{t("file.atCommit", { id: c().slice(0, 8) })}</span>}</Show>
           <span class="spacer" />
-          <Show when={info()?.kind === "text"}>
+          <Show when={infoOk()?.kind === "text"}>
             <input
               ref={searchBox}
               class="small"
@@ -247,7 +248,7 @@ export default function FileView(props: Props) {
       <Show when={info.error}>
         <div class="notice error">{String(info.error?.message ?? info.error)}</div>
       </Show>
-      <Show when={info()}>
+      <Show when={infoOk()}>
         {(file) => (
           <>
             <Switch>
@@ -528,7 +529,7 @@ function ImageView(props: { src: string; alt: string }) {
           <Match when={shown.error}>
             <div class="notice">{t("file.heifFailed")}</div>
           </Match>
-          <Match when={shown()}>
+          <Match when={ready(shown)}>
             {(img) => (
               <img
                 src={img().src}
@@ -549,13 +550,13 @@ function ImageView(props: { src: string; alt: string }) {
           class="secondary small-button"
           title={t("file.zoomOut")}
           aria-label={t("file.zoomOut")}
-          disabled={!shown() || percent() <= ZOOM_STEPS[0]}
+          disabled={!ready(shown) || percent() <= ZOOM_STEPS[0]}
           onClick={() => step(-1)}
         >
           −
         </button>
         <select
-          disabled={!shown()}
+          disabled={!ready(shown)}
           title={t("file.zoom")}
           value={zoom() === "fit" ? "fit" : String(zoom())}
           onChange={(e) => zoomTo(e.currentTarget.value === "fit" ? "fit" : Number(e.currentTarget.value))}
