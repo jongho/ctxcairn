@@ -128,17 +128,18 @@ export default function FileView(props: Props) {
     const file = infoOk();
     if (!file || file.kind !== "text") return;
     const k = key();
+    const session = props.session;
     for (let page = Math.floor(first / PAGE); page <= Math.floor(Math.max(first, last - 1) / PAGE); page++) {
       if (requested.has(page)) continue;
       requested.add(page);
-      const same = () => alive && JSON.stringify(k) === JSON.stringify(key());
+      const same = () => alive && session === props.session && JSON.stringify(k) === JSON.stringify(key());
       api
-        .fileLines(props.session, k, page * PAGE, PAGE)
+        .fileLines(session, k, page * PAGE, PAGE)
         .then((r) => same() && setLines(page, r.lines))
         .catch((e) => console.error("file_lines", e));
       if (file.language) {
         api
-          .fileTokens(props.session, k, page * PAGE, PAGE)
+          .fileTokens(session, k, page * PAGE, PAGE)
           .then((r) => same() && setTokens(page, r.tokens))
           .catch((e) => console.error("file_tokens", e));
       }

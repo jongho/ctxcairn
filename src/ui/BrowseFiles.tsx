@@ -124,15 +124,17 @@ export default function BrowseFiles(props: {
   };
 
   // The rendered document, fetched (with what it needs from the server) when it is first shown.
+  let docRun = 0;
   createEffect(
     on([chosen, showsDoc], ([path, shown]) => {
       if (!path || !shown || doc()?.path === path) return;
+      const run = ++docRun;
       setDoc({ path });
-      // Kept only while it is still the file asked for. Switching modes meanwhile doesn't drop it: the request for
-      // this file was already made, and it is not made again.
+      // Kept only while this is still the latest request for the file. Switching modes meanwhile doesn't drop it:
+      // the request for this file was already made, and it is not made again.
       api.mdRenderAt(props.session, props.commit, path).then(
-        (rendered) => doc()?.path === path && setDoc({ path, rendered }),
-        (e: unknown) => doc()?.path === path && setDoc({ path, error: errorText(e) }),
+        (rendered) => run === docRun && doc()?.path === path && setDoc({ path, rendered }),
+        (e: unknown) => run === docRun && doc()?.path === path && setDoc({ path, error: errorText(e) }),
       );
     }),
   );

@@ -178,6 +178,7 @@ export const ko = {
   "diff.manyLines": "변경된 줄이 많아 접어 두었습니다. ({count}줄)",
   "diff.authored": "작성 {time}",
   "diff.committed": "커밋 {time}",
+  "diff.pickLine": "줄 선택",
 
   "file.lines": "{count}줄",
   "file.encoding": "인코딩",

@@ -5,7 +5,7 @@ import { api, type PatchOf, type WorkEntry, type WorkStatus } from "../api";
 import { formatNumber, type MessageKey, t } from "../i18n";
 import type { ConfirmRequest } from "./Confirm";
 import { copyText, type MenuItem } from "./ContextMenu";
-import { mac } from "../shortcuts";
+import { mac, shortcutAttrs, withKey } from "../shortcuts";
 import Icon from "./Icon";
 
 export interface WorkSelection {
@@ -573,7 +573,7 @@ export default function WorkPanel(props: Props) {
           <span class="dim grow-text">
             {done() || (props.status.branch ? t("work.onBranch", { branch: props.status.branch }) : t("work.detached"))}
           </span>
-          <button disabled={!canCommit()} onClick={commit} title="Ctrl/⌘ Enter">
+          <button disabled={!canCommit()} onClick={commit} title={withKey(t("work.commit"), "commit")} {...shortcutAttrs("commit")}>
             {committing() ? t("work.committing") : t("work.commit")}
           </button>
         </div>

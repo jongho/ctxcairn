@@ -455,7 +455,7 @@ pub fn conflict_resolve(session: &Session, input: ResolveIn) -> Api<Value> {
     if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(ApiError::new("bad-request", format!("{}: is a symbolic link; resolve it with git", input.path)));
     }
-    std::fs::write(&target, &result).map_err(|e| ApiError::new("git", e.to_string()))?;
+    crate::edit::write_atomic(&target, &result).map_err(|e| ApiError::new("git", e.to_string()))?;
     let before = Before::take(git);
     git.run(&["--literal-pathspecs", "add", "--", &input.path], None).map_err(classify)?;
     record(session, "conflict-resolve", std::slice::from_ref(&input.path), before, false, input.path.clone());

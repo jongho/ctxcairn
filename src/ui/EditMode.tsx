@@ -2027,12 +2027,15 @@ export default function EditMode(props: Props) {
       value: entry.path,
       run: async (name) => {
         if (name === entry.path) return;
+        const session = props.session;
         // Save any text being edited first. Otherwise it would be saved under the old name, leaving two files.
         const inside = (path: string) => path === entry.path || path.startsWith(`${entry.path}/`);
         for (const x of tabs) if (x.dirty && inside(x.path)) await save(x.path);
+        if (props.session !== session) return;
         // A save that failed has put up its own prompt; renaming now would reopen the tab from disk and lose the edits.
         if (tabs.some((x) => x.dirty && inside(x.path))) return;
-        await api.fileRename(props.session, entry.path, name);
+        await api.fileRename(session, entry.path, name);
+        if (props.session !== session) return;
         // An open tab follows to the new name.
         for (const x of [...tabs]) {
           if (x.path !== entry.path && !x.path.startsWith(`${entry.path}/`)) continue;
@@ -2069,8 +2072,10 @@ export default function EditMode(props: Props) {
       ok: t("edit.delete"),
       run: () =>
         void (async () => {
+          const session = props.session;
           try {
-            await api.fileDelete(props.session, entry.path);
+            await api.fileDelete(session, entry.path);
+            if (props.session !== session) return;
             for (const x of [...tabs]) {
               if (x.path === entry.path || x.path.startsWith(`${entry.path}/`)) closeTab(tabs.findIndex((y) => y.path === x.path), true);
             }

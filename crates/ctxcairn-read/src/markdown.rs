@@ -189,9 +189,14 @@ impl Theme {
     }
 }
 
+/// Cap on nested allowed HTML tags, matching `htmldoc.rs`.
+const MAX_OPEN: usize = 256;
+
 impl HtmlAllow {
     fn push(&mut self, name: &'static str, closer: &'static str, inline: bool) {
-        self.open.push((name, closer, inline));
+        if self.open.len() < MAX_OPEN {
+            self.open.push((name, closer, inline));
+        }
     }
 
     /// The closing tag to emit when `name` closes something open. Removes the innermost match.

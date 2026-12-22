@@ -185,6 +185,7 @@ export const en: Messages = {
   "diff.manyLines": "Many lines changed, so this was collapsed. ({count} lines)",
   "diff.authored": "Authored {time}",
   "diff.committed": "Committed {time}",
+  "diff.pickLine": "Select line",
 
   "file.lines": "{count} lines",
   "file.lines#one": "{count} line",
