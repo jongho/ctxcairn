@@ -41,10 +41,13 @@ pub struct Status {
 
 pub fn read(git: &Git) -> Result<Status, GitError> {
     // Keep merely viewing status from rewriting the index — no lock fights with other git commands.
-    let out = git.run(
-        &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
-        None,
-    )?;
+    let mut args = vec!["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"];
+    if git.is_foreign() {
+        // For changes inside its submodules git starts another git there, which reads their config and none of what
+        // this one was given. Whether they are at another commit is still told.
+        args.push("--ignore-submodules=dirty");
+    }
+    let out = git.run(&args, None)?;
     let mut status = parse(&out.stdout);
     let unread = unread_links(git, &out.stdout);
     if !unread.is_empty() {

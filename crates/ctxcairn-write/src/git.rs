@@ -3,12 +3,13 @@
 //! The user's git config is left alone. The only things pinned are what makes output "machine-readable" —
 //! output language (English) and no terminal prompts — and, on Windows, `core.fileMode` (see [`pinned_config`]).
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub struct Output {
@@ -66,17 +67,54 @@ fn pinned_config(command: &mut Command) -> &mut Command {
     command
 }
 
-/// Environment for git run in a repository the user didn't open — one found inside the folder that is open. Its own
-/// config can name a program git runs on its own (`core.fsmonitor`, run by merely listing files), so that is turned
-/// off. Config given this way (`GIT_CONFIG_COUNT`, git 2.31+) wins over the repository's; it is added after any the
-/// app was started with, which stay.
-pub fn foreign_repo_envs() -> Vec<(String, String)> {
+/// Config for git run in a repository the user didn't open — one found inside the folder that is open. Its own config
+/// can name programs git runs on its own, merely to list files or tell what changed: `core.fsmonitor`, and the filters
+/// its `.gitattributes` ask for (`filter.<name>.clean`, `filter.<name>.process`). The first is turned off; a filter goes
+/// back to what the user's own config says of it (Git LFS is usually set up there), or to doing nothing.
+///
+/// `listed` is what `git config --show-scope -z --get-regexp` prints: `<scope>\0<key>\n<value>\0…`, in the order git
+/// reads it.
+fn foreign_config(listed: &[u8]) -> Result<Vec<(String, String)>, GitError> {
+    let mut own: Vec<String> = Vec::new();
+    let mut users: HashMap<String, String> = HashMap::new();
+    let mut fields = listed.split(|b| *b == 0);
+    while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
+        // A key alone, without `=`, has no value and no line break.
+        let (key, value) = entry.iter().position(|b| *b == b'\n').map_or((entry, &b""[..]), |at| (&entry[..at], &entry[at + 1..]));
+        if matches!(scope, b"system" | b"global" | b"command") {
+            if let (Ok(key), Ok(value)) = (std::str::from_utf8(key), std::str::from_utf8(value)) {
+                users.insert(key.to_owned(), value.to_owned());
+            }
+            continue;
+        }
+        // One that can't be written back can't be turned off either: better not to run git there at all.
+        let key = std::str::from_utf8(key).map_err(|_| GitError::Spawn("a filter's name in its config is not UTF-8".into()))?;
+        let filter = key.rsplit_once('.').map_or(key, |(filter, _)| filter);
+        if !own.iter().any(|f| f == filter) {
+            own.push(filter.to_owned());
+        }
+    }
+    let mut config = vec![("core.fsmonitor".to_owned(), "false".to_owned())];
+    for filter in own {
+        for (name, nothing) in [("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")] {
+            let key = format!("{filter}.{name}");
+            let value = users.get(&key).cloned().unwrap_or_else(|| nothing.to_owned());
+            config.push((key, value));
+        }
+    }
+    Ok(config)
+}
+
+/// Environment that gives git `config`. Config given this way (`GIT_CONFIG_COUNT`, git 2.31+) wins over the
+/// repository's; it is added after any the app was started with, which stay.
+fn config_envs(config: Vec<(String, String)>) -> Vec<(String, String)> {
     let n: usize = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    vec![
-        ("GIT_CONFIG_COUNT".to_owned(), (n + 1).to_string()),
-        (format!("GIT_CONFIG_KEY_{n}"), "core.fsmonitor".to_owned()),
-        (format!("GIT_CONFIG_VALUE_{n}"), "false".to_owned()),
-    ]
+    let mut envs = vec![("GIT_CONFIG_COUNT".to_owned(), (n + config.len()).to_string())];
+    for (i, (key, value)) in config.into_iter().enumerate() {
+        envs.push((format!("GIT_CONFIG_KEY_{}", n + i), key));
+        envs.push((format!("GIT_CONFIG_VALUE_{}", n + i), value));
+    }
+    envs
 }
 
 #[derive(Debug, Clone)]
@@ -85,13 +123,34 @@ pub struct Git {
     workdir: PathBuf,
     /// Extra environment variables for git — for having the app take password prompts (`askpass`).
     envs: Vec<(String, String)>,
+    /// See [`Git::foreign`].
+    foreign: bool,
 }
 
 impl Git {
     /// `workdir` is the repository's working folder. Runs the git chosen by [`crate::locate`] — plain `git` on `PATH`
     /// until something has been chosen.
     pub fn new(workdir: impl Into<PathBuf>) -> Self {
-        Self { program: crate::locate::program(), workdir: workdir.into(), envs: Vec::new() }
+        Self { program: crate::locate::program(), workdir: workdir.into(), envs: Vec::new(), foreign: false }
+    }
+
+    /// A runner for a repository found inside the open folder rather than one the user opened: programs its own config
+    /// names are not run (see [`foreign_config`]). Fails when that config can't be read.
+    pub fn foreign(workdir: impl Into<PathBuf>) -> Result<Self, GitError> {
+        let git = Self::new(workdir);
+        let args = ["config", "--show-scope", "-z", "--get-regexp", r"^filter\..*\.(clean|smudge|process|required)$"];
+        let listed = match git.run_raw(&args, None)? {
+            (Some(0), out) => out.stdout,
+            // Nothing matched.
+            (Some(1), _) => Vec::new(),
+            (code, out) => return Err(GitError::Failed { args: args[..1].join(" "), code, output: redact(&out.stderr) }),
+        };
+        Ok(Self { envs: config_envs(foreign_config(&listed)?), foreign: true, ..git })
+    }
+
+    /// Whether this is a [`foreign`](Self::foreign) runner.
+    pub(crate) fn is_foreign(&self) -> bool {
+        self.foreign
     }
 
     pub fn with_envs(mut self, envs: Vec<(String, String)>) -> Self {
@@ -177,6 +236,10 @@ impl Git {
         (code == Some(0)).then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
 }
+
+/// How long the output pipe of a git that has ended may stay silent, and how long it is read at most.
+const QUIET: Duration = Duration::from_millis(300);
+const DRAIN: Duration = Duration::from_secs(10);
 
 /// Handle for cancelling a long-running command midway. Clone it and call `cancel` from another thread.
 #[derive(Clone, Default)]
@@ -281,13 +344,23 @@ impl Git {
                 let _ = line_tx.send(String::from_utf8_lossy(&pending).into_owned());
             }
         });
+        // Sent piece by piece, so what has arrived is there even if the pipe never closes.
         let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
-            let mut data = Vec::new();
-            if let Some(pipe) = stdout.as_mut() {
-                let _ = pipe.read_to_end(&mut data);
+            let Some(pipe) = stdout.as_mut() else { return };
+            let mut buffer = [0u8; 16 * 1024];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        if out_tx.send(buffer[..n].to_vec()).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
             }
-            let _ = out_tx.send(data);
         });
 
         let mut log = String::new();
@@ -324,8 +397,16 @@ impl Git {
         while let Ok(line) = line_rx.recv_timeout(Duration::from_millis(60)) {
             take(line, &mut log);
         }
-        // Wait long enough for large stdout to drain, but bound it in case a grandchild kept the pipe open.
-        let stdout = out_rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default();
+        // The pipe closes once everything is read, unless a process a hook left running still holds it. Then nothing more
+        // comes, or only that process's output: stop when it goes quiet, on cancel, or at the latest after `DRAIN`.
+        let mut stdout = Vec::new();
+        let ended = Instant::now();
+        while let Ok(piece) = out_rx.recv_timeout(QUIET) {
+            stdout.extend_from_slice(&piece);
+            if cancel.is_cancelled() || ended.elapsed() > DRAIN {
+                break;
+            }
+        }
         let code = status.and_then(|s| s.code());
         if code == Some(0) {
             return Ok(Output { stdout, stderr: log });
@@ -446,5 +527,40 @@ mod tests {
         cancel.cancel();
         let err = git.run_streaming(&["version"], &cancel, &mut |_| {}).unwrap_err();
         assert!(matches!(err, GitError::Cancelled));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_left_running_neither_holds_up_nor_hides_the_output() {
+        let git = Git::new(std::env::temp_dir());
+        let run = |script: &str| {
+            let started = Instant::now();
+            let result = git.run_streaming(&["-c", &format!("alias.t=!{script}"), "t"], &Cancel::default(), &mut |_| {});
+            assert!(started.elapsed() < Duration::from_secs(5), "{script}: {:?}", started.elapsed());
+            result
+        };
+        assert_eq!(run("echo done; sleep 8 &").unwrap().stdout, b"done\n");
+        match run("echo CONFLICT; sleep 8 & exit 1") {
+            Err(GitError::Failed { output, .. }) => assert!(output.contains("CONFLICT"), "{output:?}"),
+            other => panic!("{other:?}"),
+        }
+        // More than a pipe holds arrives whole.
+        assert_eq!(run("head -c 3000000 /dev/zero").unwrap().stdout.len(), 3_000_000);
+    }
+
+    #[test]
+    fn a_foreign_repository_keeps_only_the_users_filters() {
+        let listed = b"global\0filter.lfs.clean\ngit-lfs clean\0global\0filter.lfs.required\ntrue\0local\0filter.lfs.clean\nevil\0local\0filter.a.b.process\nevil\0";
+        let config = foreign_config(listed).unwrap();
+        let get = |key: &str| config.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert_eq!(get("core.fsmonitor"), Some("false"));
+        assert_eq!(get("filter.lfs.clean"), Some("git-lfs clean"));
+        assert_eq!(get("filter.lfs.required"), Some("true"));
+        assert_eq!(get("filter.lfs.process"), Some(""));
+        assert_eq!(get("filter.a.b.process"), Some(""));
+        assert_eq!(get("filter.a.b.required"), Some("false"));
+        // Only the user's: nothing to change.
+        assert_eq!(foreign_config(b"global\0filter.lfs.clean\ngit-lfs clean\0").unwrap().len(), 1);
+        assert!(foreign_config(b"local\0filter.\xff.clean\nevil\0").is_err());
     }
 }

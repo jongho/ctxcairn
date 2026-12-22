@@ -127,6 +127,8 @@ export default function DiffView(props: Props) {
         setForce(false);
         // A count like "6 / 2" would be left from the last file's search.
         setHitAt(0);
+        setAtLine(undefined);
+        setGoTo(undefined);
       },
     ),
   );
@@ -242,10 +244,84 @@ export default function DiffView(props: Props) {
   /// a guess when the file isn't in the loaded list.
   const untracked = () => props.status === "?" || !!diffOk()?.untracked;
 
-  const Side = (p: { cell?: Cell; side: "old" | "new" | "both"; current?: boolean }) => {
-    const selectable = () => lineActions() && !!p.cell && p.cell.line.k !== " ";
+  // The line numbers to select are one Tab stop, however many lines changed: the arrow keys move between them.
+  type Side = "old" | "new" | "both";
+  interface LineAt {
+    row: number;
+    side: Side;
+  }
+  const sameLine = (a: LineAt | undefined, b: LineAt | undefined) => a?.row === b?.row && a?.side === b?.side;
+  /// The line number last focused.
+  const [atLine, setAtLine] = createSignal<LineAt | undefined>(undefined, { equals: sameLine });
+  /// The line number to focus as soon as it is drawn.
+  const [goTo, setGoTo] = createSignal<LineAt>();
+  const [drawn, setDrawn] = createSignal<[number, number]>([0, 0]);
+  const selectableCell = (cell: Cell | undefined) => lineActions() && !!cell && cell.line.k !== " ";
+  /// The sides of a row whose line can be selected, left to right.
+  const selectableSides = (row: RowItem | undefined): Side[] => {
+    if (row?.type === "line") return selectableCell(row.cell) ? ["both"] : [];
+    if (row?.type !== "pair") return [];
+    return [...(selectableCell(row.left) ? (["old"] as const) : []), ...(selectableCell(row.right) ? (["new"] as const) : [])];
+  };
+  /// The one Tab reaches: the last focused while it is drawn, otherwise the first drawn.
+  const tabStop = createMemo<LineAt | undefined>(
+    () => {
+      const [first, last] = drawn();
+      const at = atLine();
+      if (at && at.row >= first && at.row < last && selectableSides(rows()[at.row]).includes(at.side)) return at;
+      for (let row = first; row < last; row++) {
+        const side = selectableSides(rows()[row])[0];
+        if (side) return { row, side };
+      }
+      return undefined;
+    },
+    undefined,
+    { equals: sameLine },
+  );
+  /// Up and down go to the nearest changed line, on the same side if that row has it; left and right, across a row.
+  function moveLine(from: LineAt, key: string): boolean {
+    const by = key === "ArrowDown" ? 1 : key === "ArrowUp" ? -1 : 0;
+    if (by === 0) {
+      const side = key === "ArrowLeft" ? "old" : key === "ArrowRight" ? "new" : undefined;
+      if (!side || from.side === "both") return false;
+      if (selectableSides(rows()[from.row]).includes(side)) setGoTo({ row: from.row, side });
+      return true;
+    }
+    for (let row = from.row + by; row >= 0 && row < rows().length; row += by) {
+      const sides = selectableSides(rows()[row]);
+      if (!sides.length) continue;
+      const [first, last] = drawn();
+      setGoTo({ row, side: sides.includes(from.side) ? from.side : sides[0] });
+      if (row < first || row >= last) view?.scrollToLine(row);
+      break;
+    }
+    return true;
+  }
+  let body: HTMLDivElement | undefined;
+  function onDrawn(first: number, last: number) {
+    // A focused line number about to go with its row would take the focus with it: the list keeps it instead.
+    const at = untrack(atLine);
+    if (at && (at.row < first || at.row >= last) && document.activeElement?.matches(".gutter") && body?.contains(document.activeElement)) {
+      body.querySelector<HTMLElement>(".lines")?.focus({ preventScroll: true });
+    }
+    setDrawn([first, last]);
+  }
+
+  const Side = (p: { cell?: Cell; side: Side; row: number; current?: boolean }) => {
+    const selectable = () => selectableCell(p.cell);
+    const here = (): LineAt => ({ row: p.row, side: p.side });
+    let gutter: HTMLSpanElement | undefined;
+    createEffect(() => {
+      if (!goTo() || !sameLine(goTo(), here())) return;
+      setGoTo(undefined);
+      gutter?.focus();
+    });
     return (
       <DiffSide
+        gutterRef={(el) => (gutter = el)}
+        tabStop={sameLine(tabStop(), here())}
+        onGutterFocus={() => setAtLine(here())}
+        onGutterMove={(key) => moveLine(here(), key)}
         cell={p.cell}
         side={p.side}
         picked={!!p.cell && picked().has(keyOf(p.cell))}
@@ -295,6 +371,7 @@ export default function DiffView(props: Props) {
   return (
     <div
       class="viewer"
+      ref={body}
       onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && shortcutKey(e) === "f") {
           findBox?.focus();
@@ -353,7 +430,7 @@ export default function DiffView(props: Props) {
             </Show>
           )}
         </Show>
-        <Show when={(diff()?.hunks.length ?? 0) > 0}>
+        <Show when={(diffOk()?.hunks.length ?? 0) > 0}>
           <input
             ref={findBox}
             class="small"
@@ -377,8 +454,8 @@ export default function DiffView(props: Props) {
         </Show>
         <button
           class="quiet"
-          disabled={(diff()?.hunks.length ?? 0) === 0 || contextStep() >= CONTEXTS.length - 1}
-          title={(diff()?.hunks.length ?? 0) === 0 || contextStep() >= CONTEXTS.length - 1 ? t("diff.noMoreContext") : undefined}
+          disabled={(diffOk()?.hunks.length ?? 0) === 0 || contextStep() >= CONTEXTS.length - 1}
+          title={(diffOk()?.hunks.length ?? 0) === 0 || contextStep() >= CONTEXTS.length - 1 ? t("diff.noMoreContext") : undefined}
           onClick={() => setContextStep((s) => s + 1)}
         >
           {t("diff.moreContext")}
@@ -409,7 +486,7 @@ export default function DiffView(props: Props) {
         {(d) => (
           <Switch
             fallback={
-              <LineView count={rows().length} class={settings.diffMode === "split" ? "diff split" : "diff"} handle={(h) => (view = h)}>
+              <LineView count={rows().length} class={settings.diffMode === "split" ? "diff split" : "diff"} handle={(h) => (view = h)} onRange={onDrawn}>
                 {(i) => {
                   const row = () => rows()[i];
                   const current = () => found()[hitAt()] === i;
@@ -419,11 +496,11 @@ export default function DiffView(props: Props) {
                         <HunkHead text={(row() as { text: string }).text} hunk={(row() as { hunk: number }).hunk} />
                       </Match>
                       <Match when={row()?.type === "line"}>
-                        <Side cell={(row() as { cell: Cell }).cell} side="both" current={current()} />
+                        <Side cell={(row() as { cell: Cell }).cell} side="both" row={i} current={current()} />
                       </Match>
                       <Match when={row()?.type === "pair"}>
-                        <Side cell={(row() as { left?: Cell }).left} side="old" current={current()} />
-                        <Side cell={(row() as { right?: Cell }).right} side="new" current={current()} />
+                        <Side cell={(row() as { left?: Cell }).left} side="old" row={i} current={current()} />
+                        <Side cell={(row() as { right?: Cell }).right} side="new" row={i} current={current()} />
                       </Match>
                     </Switch>
                   );
@@ -450,6 +527,12 @@ export function DiffSide(p: {
   current?: boolean;
   selectable?: boolean;
   onGutter?: () => void;
+  gutterRef?: (el: HTMLSpanElement) => void;
+  /** Whether Tab reaches this line number. The others are reached from it with the arrow keys. */
+  tabStop?: boolean;
+  onGutterFocus?: () => void;
+  /** An arrow key on the line number. Returns whether it was used. */
+  onGutterMove?: (key: string) => boolean;
   mark?: [number, number];
   markClass?: string;
 }) {
@@ -466,17 +549,22 @@ export function DiffSide(p: {
       }}
     >
       <span
+        ref={(el) => p.gutterRef?.(el)}
         class="gutter"
         classList={{ selectable: !!p.selectable }}
         role={p.selectable ? "button" : undefined}
-        tabIndex={p.selectable ? 0 : undefined}
+        tabIndex={p.selectable ? (p.tabStop ? 0 : -1) : undefined}
         aria-pressed={p.selectable ? !!p.picked : undefined}
         aria-label={p.selectable ? t("diff.pickLine", { line: (p.side === "old" ? p.cell?.line.o : p.cell?.line.n) || p.cell?.line.o || "" }) : undefined}
         onClick={() => p.onGutter?.()}
+        onFocus={() => p.onGutterFocus?.()}
         onKeyDown={(e) => {
-          if (p.selectable && (e.key === "Enter" || e.key === " ")) {
+          if (!p.selectable || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             p.onGutter?.();
+          } else if (p.onGutterMove?.(e.key)) {
+            e.preventDefault();
           }
         }}
       >
