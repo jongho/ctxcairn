@@ -454,7 +454,13 @@ button.link:active:not(:disabled),
   }
 }
 
+/* Narrower still, the date fields go while they are empty: `after:` and `before:` in the search do the same, and a
+   date that is set keeps its field. */
 @media (max-width: 900px) {
+  .filterbar:not(:has(.field.date.active)) :is(.field.date, .range-sep) {
+    display: none;
+  }
+
   .toolbar,
   .filterbar {
     flex-wrap: wrap;

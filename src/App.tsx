@@ -2777,7 +2777,7 @@ export default function App() {
                   ? clearButton(sinceShown, () => dropDates("after"), t("filter.dropWords", { words: dates().afterTokens.map((x) => x.text).join(" ") }))
                   : clearButton(since, () => setSince(""), t("filter.clearSince"))}
               </span>
-              <span class="dim">~</span>
+              <span class="dim range-sep">~</span>
               <span class="field date" classList={{ active: !!untilShown(), locked: !!lockedUntil() }}>
                 <input
                   type="date"
