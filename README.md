@@ -113,7 +113,7 @@ Shown in light or dark to match your GitHub theme.
   and text are highlighted; images, PDFs, Word and Hangul documents, and fonts look as they do in the file viewer.
 - Images in a document show only if they are in the document's folder or below it.
 - It follows CtxCairn's theme, language, and fonts, and **Open in CtxCairn** opens the file for editing.
-- Default apps you already have stay as they are. macOS takes `.ts` for video, so "Open with" doesn't list the app there.
+- Default apps you already have stay as they are. macOS takes `.ts` for video, so "Open with" doesn't list the app there; before macOS 26 the same goes for `.toml`, `.sql`, `.ini`, and `.cfg`.
 
 **Common**
 

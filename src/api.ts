@@ -153,9 +153,13 @@ export const api = {
   openDefault: (session: number, path: string, confirmed = false) => command<void>("open_default", { session, path, confirmed }),
   /// Fails with `not-found` when the file isn't in the working folder (any more).
   localPath: (session: number, path: string) => rpc<string>("local_path", { session, path }),
+  /** The working-folder path of a file given by its path on this computer, or null if it isn't in the working folder. */
+  pathInside: (session: number, path: string) => rpc<string | null>("path_inside", { session, path }),
   initialRepo: () => (isTauri ? invoke<string | null>("initial_repo") : Promise.resolve(null)),
   /** Preview app only: the name of the file this window shows, or null for a window without one. Fails if it couldn't be opened. */
   previewFile: () => command<{ name: string; mainApp: boolean } | null>("preview_file", {}),
+  /** Preview app only: when this window's file was last written and its size, as one opaque text. Null once it is gone. */
+  previewStamp: () => command<string | null>("preview_stamp", {}),
   /** Preview app only: asks for files with the system's dialog and opens each in its own window. */
   previewPick: () => command<void>("preview_pick", {}),
   /** Preview app only: opens this window's file in the main app. Fails with `no-app` when that isn't found. */

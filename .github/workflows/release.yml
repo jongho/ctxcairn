@@ -100,6 +100,17 @@ jobs:
         shell: bash
         run: packaging/build.sh ${{ matrix.args }}
 
+      # Installed and tried on this runner first: what fails here isn't uploaded.
+      - name: Check the installers
+        shell: bash
+        run: |
+          one() { find target -path "*/release/bundle/$1" | head -1; }
+          case "$RUNNER_OS" in
+            macOS) bash .github/preview-check/macos.sh "$(one 'dmg/*.dmg')" ;;
+            Linux) bash .github/preview-check/linux.sh "./$(one 'deb/*.deb')" ;;
+            Windows) pwsh .github/preview-check/windows.ps1 "$(one 'nsis/*-setup.exe')" "$(one 'msi/*.msi')" ;;
+          esac
+
       - name: Add them to the release
         shell: bash
         env:

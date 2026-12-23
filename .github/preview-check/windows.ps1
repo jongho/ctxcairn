@@ -65,7 +65,14 @@ function Verify($label, $dir, $before) {
   $m = Start-Process "$dir\ctxcairn-app.exe" "`"$work\$hangul`"" -PassThru -RedirectStandardError $mainLog
   Start-Sleep 20; Shot "$label-3.png"
   Check "$label main app opens a file" ((Get-Content $mainLog) -match "rpc md_render ok")
-  Stop-Process -Id $m.Id, $p.Id -Force; Start-Sleep 2
+  # A second start with a file hands it to the running app and ends; a plain one is a window of its own.
+  $second = Start-Process "$dir\ctxcairn-app.exe" "`"$work\code file.rs`"" -PassThru; Start-Sleep 12
+  Check "$label second start with a file ends" $second.HasExited
+  Check "$label running main app opens that file" ((Get-Content $mainLog) -match "rpc path_inside ok")
+  Check "$label no second app stays" (@(Get-Process ctxcairn-app).Count -eq 1)
+  Start-Process "$dir\ctxcairn-app.exe"; Start-Sleep 15
+  Check "$label plain second start is a window of its own" (@(Get-Process ctxcairn-app).Count -eq 2)
+  Get-Process ctxcairn-app, ctxcairn-preview -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
 }
 function Gone($label, $dir) {
   Check "$label uninstall removes the program" (-not (Test-Path "$dir\ctxcairn-preview.exe"))

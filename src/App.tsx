@@ -41,7 +41,7 @@ import WorktreeRemove from "./ui/WorktreeRemove";
 import PatchApply from "./ui/PatchApply";
 import Shortcuts from "./ui/Shortcuts";
 import ShortcutHints from "./ui/ShortcutHints";
-import { keyOf, shortcutAttrs, upKey, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
+import { type ShortcutId, keyOf, shortcutAttrs, upKey, shortcutDigit, shortcutKey, withKey } from "./shortcuts";
 import WorkPanel, { type WorkSelection } from "./ui/WorkPanel";
 import { ZOOM_MAX, ZOOM_MIN, modKey, zoomIn, zoomOut, zoomReset } from "./zoom";
 import "./app.css";
@@ -781,18 +781,23 @@ export default function App() {
   async function openHandedFile(): Promise<boolean> {
     const given = await api.fileToOpen().catch(() => null);
     if (!given) return false;
+    // In what is open already: shown there, with nothing else on screen changed.
+    const here = summary();
+    if (here && !here.browse) {
+      const inside = await api.pathInside(here.session, given).catch(() => null);
+      if (summary()?.session !== here.session) return true;
+      if (inside) {
+        await openInEdit(inside);
+        return true;
+      }
+    }
     // `\` separates folders only on Windows; elsewhere it may be part of a name.
     const slashes = (path: string) => (/^([a-z]:|\\\\)/i.test(path) ? path.replace(/\\/g, "/") : path);
     const file = slashes(given);
-    const root = slashes(summary()?.path ?? "").replace(/\/$/, "");
-    if (root && !summary()?.browse && file.startsWith(`${root}/`)) {
-      await openInEdit(file.slice(root.length + 1));
-      return true;
-    }
     const at = file.lastIndexOf("/");
     const dir = file.slice(0, at) || "/";
-    // Not added to the list: it was opened for one file.
-    if ((await open(/^[a-z]:$/i.test(dir) ? `${dir}/` : dir, { register: false })) !== true) return true;
+    // Not added to the list, nor remembered as the last one open: it was opened for one file.
+    if ((await open(/^[a-z]:$/i.test(dir) ? `${dir}/` : dir, { register: false, visit: true })) !== true) return true;
     const from = summary()?.openedFrom;
     setOpenedFrom(undefined);
     await openInEdit(`${from ? `${from}/` : ""}${file.slice(at + 1)}`);
@@ -850,6 +855,7 @@ export default function App() {
   }
 
   /// Opens a repository, worktree, or a folder git doesn't manage. Returns whether it opened.
+  /// `visit` also leaves the last-opened and recent repositories alone.
   /// `register: false` leaves the repository list alone (a repository only looked into, from the one around it).
   /// `trail` replaces the breadcrumb trail atomically once the open succeeds (defaults to clearing it).
   /// Counts opens: one overtaken by a later (a slow repository, then a quick one) leaves the screen to the later.
@@ -857,7 +863,7 @@ export default function App() {
   /// Opens a repository or folder. `undefined` when another open overtook this one: neither done nor failed.
   async function open(
     target: string,
-    opts: { asFolder?: boolean; register?: boolean; trail?: { path: string; name: string }[] } = {},
+    opts: { asFolder?: boolean; register?: boolean; visit?: boolean; trail?: { path: string; name: string }[] } = {},
   ): Promise<boolean | undefined> {
     if (!target.trim()) return false;
     const seq = ++openSeq;
@@ -934,7 +940,8 @@ export default function App() {
         setTrail([]);
         return true;
       }
-      setSettings("lastRepo", next.path);
+      // A visit (a folder opened for one file handed over) isn't where the next start should go, nor a recent one.
+      if (!opts.visit) setSettings("lastRepo", next.path);
       // A repository and its worktrees are one entry in the list, kept under the main worktree. The entry remembers
       // which worktree was open last, so opening it goes back there.
       const home = next.linked && next.main ? next.main : next.path;
@@ -947,7 +954,7 @@ export default function App() {
         kind: next.kind === "folder" ? "folder" : undefined,
         ...(opts.asFolder !== undefined ? { asFolder: opts.asFolder || undefined } : {}),
       });
-      touchRepo(home);
+      if (!opts.visit) touchRepo(home);
       if (view) {
         // Restore the position after handling the graph switching to the new repository.
         requestAnimationFrame(async () => {
@@ -1845,30 +1852,30 @@ export default function App() {
   };
 
   const commands: Command[] = [
-    { title: "cmd.open", icon: "repo", run: () => setShowRepos(true) },
+    { title: "cmd.open", key: "openRepo", icon: "repo", run: () => setShowRepos(true) },
     { title: "browse.openRemote", icon: "cloud", run: () => setRemoteOpen({}) },
-    { title: "cmd.search", icon: "search", run: () => searchBox?.focus() },
+    { title: "cmd.search", key: "search", icon: "search", run: () => searchBox?.focus() },
     { title: "cmd.filter", icon: "filter", run: () => (setSearchKind("narrow"), searchBox?.focus()) },
     { title: "cmd.clearFilter", icon: "filterOff", run: clearFilter },
-    { title: "cmd.toggleSidebar", icon: "sidebar", run: () => setSettings(settings.mode === "edit" ? "showEditSide" : "showSidebar", (v) => !v) },
+    { title: "cmd.toggleSidebar", key: "sidebar", icon: "sidebar", run: () => setSettings(settings.mode === "edit" ? "showEditSide" : "showSidebar", (v) => !v) },
     { title: "cmd.toggleDetail", icon: "panelRight", run: () => setSettings("showDetail", (v) => !v) },
     { title: "cmd.toggleBottom", icon: "panelBottom", run: () => setSettings("showBottom", (v) => !v) },
     { title: "cmd.diffMode", icon: "columns", run: () => setSettings("diffMode", (m) => (m === "unified" ? "split" : "unified")) },
-    { title: "cmd.settings", icon: "gear", run: () => (refreshRemembered(), setShowSettings(true)) },
+    { title: "cmd.settings", key: "settings", icon: "gear", run: () => (refreshRemembered(), setShowSettings(true)) },
     { title: "keys.title", icon: "keys", run: () => setShowKeys(true) },
     { title: "patch.applyCmd", icon: "branch", run: () => applyPatch() },
     { title: "patch.applyClipboardCmd", icon: "branch", run: () => void applyPatchFromClipboard() },
-    { title: "manage.openCurrent", icon: "repo", run: () => setManage({ section: "current" }) },
+    { title: "manage.openCurrent", key: "manage", icon: "repo", run: () => setManage({ section: "current" }) },
     { title: "manage.openFolders", icon: "repo", run: () => setManage({ section: "folders" }) },
     { title: "manage.openRemotes", icon: "cloud", run: () => setManage({ section: "current", focus: "remotes" }) },
     { title: "manage.openConnections", icon: "cloud", run: () => setManage({ section: "remotes" }) },
-    { title: "tree.up", icon: "repo", run: goUp },
+    { title: "tree.up", key: "repoUp", icon: "repo", run: goUp },
     { title: "branch.switchTitle", icon: "branch", run: () => !switchBlocked() && setShowBranches(true) },
-    ...MODES.map((m) => ({ title: m.command, icon: (m.id === "git" ? "branch" : "editor") as IconName, run: () => setSettings("mode", m.id) })),
+    ...MODES.map((m) => ({ title: m.command, key: (m.id === "git" ? "modeGit" : "modeEdit") as ShortcutId, icon: (m.id === "git" ? "branch" : "editor") as IconName, run: () => setSettings("mode", m.id) })),
     { title: "cmd.themeSystem", icon: "monitor", run: () => setSettings("theme", "system") },
     { title: "cmd.themeLight", icon: "sun", run: () => setSettings("theme", "light") },
     { title: "cmd.themeDark", icon: "moon", run: () => setSettings("theme", "dark") },
-    { title: "cmd.zoomIn", icon: "zoomIn", run: zoomIn },
+    { title: "cmd.zoomIn", key: "zoom", icon: "zoomIn", run: zoomIn },
     { title: "cmd.zoomOut", icon: "zoomOut", run: zoomOut },
     { title: "cmd.zoomReset", icon: "zoomReset", run: zoomReset },
     {
@@ -1888,13 +1895,13 @@ export default function App() {
         if (from) void open(from.target, { asFolder: true });
       },
     },
-    { title: "cmd.quickOpen", icon: "file", run: () => !browsing() && (setSettings("mode", "edit"), edit?.quickOpen()) },
-    { title: "cmd.findInFiles", icon: "search", run: () => !browsing() && (setSettings("mode", "edit"), edit?.find()) },
+    { title: "cmd.quickOpen", key: "quickOpen", icon: "file", run: () => !browsing() && (setSettings("mode", "edit"), edit?.quickOpen()) },
+    { title: "cmd.findInFiles", key: "findInFiles", icon: "search", run: () => !browsing() && (setSettings("mode", "edit"), edit?.find()) },
     { title: "cmd.replaceInFiles", icon: "search", run: () => (setSettings("mode", "edit"), edit?.find(true)) },
     { title: "edit.refreshTree", icon: "refresh", run: () => (setSettings("mode", "edit"), edit?.focusTree(), edit?.refreshTree()) },
     { title: "cmd.benchScroll", icon: "gauge", run: () => void benchScroll() },
-    { title: "cmd.undo", icon: "undo", run: () => undoRedo("undo") },
-    { title: "cmd.redo", icon: "redo", run: () => undoRedo("redo") },
+    { title: "cmd.undo", key: "undo", icon: "undo", run: () => undoRedo("undo") },
+    { title: "cmd.redo", key: "redo", icon: "redo", run: () => undoRedo("redo") },
     { title: "cmd.history", icon: "clock", run: () => setShowHistory(true) },
     { title: "cmd.fetch", icon: "refresh", run: () => void runOp((id) => api.fetch(id), "remote.fetch") },
     { title: "cmd.pull", icon: "branch", run: requestPull },
@@ -1928,8 +1935,14 @@ export default function App() {
     // Guessing a file's encoding leans toward the old encodings of the user's languages.
     api.setLanguages(userLanguages()).catch(() => {});
   });
-  // The preview app looks the way this one does.
-  createEffect(() => void api.shareLook(look()).catch((e) => console.error("share_look", e)));
+  // The preview app looks the way this one does. Written once things settle: a font name changes on every key typed.
+  let lookTimer: number | undefined;
+  createEffect(() => {
+    const now = look();
+    window.clearTimeout(lookTimer);
+    lookTimer = window.setTimeout(() => void api.shareLook(now).catch((e) => console.error("share_look", e)), 400);
+  });
+  onCleanup(() => window.clearTimeout(lookTimer));
   createEffect(() => {
     currentLanguage();
     setMenuText({ settings: `${t("app.settings")}…`, "close-tab": t("menubar.closeTab"), "close-window": t("menubar.closeWindow") });
@@ -2518,8 +2531,9 @@ export default function App() {
           >
             <span class="undo-glyph" aria-hidden="true">↷</span>
           </button>
-          <button type="button" disabled={!summary()} title={t("undo.history")} onClick={() => setShowHistory(true)}>
-            {t("undo.history")}
+          <button type="button" disabled={!summary()} title={t("undo.history")} aria-label={t("undo.history")} onClick={() => setShowHistory(true)}>
+            <Icon name="clock" />
+            <span class="tool-label">{t("undo.history")}</span>
           </button>
         </div>
         <Show when={showUpdate()}>
@@ -2542,11 +2556,11 @@ export default function App() {
         </Show>
         <button type="button" class="secondary tool-button" onClick={() => setPalette(true)} title={withKey(t("app.palette"), "palette")} {...shortcutAttrs("palette")}>
           <Icon name="command" />
-          {t("app.palette")}
+          <span class="tool-label">{t("app.palette")}</span>
         </button>
         <button type="button" class="secondary tool-button" onClick={() => (refreshRemembered(), setShowSettings(true))} title={withKey(t("app.settings"), "settings")} {...shortcutAttrs("settings")}>
           <Icon name="gear" />
-          {t("app.settings")}
+          <span class="tool-label">{t("app.settings")}</span>
         </button>
       </form>
 
@@ -2763,7 +2777,7 @@ export default function App() {
                   ? clearButton(sinceShown, () => dropDates("after"), t("filter.dropWords", { words: dates().afterTokens.map((x) => x.text).join(" ") }))
                   : clearButton(since, () => setSince(""), t("filter.clearSince"))}
               </span>
-              <span class="dim">~</span>
+              <span class="dim range-sep">~</span>
               <span class="field date" classList={{ active: !!untilShown(), locked: !!lockedUntil() }}>
                 <input
                   type="date"
@@ -3177,6 +3191,7 @@ export default function App() {
                                   onStatus={adoptWork}
                                   onError={fail}
                                   confirm={setConfirming}
+                                  head={work()?.head}
                                 />
                               }
                             >
@@ -3205,10 +3220,12 @@ export default function App() {
             <footer class="hud">
               <span title={s().path}>{s().name}</span>
               <span>{s().kind === "folder" ? t("folder.badge") : t(s().loading ? "hud.loading" : "hud.commits", { count: formatNumber(s().commits ?? 0) })}</span>
-              <span title={`refs ${s().refsMs.toFixed(1)} · walk ${s().walkMs.toFixed(1)} · topo ${s().topoMs.toFixed(1)} · filter ${s().filterMs.toFixed(1)} · layout ${s().layoutMs.toFixed(1)}`}>
-                {t("hud.open", { ms: s().totalMs.toFixed(1) })}
-              </span>
-              <span>{t("hud.switch", { ms: switchMs().toFixed(0) })}</span>
+              <Show when={settings.showPerf}>
+                <span title={`refs ${s().refsMs.toFixed(1)} · walk ${s().walkMs.toFixed(1)} · topo ${s().topoMs.toFixed(1)} · filter ${s().filterMs.toFixed(1)} · layout ${s().layoutMs.toFixed(1)}`}>
+                  {t("hud.open", { ms: s().totalMs.toFixed(1) })}
+                </span>
+                <span>{t("hud.switch", { ms: switchMs().toFixed(0) })}</span>
+              </Show>
               {/* In Edit mode the work bar isn't on screen: a job started from here (getting a submodule) shows here. */}
               <Show when={settings.mode === "edit" ? job() : undefined}>
                 {(running) => (
@@ -3225,7 +3242,9 @@ export default function App() {
               <Show when={!isTauri}>
                 <span>{t("hud.bridge")}</span>
               </Show>
-              <span>{t("hud.draw", { ms: drawMs().toFixed(2) })}</span>
+              <Show when={settings.showPerf}>
+                <span>{t("hud.draw", { ms: drawMs().toFixed(2) })}</span>
+              </Show>
               <Show when={settings.mode === "edit" && editFile()}>
                 {(info) => {
                   const format = () => fileFormat(info());
@@ -3492,7 +3511,17 @@ export default function App() {
                 <Icon name="keys" /> {t("keys.title")}
               </button>
             </div>
-            <h3 class="settings-section">
+            {/* The sections are one long page: these jump to each. */}
+            <nav class="segmented settings-nav" aria-label={t("settings.sections")}>
+              <For each={["secGeneral", "secLook", "secGit", "secEditor", "secAuth"] as const}>
+                {(sec) => (
+                  <button type="button" onClick={() => document.getElementById(`settings-${sec}`)?.scrollIntoView({ block: "start", behavior: "smooth" })}>
+                    {t(`settings.${sec}`)}
+                  </button>
+                )}
+              </For>
+            </nav>
+            <h3 class="settings-section" id="settings-secGeneral">
               <Icon name="general" /> {t("settings.secGeneral")}
             </h3>
             <div class="setting-row">
@@ -3519,12 +3548,10 @@ export default function App() {
                 <button type="button" class="secondary small-button" disabled={updateChecking()} onClick={() => void checkUpdate(true)}>
                   {t(updateChecking() ? "update.checking" : "update.checkNow")}
                 </button>
-                <input
-                  type="checkbox"
-                  aria-label={t("update.setting")}
-                  checked={settings.checkUpdates}
-                  onChange={(e) => setSettings("checkUpdates", e.currentTarget.checked)}
-                />
+                <label class="check">
+                  <input type="checkbox" checked={settings.checkUpdates} onChange={(e) => setSettings("checkUpdates", e.currentTarget.checked)} />
+                  {t("update.auto")}
+                </label>
               </span>
             </div>
             <label>
@@ -3565,7 +3592,15 @@ export default function App() {
                 <option value="last">{t("settings.startLast")}</option>
               </select>
             </label>
-            <h3 class="settings-section">
+            <label>
+              <span>
+                {t("settings.perf")}
+                <br />
+                <small class="dim">{t("settings.perfHint")}</small>
+              </span>
+              <input type="checkbox" checked={settings.showPerf} onChange={(e) => setSettings("showPerf", e.currentTarget.checked)} />
+            </label>
+            <h3 class="settings-section" id="settings-secLook">
               <Icon name="look" /> {t("settings.secLook")}
             </h3>
             <label>
@@ -3636,7 +3671,7 @@ export default function App() {
                 <option value="bundled">{t("settings.docFontsBundled")}</option>
               </select>
             </label>
-            <h3 class="settings-section">
+            <h3 class="settings-section" id="settings-secGit">
               <Icon name="branch" /> {t("settings.secGit")}
             </h3>
             <div class="git-path">
@@ -3741,7 +3776,7 @@ export default function App() {
                 <For each={AUTO_INTERVALS}>{(seconds) => <option value={seconds}>{every(seconds)}</option>}</For>
               </select>
             </label>
-            <h3 class="settings-section">
+            <h3 class="settings-section" id="settings-secEditor">
               <Icon name="editor" /> {t("settings.secEditor")}
             </h3>
             <label>
@@ -3906,7 +3941,7 @@ export default function App() {
                 <For each={MD_DIAGRAMS}>{(name) => <option value={name}>{t(`edit.mdDiagrams.${name}`)}</option>}</For>
               </select>
             </label>
-            <h3 class="settings-section">
+            <h3 class="settings-section" id="settings-secAuth">
               <Icon name="auth" /> {t("settings.secAuth")}
             </h3>
             <section class="auth-list">

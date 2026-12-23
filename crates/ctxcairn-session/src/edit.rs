@@ -1422,6 +1422,19 @@ pub fn local_path(w: &Workdir, input: LocalPathIn) -> Api<Value> {
     json(full.to_string_lossy())
 }
 
+/// The other way round: the working-folder path of a file given by where it is on this computer, or `None` if it
+/// isn't in the working folder (or is one of git's own files). Both are compared by their real paths, so letter
+/// case, links, and `\\?\` prefixes on the way there don't matter.
+pub fn path_inside(w: &Workdir, input: LocalPathIn) -> Api<Value> {
+    let root = real(&workdir(w)?);
+    let rel = real(Path::new(&input.path))
+        .strip_prefix(&root)
+        .ok()
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map(|rel| rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
+    json(rel.filter(|rel| inside(w, rel).is_ok()))
+}
+
 /// Uncommitted lines — compared with the last commit (HEAD), returns added lines, modified lines, and deletion spots.
 /// Old content is not returned — marking only. Compared with HEAD regardless of staging.
 pub fn line_marks(session: &Session, input: MarksIn) -> Api<Value> {

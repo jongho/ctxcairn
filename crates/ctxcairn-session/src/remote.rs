@@ -155,10 +155,13 @@ pub(crate) fn tip_of(git: &Git, name: &str) -> Option<String> {
     }
 }
 
-/// Asks git whether this is a valid branch name. Names starting with `-` (read as options) are caught here too.
+/// Asks git whether this is a valid branch name. Names starting with `-` (read as options) are caught here too, and
+/// two that git takes but nobody means: `@` (git reads it as `HEAD` everywhere else) and a name starting with `refs/`
+/// (it would become `refs/heads/refs/…`).
 pub(crate) fn valid_name(git: &Git, name: &str) -> Api<()> {
+    let odd = name.starts_with('-') || name == "@" || name.starts_with("refs/");
     match git.run_raw(&["check-ref-format", "--branch", name], None) {
-        Ok((Some(0), _)) if !name.starts_with('-') => Ok(()),
+        Ok((Some(0), _)) if !odd => Ok(()),
         _ => Err(ApiError::new("bad-request", format!("not a valid branch name: {name}"))),
     }
 }

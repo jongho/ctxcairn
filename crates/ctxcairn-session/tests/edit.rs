@@ -1259,3 +1259,25 @@ fn symlinks_do_not_bypass_nested_replace_or_submodule_guards() {
     // Moving the symlink itself only touches the link, not the submodule it points to.
     r.call("file_rename", json!({ "from": "libs-link", "to": "libs-link2" })).unwrap();
 }
+
+#[test]
+fn a_path_on_this_computer_maps_back_into_the_working_folder() {
+    let o = open("path-inside");
+    let dir = std::path::Path::new(&o.fixture.dir);
+    std::fs::create_dir_all(dir.join("sub dir")).unwrap();
+    std::fs::write(dir.join("sub dir/한글.txt"), "x").unwrap();
+    let ask = |path: &std::path::Path| o.call("path_inside", json!({ "path": path })).unwrap();
+    assert_eq!(ask(&dir.join("sub dir/한글.txt")), json!("sub dir/한글.txt"));
+    assert_eq!(ask(&dir.join("sub dir/../sub dir/./한글.txt")), json!("sub dir/한글.txt"));
+    // A file not there yet is still a path of the folder. The folder itself, git's own files, and anything outside are not.
+    assert_eq!(ask(&dir.join("new.txt")), json!("new.txt"));
+    assert_eq!(ask(dir), Value::Null);
+    assert_eq!(ask(&dir.join(".git/config")), Value::Null);
+    assert_eq!(ask(dir.parent().unwrap()), Value::Null);
+    assert_eq!(ask(&std::env::temp_dir().join("elsewhere.txt")), Value::Null);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("sub dir"), dir.join("link")).unwrap();
+        assert_eq!(ask(&dir.join("link/한글.txt")), json!("sub dir/한글.txt"));
+    }
+}
