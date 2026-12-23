@@ -443,7 +443,17 @@ button.link:active:not(:disabled),
   min-height: 41px;
 }
 
-/* A narrow window, or 200% zoom: the bars wrap onto a second line instead of clipping their buttons. */
+/* A narrow window, or 200% zoom. What is said elsewhere goes first, so the bars stay on one line as long as they can:
+   the right-hand buttons keep their icons (their names are in the tooltips), and the search bar drops the "Dates"
+   label and the commit count, which the bottom bar shows too. Only then do the bars wrap instead of clipping. */
+@media (max-width: 1000px) {
+  .toolbar .tool-label,
+  .filterbar .range-label,
+  .filterbar .pill.idle {
+    display: none;
+  }
+}
+
 @media (max-width: 900px) {
   .toolbar,
   .filterbar {
@@ -6657,4 +6667,81 @@ kbd {
 /* In a column under the bar, unlike in edit mode where the stage is part of a row. */
 .viewer > .edit-stage {
   min-height: 0;
+}
+
+/* ── Review follow-ups ─────────────────────────────── */
+
+.palette li .palette-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.palette li kbd {
+  flex: none;
+  font: var(--mono-w) 11px var(--mono);
+  color: var(--dim);
+}
+
+.sidebar-more {
+  margin: 2px 0 6px 30px;
+}
+
+/* Stays in view while the settings scroll under it. The negative offset covers the dialog's own padding. */
+.settings-nav {
+  position: sticky;
+  top: calc(-1 * var(--dlg-pad));
+  z-index: 1;
+  align-self: flex-start;
+  background: var(--raised);
+  box-shadow: 0 0 0 6px var(--raised);
+}
+
+.settings-section {
+  scroll-margin-top: 34px;
+}
+
+.find-text mark {
+  background: var(--hit);
+  color: inherit;
+  border-radius: 2px;
+}
+
+/* A changed picture, before and after. */
+.image-diff {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 12px 12px;
+}
+
+.image-diff figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.image-diff figcaption {
+  font: var(--mono-w) 11px var(--mono);
+  color: var(--dim);
+}
+
+.image-diff img {
+  max-width: min(360px, 100%);
+  max-height: 260px;
+  object-fit: contain;
+  align-self: flex-start;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  /* A checkerboard, so transparent parts read as transparent in either theme. */
+  background: repeating-conic-gradient(var(--chrome) 0% 25%, var(--bg) 0% 50%) 0 0 / 16px 16px;
+}
+
+/* A state, not a control: plain text beside the buttons, so it isn't taken for one of them. */
+.edit-mode-pill.viewing,
+.edit-mode-pill.editing {
+  padding: 0 2px;
+  background: none;
+  border: 0;
 }

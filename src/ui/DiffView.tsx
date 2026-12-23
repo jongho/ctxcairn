@@ -5,12 +5,13 @@
 
 import { shortcutKey } from "../shortcuts";
 import { findFolded, holdsFolded } from "../fold";
-import { createEffect, createMemo, createResource, createSignal, Match, on, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, Show, Switch, untrack } from "solid-js";
 import { api, type DiffLine, type FileDiffDto, isStale, workOwner, type WorkStatus } from "../api";
 import { formatBytes, type MessageKey, t } from "../i18n";
 import { setSettings, settings } from "../settings";
 import type { ConfirmRequest } from "./Confirm";
 import LineView, { LineText, type LineViewHandle } from "./LineView";
+import { heifToPng, isHeif } from "./heic";
 import { ready, stableKey } from "./stableKey";
 
 /// Steps for widening the context. The last value is "whole file".
@@ -100,9 +101,17 @@ interface Props {
   onStatus?: (status: WorkStatus) => void;
   onError?: (e: unknown) => void;
   confirm?: (request: ConfirmRequest) => void;
+  /** The commit the working folder is on, for showing a changed picture's earlier side. */
+  head?: string | null;
 }
 
 export default function DiffView(props: Props) {
+  /// Pictures are compared for a commit, and for changes not staged yet (what is staged can't be read as a file).
+  const images = (): ImageSides | undefined => {
+    const source = props.source;
+    if (source.kind === "commit") return { session: props.session, commit: source.id };
+    return source.kind === "work" && !source.staged ? { session: props.session, head: props.head } : undefined;
+  };
   const [contextStep, setContextStep] = createSignal(0);
   const [force, setForce] = createSignal(false);
   const [tokens, setTokens] = createSignal<number[][][]>();
@@ -509,7 +518,7 @@ export default function DiffView(props: Props) {
             }
           >
             <Match when={hasNotice(d())}>
-              <DiffNotice diff={d()} onExpand={() => setForce(true)} />
+              <DiffNotice diff={d()} onExpand={() => setForce(true)} images={images()} />
             </Match>
           </Switch>
         )}
@@ -606,7 +615,59 @@ function submoduleSummary(d: FileDiffDto): string {
 /// The diff has no lines to draw, only a message (submodule, binary, collapsed, or no content change).
 export const hasNotice = (d: FileDiffDto) => d.submodule || d.binary || d.tooLarge || d.hunks.length === 0;
 
-export function DiffNotice(p: { diff: FileDiffDto; onExpand: () => void }) {
+/// Where the two sides of a changed picture are read from: a commit and its first parent, or the working folder and
+/// the commit it is on (`head`, which may be none before the first commit).
+export type ImageSides = { session: number } & ({ commit: string } | { head: string | null | undefined });
+
+const IMAGE = /\.(png|jpe?g|gif|webp|bmp|ico|avif|heic|heif|icns)$/i;
+
+/// A changed picture, before and after, side by side. A side that isn't there (added, deleted, too large to show)
+/// is left out.
+function ImagePair(p: { diff: FileDiffDto; sides: ImageSides }) {
+  const [pair] = createResource(
+    () => ({ sides: p.sides, path: p.diff.path, oldPath: p.diff.oldPath ?? p.diff.path, status: p.diff.status }),
+    async ({ sides, path, oldPath, status }) => {
+      const before = "commit" in sides ? (await api.commitDetail(sides.session, sides.commit)).parents[0] : sides.head;
+      const after = "commit" in sides ? sides.commit : null;
+      const load = async (commit: string | null, at: string) => {
+        const src = (await api.fileOpen(sides.session, { commit, path: at, encoding: null }).catch(() => undefined))?.image;
+        return src ? (isHeif(src) ? await heifToPng(src).catch(() => undefined) : src) : undefined;
+      };
+      // One after the other: the core holds one open file at a time.
+      const old = before && !"A?".includes(status) ? await load(before, oldPath) : undefined;
+      return { old, now: status === "D" ? undefined : await load(after, path) };
+    },
+  );
+  const sides = () => {
+    const loaded = ready(pair);
+    return [
+      { label: t("diff.imageBefore"), src: loaded?.old, size: p.diff.oldSize },
+      { label: t("diff.imageAfter"), src: loaded?.now, size: p.diff.newSize },
+    ].filter((side) => side.src);
+  };
+  return (
+    <Show when={sides().length > 0}>
+      <div class="image-diff">
+        <For each={sides()}>
+          {(side) => {
+            const [pixels, setPixels] = createSignal("");
+            return (
+              <figure>
+                <figcaption>
+                  {side.label} · {formatBytes(side.size)}
+                  {pixels() && ` · ${pixels()}`}
+                </figcaption>
+                <img src={side.src} alt={`${side.label}: ${p.diff.path}`} onLoad={(e) => setPixels(`${e.currentTarget.naturalWidth}×${e.currentTarget.naturalHeight}`)} />
+              </figure>
+            );
+          }}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
+export function DiffNotice(p: { diff: FileDiffDto; onExpand: () => void; images?: ImageSides }) {
   const sizes = () => ({ old: formatBytes(p.diff.oldSize), new: formatBytes(p.diff.newSize) });
   return (
     <Switch>
@@ -623,6 +684,7 @@ export function DiffNotice(p: { diff: FileDiffDto; onExpand: () => void }) {
       </Match>
       <Match when={p.diff.binary}>
         <div class="notice">{t("diff.binary", sizes())}</div>
+        <Show when={p.images && IMAGE.test(p.diff.path) ? p.images : undefined}>{(images) => <ImagePair diff={p.diff} sides={images()} />}</Show>
       </Match>
       <Match when={p.diff.tooLarge}>
         <div class="notice">

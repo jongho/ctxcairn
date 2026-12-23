@@ -7,11 +7,14 @@ import Icon, { type IconName } from "./Icon";
 import { followCursor } from "./followCursor";
 import { modal } from "./dialogFocus";
 import { composing } from "../ime";
+import { keyOf, type ShortcutId } from "../shortcuts";
 
 export interface Command {
   title: MessageKey;
   /** Icon identifying the action. */
   icon?: IconName;
+  /** Its keyboard shortcut, shown beside it. */
+  key?: ShortcutId;
   run: () => void;
 }
 
@@ -81,7 +84,8 @@ export default function Palette(props: { commands: Command[]; onClose: () => voi
                 <span class="palette-icon">
                   <Show when={command.icon}>{(name) => <Icon name={name()} />}</Show>
                 </span>
-                {t(command.title)}
+                <span class="palette-title">{t(command.title)}</span>
+                <Show when={command.key}>{(id) => <kbd>{keyOf(id())}</kbd>}</Show>
               </li>
             )}
           </For>

@@ -92,7 +92,10 @@ export default function CommitDiff(props: Props) {
           {(d) => (
             <span class="dim cd-times">
               <span title={`${t("commit.author")}: ${d().author.name}`}>{t("diff.authored", { time: formatTime(d().author.time) })}</span>
-              <span title={`${t("commit.committer")}: ${d().committer.name}`}>{t("diff.committed", { time: formatTime(d().committer.time) })}</span>
+              {/* Shown apart only when it differs (a rebase, a cherry-pick, an applied patch). */}
+              <Show when={d().committer.time !== d().author.time}>
+                <span title={`${t("commit.committer")}: ${d().committer.name}`}>{t("diff.committed", { time: formatTime(d().committer.time) })}</span>
+              </Show>
             </span>
           )}
         </Show>
@@ -231,7 +234,7 @@ function FileSection(p: {
               </Match>
               <Match when={diff()}>
                 {(d) => (
-                  <Show when={!hasNotice(d())} fallback={<DiffNotice diff={d()} onExpand={() => setForce(true)} />}>
+                  <Show when={!hasNotice(d())} fallback={<DiffNotice diff={d()} onExpand={() => setForce(true)} images={{ session: p.session, commit: p.commit }} />}>
                     <div class={settings.diffMode === "split" ? "cd-lines diff split" : "cd-lines diff"}>
                       <For each={rows()}>{(row) => <DiffRow row={row} />}</For>
                     </div>

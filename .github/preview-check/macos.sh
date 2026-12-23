@@ -32,7 +32,7 @@ swiftc -o "$RUNNER_TEMP/apps" "$here/apps.swift"
 
 # The build folder's copy may be registered already; only the installed one counts.
 "$lsregister" -u "$app" 2>/dev/null
-"$lsregister" -u "$PWD/target/release/bundle/macos/CtxCairn Preview.app" 2>/dev/null
+for built in "$PWD"/target/release/bundle/macos "$PWD"/target/*/release/bundle/macos; do "$lsregister" -u "$built/CtxCairn Preview.app" 2>/dev/null; done
 "$lsregister" -u "$PWD/target/packaging/dmg/CtxCairn Preview.app" 2>/dev/null
 echo "== before"; "$RUNNER_TEMP/apps" "${files[@]}" | tee "$out/before.txt"
 

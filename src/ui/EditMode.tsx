@@ -26,6 +26,7 @@ import FileIcon from "./FileIcon";
 import FileView, { DOC_KINDS, PREVIEW_KINDS } from "./FileView";
 import Icon from "./Icon";
 import NestedRepos from "./NestedRepos";
+import { findFolded } from "../fold";
 import { keyOf, shortcutAttrs, shortcutKey, withKey } from "../shortcuts";
 import { createScrollSync, lineToY, readAnchors, scrollToLine, topLine, yToLine } from "./ScrollSync";
 import { fuzzy } from "./repoStore";
@@ -235,6 +236,21 @@ function openReplace(view: EditorView): boolean {
 /// Markdown, and web pages cleaned up the same way, open in a rendered view first.
 const hasRenderedView = (path: string) => isMarkdown(path) || isHtml(path);
 
+
+/// A found line cut for a narrow list: the text before the match is shortened, so the match itself is in view.
+/// Returns what comes before, the match, and what follows. Without a match in the line, the whole line comes first.
+export function hitParts(text: string, query: string, matchCase: boolean): [string, string, string] {
+  const line = text.trim();
+  const at = !query ? undefined : matchCase ? ((i) => (i < 0 ? undefined : ([i, i + query.length] as [number, number])))(line.indexOf(query)) : findFolded(line, query);
+  if (!at) return [line, "", ""];
+  const KEEP = 16;
+  // Cut at a word start where there is one nearby, and never inside a surrogate pair.
+  let from = Math.max(0, at[0] - KEEP);
+  const space = line.lastIndexOf(" ", at[0] - 1);
+  if (from > 0 && space >= from - 8 && space < at[0]) from = space + 1;
+  if (from > 0 && /[\uDC00-\uDFFF]/.test(line[from])) from--;
+  return [(from > 0 ? "…" : "") + line.slice(from, at[0]), line.slice(at[0], at[1]), line.slice(at[1])];
+}
 
 export default function EditMode(props: Props) {
   // ── Tree ─────────────────────────────────────────
@@ -1666,6 +1682,8 @@ export default function EditMode(props: Props) {
   /// Search the repositories inside too. Their results can't be replaced in: they belong to those repositories.
   const [findNested, setFindNested] = createSignal(false);
   const [found, setFound] = createSignal<GrepResult>();
+  /// What the results on screen were found for, to mark it in each line.
+  const [foundFor, setFoundFor] = createSignal({ query: "", matchCase: false });
   const [finding, setFinding] = createSignal(false);
   let findBox: HTMLInputElement | undefined;
   let replaceBox: HTMLInputElement | undefined;
@@ -1735,7 +1753,7 @@ export default function EditMode(props: Props) {
       setFinding(true);
       try {
         const result = await api.findInFiles(props.session, query, findCase(), findNested() && searchableRepos().length > 0);
-        if (seq === findSeq) setFound(result);
+        if (seq === findSeq) batch(() => (setFound(result), setFoundFor({ query, matchCase: findCase() })));
       } catch (e) {
         if (seq === findSeq) props.onError(e);
       } finally {
@@ -2654,7 +2672,20 @@ export default function EditMode(props: Props) {
                     {(hit) => (
                       <button type="button" class="row-button find-hit" onClick={() => openTab(path, hit.line)}>
                         <span class="find-line">{hit.line}</span>
-                        <span class="find-text">{hit.text.trim()}</span>
+                        <span class="find-text">
+                          {(() => {
+                            const [before, match, after] = hitParts(hit.text, foundFor().query, foundFor().matchCase);
+                            return (
+                              <>
+                                {before}
+                                <Show when={match}>
+                                  <mark>{match}</mark>
+                                </Show>
+                                {after}
+                              </>
+                            );
+                          })()}
+                        </span>
                       </button>
                     )}
                   </For>
@@ -2780,15 +2811,10 @@ export default function EditMode(props: Props) {
               </Show>
               {/* Text width for rendered Markdown. Only on the document reading screen. */}
               <Show when={x().md && !x().link && x().mode !== "edit"}>
-                <div class="segmented" role="group" aria-label={t("edit.mdWidth")} title={t("edit.mdWidth")}>
-                  <For each={MD_WIDTHS}>
-                    {(w) => (
-                      <button type="button" classList={{ on: settings.mdWidth === w.id }} title={t(w.hint)} onClick={() => setSettings("mdWidth", w.id)}>
-                        {t(w.label)}
-                      </button>
-                    )}
-                  </For>
-                </div>
+                {/* Rarely changed, so one small menu instead of three buttons in an already full bar. */}
+                <select class="edit-width" aria-label={t("edit.mdWidth")} title={t("edit.mdWidth")} value={settings.mdWidth} onChange={(e) => setSettings("mdWidth", e.currentTarget.value as (typeof MD_WIDTHS)[number]["id"])}>
+                  <For each={MD_WIDTHS}>{(w) => <option value={w.id} title={t(w.hint)}>{`${t("edit.mdWidth")}: ${t(w.label)}`}</option>}</For>
+                </select>
               </Show>
               {/* Images and binary files already show their own preview or badge. */}
               <Show when={!isBinary(x()) && x().file?.reason}>{(reason) => <span class="edit-readonly">{t(REASONS[reason()] ?? "edit.reason.binary")}</span>}</Show>

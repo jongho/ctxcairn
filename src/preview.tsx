@@ -23,10 +23,27 @@ function Preview() {
     return { here: await api.previewFile() };
   });
   const [confirming, setConfirming] = createSignal<ConfirmRequest>();
+  // The file is read again when it changed while the window was away, and on F5 (Ctrl/⌘ R). Counted from 1: each
+  // number is one reading of the file.
+  const [reading, setReading] = createSignal(1);
+  let stamp: string | null | undefined;
+  const reread = async (always: boolean) => {
+    const now = await api.previewStamp().catch(() => undefined);
+    if (now === undefined) return;
+    const changed = stamp !== undefined && now !== stamp;
+    stamp = now;
+    // A file that is gone keeps what was read of it on screen.
+    if (now !== null && (always || changed)) setReading((n) => n + 1);
+  };
+  const onFocus = () => void reread(false);
   let find: (() => boolean) | undefined;
   const pick = () => void api.previewPick().catch((e) => console.error("preview_pick", e));
 
   const onKey = (e: KeyboardEvent) => {
+    if (e.key === "F5" || ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && shortcutKey(e) === "r")) {
+      e.preventDefault();
+      return void reread(true);
+    }
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     const key = shortcutKey(e);
     if (key === "=" || key === "+") zoomIn();
@@ -37,8 +54,15 @@ function Preview() {
     else return;
     e.preventDefault();
   };
-  onMount(() => window.addEventListener("keydown", onKey));
-  onCleanup(() => window.removeEventListener("keydown", onKey));
+  onMount(() => {
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("focus", onFocus);
+    void reread(false);
+  });
+  onCleanup(() => {
+    window.removeEventListener("keydown", onKey);
+    window.removeEventListener("focus", onFocus);
+  });
 
   const openMain = () =>
     void api.previewOpenMain().catch((e) => {
@@ -73,9 +97,14 @@ function Preview() {
             const viewer = () => (
               <FileView session={0} commit={null} path={name} hidePath actions={mainApp ? actions() : undefined} confirm={setConfirming} findHandle={(open) => (find = open)} />
             );
+            // Keyed by the reading, so a file read again is drawn from scratch.
             return (
-              <Show when={hasPreviewDoc(name)} fallback={viewer()}>
-                <PreviewDoc session={0} path={name} actions={actions()} confirm={setConfirming} findHandle={(open) => (find = open)} fallback={viewer()} />
+              <Show when={reading()} keyed>
+                {(_reading) => (
+                  <Show when={hasPreviewDoc(name)} fallback={viewer()}>
+                    <PreviewDoc session={0} path={name} actions={actions()} confirm={setConfirming} findHandle={(open) => (find = open)} fallback={viewer()} />
+                  </Show>
+                )}
               </Show>
             );
           }}

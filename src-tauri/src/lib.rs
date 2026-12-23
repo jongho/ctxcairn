@@ -152,6 +152,9 @@ fn share_look(app: tauri::AppHandle, look: serde_json::Map<String, Value>) -> Re
     let fail = |e: String| ApiError { code: "io", message: format!("look: {e}") };
     let dir = app.path().app_config_dir().map_err(|e| fail(e.to_string()))?;
     std::fs::create_dir_all(&dir).map_err(|e| fail(e.to_string()))?;
+    // One at a time: two writes through the same temporary file could leave half of one behind.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let (path, temp) = (dir.join("look.json"), dir.join("look.json.tmp"));
     // Renamed into place, so the other app never reads half a file.
     std::fs::write(&temp, Value::Object(look).to_string()).and_then(|()| std::fs::rename(&temp, &path)).map_err(|e| fail(e.to_string()))
@@ -241,8 +244,48 @@ fn app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri
 pub use ctxcairn_session::run_askpass_helper;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// Set for a start that is to be a window of its own, whatever else is running (see `started_again`).
+#[cfg(not(target_os = "macos"))]
+const OWN_WINDOW: &str = "CTXCAIRN_OWN_WINDOW";
+
+/// Another start of the app, which ended and left its arguments here. Given a file (from the preview app's "Open in
+/// CtxCairn", or the file manager), this window opens it, instead of one more app appearing for every file. Started
+/// any other way, the app opens again as a window of its own, as it did before: two of them side by side are fine.
+#[cfg(not(target_os = "macos"))]
+fn started_again(app: &tauri::AppHandle, args: Vec<String>, folder: String) {
+    let given = args.get(1).filter(|s| !s.is_empty() && !s.starts_with('-')).map(|s| std::path::Path::new(&folder).join(s));
+    if let Some(file) = given.filter(|path| path.is_file()) {
+        *app.state::<FileToOpen>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(file.display().to_string());
+        let _ = app.emit("open-file", ());
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        return;
+    }
+    let Ok(program) = std::env::current_exe() else { return };
+    let mut again = std::process::Command::new(program);
+    again.args(args.iter().skip(1)).env(OWN_WINDOW, "1");
+    if !folder.is_empty() {
+        again.current_dir(&folder);
+    }
+    if let Ok(mut child) = again.spawn() {
+        // Waited for, so it doesn't stay as a zombie once closed.
+        std::thread::spawn(move || child.wait());
+    }
+}
+
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    let builder = tauri::Builder::default();
+    // Registered first, so a start that only hands over a file ends before it does anything else. Not in a
+    // development build, which would otherwise hand its start to the installed app.
+    #[cfg(not(target_os = "macos"))]
+    let builder = if cfg!(debug_assertions) || std::env::var_os(OWN_WINDOW).is_some() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(started_again))
+    };
+    let builder = builder.plugin(tauri_plugin_dialog::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_menu).on_menu_event(|app, event| {
         if event.id() == SETTINGS_ID {

@@ -86,6 +86,16 @@ fn preview_file(window: WebviewWindow) -> Result<Option<FileHere>, ApiError> {
     }
 }
 
+/// Says when the file was last written, and how long it is: the page asks as its window gets the focus, and reads the
+/// file again when the answer has changed. None once the file is gone.
+#[tauri::command(async)]
+fn preview_stamp(window: WebviewWindow) -> Option<String> {
+    let Some(Shown::File(file)) = window.state::<Windows>().get(window.label()) else { return None };
+    let meta = std::fs::metadata(file.path()).ok()?;
+    let written = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}.{:09} {}", written.as_secs(), written.subsec_nanos(), meta.len()))
+}
+
 /// How to start the main app, if it is installed. macOS finds it by its identifier, wherever it is, so there it is only
 /// known to be missing once opening fails. Elsewhere both programs are installed in one folder.
 fn main_app() -> Option<std::process::Command> {
@@ -251,7 +261,7 @@ fn main() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Windows::default())
-        .invoke_handler(tauri::generate_handler![rpc, preview_file, preview_pick, preview_open_main])
+        .invoke_handler(tauri::generate_handler![rpc, preview_file, preview_stamp, preview_pick, preview_open_main])
         .on_window_event(|window, event| {
             match event {
                 WindowEvent::Destroyed => {

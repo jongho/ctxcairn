@@ -19,10 +19,18 @@ xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session -- bash -c '
   gio launch /usr/share/applications/ctxcairn-preview.desktop "$work/picture.png" 2>"$log" & sleep 12
   gio launch /usr/share/applications/ctxcairn-preview.desktop "$work/code file.rs" "$work/한글.md" 2>>"$log.2"; sleep 8
   import -window root "$out/linux-1.png"
-  pkill ctxcairn-previe; ctxcairn-app "$work/한글.md" 2>"$log.main" & sleep 15; import -window root "$out/linux-2.png"; pkill ctxcairn-app'
+  pkill ctxcairn-previe; ctxcairn-app "$work/한글.md" 2>"$log.main" & sleep 15; import -window root "$out/linux-2.png"
+  timeout 20 ctxcairn-app "$work/code file.rs" 2>"$log.second"; echo "$?" > "$log.second-exit"; sleep 6
+  pgrep -c -x ctxcairn-app > "$log.count-file"; import -window root "$out/linux-3.png"
+  ctxcairn-app 2>/dev/null & sleep 12; pgrep -c -x ctxcairn-app > "$log.count-plain"; pkill -x ctxcairn-app'
 cat "$log"
 check "opens a picture" 'grep -q "file_open picture.png image" "$log"'
 check "opens code from a second start" 'grep -q "file_open code file.rs text" "$log"'
 check "renders a document" 'grep -q "file_open 한글.md image" "$log"'
 check "main app opens a file" 'grep -q "rpc md_render ok" "$log.main"'
+cat "$log.main" | grep -E "^rpc (open_repo|path_inside|local_path)" | head -20
+check "a second start with a file ends" '[ "$(cat "$log.second-exit")" = 0 ]'
+check "the running main app opens that file" 'grep -q "rpc path_inside ok" "$log.main"'
+check "and no second app stays" '[ "$(cat "$log.count-file")" = 1 ]'
+check "a plain second start is a window of its own" '[ "$(cat "$log.count-plain")" = 2 ]'
 exit $failed

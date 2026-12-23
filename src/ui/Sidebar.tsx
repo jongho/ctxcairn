@@ -66,8 +66,13 @@ const GROUPS: { kind: string; title: MessageKey }[] = [
   { kind: "tag", title: "refs.tags" },
 ];
 
+/// How many tags show before "show all".
+const TAGS_SHOWN = 10;
+const byVersion = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 export default function Sidebar(props: Props) {
   const [pattern, setPattern] = createSignal("");
+  const [allTags, setAllTags] = createSignal(false);
   // One small name input is shared by new branch and rename.
   const [editing, setEditing] = createSignal<{ rename?: string }>();
   const [name, setName] = createSignal("");
@@ -342,7 +347,13 @@ export default function Sidebar(props: Props) {
       <div class="sidebar-list">
         <For each={GROUPS}>
           {(group) => {
-            const refs = () => shown().filter((r) => r.kind === group.kind);
+            // Tags newest first, by version: `v0.10.0` above `v0.9.0`. With many, only the latest show until asked.
+            const refs = () => {
+              const list = shown().filter((r) => r.kind === group.kind);
+              return group.kind === "tag" ? [...list].sort((a, b) => byVersion.compare(b.name, a.name)) : list;
+            };
+            const few = () => group.kind === "tag" && !allTags() && !pattern().trim() && refs().length > TAGS_SHOWN + 5;
+            const listed = () => (few() ? refs().slice(0, TAGS_SHOWN) : refs());
             // Hidden refs of this kind, including ones the name search doesn't list.
             const hiddenHere = () => props.summary.refs.filter((r) => r.kind === group.kind && r.hidden).map((r) => r.fullName);
             return (
@@ -371,7 +382,7 @@ export default function Sidebar(props: Props) {
                   </h3>
                   <Show when={!folded(group.kind)}>
                   <ul>
-                    <For each={refs()}>
+                    <For each={listed()}>
                       {(ref) => (
                         <li
                           classList={{
@@ -494,6 +505,11 @@ export default function Sidebar(props: Props) {
                       )}
                     </For>
                   </ul>
+                  <Show when={group.kind === "tag" && !pattern().trim() && refs().length > TAGS_SHOWN + 5}>
+                    <button type="button" class="link sidebar-more" onClick={() => setAllTags((v) => !v)}>
+                      {allTags() ? t("refs.fewerTags") : t("refs.moreTags", { count: refs().length })}
+                    </button>
+                  </Show>
                   </Show>
                 </section>
               </Show>

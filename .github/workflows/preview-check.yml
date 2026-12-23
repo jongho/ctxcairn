@@ -1,10 +1,10 @@
+# Run by hand from the Actions tab, on any branch, before its changes to packaging or to either app's start are merged.
+# The release workflow runs the same checks on what it is about to upload.
 # Installs what packaging/build.sh makes on each OS and checks what can't be checked elsewhere: that the system's
 # "Open with" offers the preview app, that files reach it, and that installing it leaves the default apps alone.
 name: Preview app check
 
 on:
-  push:
-    branches: [preview-app]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, windows-latest, ubuntu-22.04]
+        os: [macos-15-intel, macos-latest, windows-latest, ubuntu-22.04]
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120

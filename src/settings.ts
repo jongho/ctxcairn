@@ -79,6 +79,8 @@ export interface Settings {
   hideIgnored: boolean;
   /** Edit mode — show the outline and the list of documents pointing to this one. */
   showOutline: boolean;
+  /** Show how long the core, a repository switch, and drawing took in the bottom bar. */
+  showPerf: boolean;
   editTreeWidth: number;
   /** Show edit mode's left panel (explorer, search). */
   showEditSide: boolean;
@@ -239,6 +241,7 @@ function load(): Settings {
     keepDrafts: true,
     hideIgnored: false,
     showOutline: true,
+    showPerf: false,
     editTreeWidth: 260,
     showEditSide: true,
     viewWrap: false,
@@ -280,6 +283,7 @@ function load(): Settings {
     if (saved.lastFileView !== "view" && saved.lastFileView !== "edit") saved.lastFileView = defaults.lastFileView;
     if (!["view", "edit", "split"].includes(saved.lastMdView)) saved.lastMdView = defaults.lastMdView;
     if (!HAN_LANGS.includes(saved.hanLang)) saved.hanLang = defaults.hanLang;
+    if (!["system", "light", "dark"].includes(saved.theme)) saved.theme = defaults.theme;
     // The weight choice is off the settings for now, so every font is Regular, whatever was chosen before. The
     // settings and what applies them stay, to bring the choice back.
     for (const key of ["fontUiWeight", "fontTextWeight", "fontCodeWeight"] as const) saved[key] = 400;

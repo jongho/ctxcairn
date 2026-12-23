@@ -42,7 +42,10 @@ const nsis = `; Written by packaging/windows/registration.mjs
 
 !macro NSIS_HOOK_POSTINSTALL
 ${values.map(([key, name, value]) => `  WriteRegStr SHCTX "${key}" "${name}" "${nsisText(value)}"`).join("\n")}
-  CreateShortcut "$SMPROGRAMS\\${NAME}.lnk" "$INSTDIR\\${EXE}"
+  ; As for the main app's own shortcut: none when the installer was told to make none (/NS).
+  \${If} $NoShortcutMode <> 1
+    CreateShortcut "$SMPROGRAMS\\${NAME}.lnk" "$INSTDIR\\${EXE}"
+  \${EndIf}
 ${NOTIFY}
 !macroend
 
