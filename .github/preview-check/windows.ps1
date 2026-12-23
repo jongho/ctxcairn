@@ -69,8 +69,8 @@ function Verify($label, $dir, $before) {
 }
 function Gone($label, $dir) {
   Check "$label uninstall removes the program" (-not (Test-Path "$dir\ctxcairn-preview.exe"))
-  $left = foreach ($r in "HKCU:", "HKLM:") { foreach ($k in "Applications\ctxcairn-preview.exe", "CtxCairn.Preview") { if (Test-Path "$r\Software\Classes\$k") { "$r $k" } }
-    if ((Get-ItemProperty "$r\Software\Classes\.rs\OpenWithProgids" -ErrorAction SilentlyContinue).PSObject.Properties.Name -contains "CtxCairn.Preview") { "$r .rs" } }
+  $left = foreach ($r in "HKCU:", "HKLM:") { foreach ($k in @("Applications\ctxcairn-preview.exe")) { if (Test-Path "$r\Software\Classes\$k") { "$r $k" } }
+  }
   "left: $left"
   Check "$label uninstall removes the registration" (-not $left)
 }
@@ -87,7 +87,8 @@ Start-Process "$dir\uninstall.exe" "/S" -Wait; Start-Sleep 10
 Gone "nsis" $dir
 
 $i = Start-Process msiexec "/i `"$Msi`" /qn /l*v `"$out\msi.txt`"" -Wait -PassThru; "msiexec $($i.ExitCode)"
-$dir = "$env:ProgramFiles\CtxCairn"
+# The .msi goes where the setup program had put the app, if that left its folder in the registry.
+$dir = "$env:ProgramFiles\CtxCairn", "$env:LOCALAPPDATA\CtxCairn" | Where-Object { Test-Path "$_\ctxcairn-app.exe" } | Select-Object -First 1
 Verify "msi" $dir $before
 Start-Process msiexec "/x `"$Msi`" /qn" -Wait; Start-Sleep 3
 Gone "msi" $dir

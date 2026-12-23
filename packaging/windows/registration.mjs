@@ -1,8 +1,10 @@
 // Writes how the installers register the preview app with Windows: an NSIS hook file and a WiX fragment.
 // Usage: node registration.mjs <folder to write to>
 //
-// The app is only offered in "Open with". Tauri's own `fileAssociations` isn't used, because its NSIS installer makes
-// the app the default for every extension listed.
+// The app is only offered in "Open with", through the types its `Applications` key says it supports. Listing it under an
+// extension's `OpenWithProgids` would offer it too, but Windows then asks which app to use the next time such a file is
+// opened, even a .bat, or makes the new app the default. Tauri's own `fileAssociations` isn't used either: its NSIS
+// installer makes the app the default for every extension listed.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,7 +22,6 @@ const EXTENSIONS = `
 
 const EXE = "ctxcairn-preview.exe";
 const NAME = "CtxCairn Preview";
-const CLASS = "CtxCairn.Preview";
 const APP = `Software\\Classes\\Applications\\${EXE}`;
 
 /// [key, value name, value], with DIR standing for the install folder.
@@ -29,10 +30,6 @@ const values = [
   [`${APP}\\DefaultIcon`, "", `"DIR${EXE}",0`],
   [`${APP}\\shell\\open\\command`, "", `"DIR${EXE}" "%1"`],
   ...EXTENSIONS.map((ext) => [`${APP}\\SupportedTypes`, `.${ext}`, ""]),
-  [`Software\\Classes\\${CLASS}`, "", NAME],
-  [`Software\\Classes\\${CLASS}\\DefaultIcon`, "", `"DIR${EXE}",0`],
-  [`Software\\Classes\\${CLASS}\\shell\\open\\command`, "", `"DIR${EXE}" "%1"`],
-  ...EXTENSIONS.map((ext) => [`Software\\Classes\\.${ext}\\OpenWithProgids`, CLASS, ""]),
 ];
 
 const nsisText = (text) => text.replaceAll("$", "$$").replaceAll('"', '$\\"').replaceAll("DIR", "$INSTDIR\\");
@@ -55,10 +52,6 @@ ${NOTIFY}
 
 !macro NSIS_HOOK_POSTUNINSTALL
   DeleteRegKey SHCTX "${APP}"
-  DeleteRegKey SHCTX "Software\\Classes\\${CLASS}"
-${EXTENSIONS.map((ext) => `  DeleteRegValue SHCTX "Software\\Classes\\.${ext}\\OpenWithProgids" "${CLASS}"
-  DeleteRegKey /ifempty SHCTX "Software\\Classes\\.${ext}\\OpenWithProgids"
-  DeleteRegKey /ifempty SHCTX "Software\\Classes\\.${ext}"`).join("\n")}
   Delete "$SMPROGRAMS\\${NAME}.lnk"
 ${NOTIFY}
 !macroend
