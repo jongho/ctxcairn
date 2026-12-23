@@ -3,6 +3,8 @@
 # files reach it, and that uninstalling leaves nothing behind.
 param([string]$Setup, [string]$Msi)
 $ErrorActionPreference = "Stop"
+# msiexec takes a path with forward slashes for options, so both are made absolute first.
+$Setup = (Resolve-Path $Setup).Path; $Msi = (Resolve-Path $Msi).Path
 $out = Join-Path $env:RUNNER_TEMP "preview"; New-Item -ItemType Directory -Force $out | Out-Null
 $script:failed = 0
 function Check($name, $ok) { if ($ok) { "PASS $name" } else { "FAIL $name"; $script:failed = 1 } }
