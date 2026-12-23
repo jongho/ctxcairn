@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "ctxcairn-app"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "ctxcairn-session",
  "serde",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "ctxcairn-devserver"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "ctxcairn-session",
  "serde_json",
@@ -809,14 +809,14 @@ dependencies = [
 
 [[package]]
 name = "ctxcairn-graph"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "gix",
 ]
 
 [[package]]
 name = "ctxcairn-preview"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "ctxcairn-session",
  "serde",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "ctxcairn-read"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "brotli-decompressor",
  "chardetng",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "ctxcairn-session"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64 0.23.1",
  "ctxcairn-graph",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "ctxcairn-write"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "serde",
  "serde_json",
