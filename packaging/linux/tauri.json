@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/bin/ctxcairn-preview": "../target/packaging/ctxcairn-preview",
+          "/usr/share/applications/ctxcairn-preview.desktop": "../packaging/linux/ctxcairn-preview.desktop",
+          "/usr/share/icons/hicolor/32x32/apps/ctxcairn-preview.png": "../src-preview/icons/32x32.png",
+          "/usr/share/icons/hicolor/128x128/apps/ctxcairn-preview.png": "../src-preview/icons/128x128.png",
+          "/usr/share/icons/hicolor/256x256@2/apps/ctxcairn-preview.png": "../src-preview/icons/128x128@2x.png"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/bin/ctxcairn-preview": "../target/packaging/ctxcairn-preview",
+          "/usr/share/applications/ctxcairn-preview.desktop": "../packaging/linux/ctxcairn-preview.desktop",
+          "/usr/share/icons/hicolor/32x32/apps/ctxcairn-preview.png": "../src-preview/icons/32x32.png",
+          "/usr/share/icons/hicolor/128x128/apps/ctxcairn-preview.png": "../src-preview/icons/128x128.png",
+          "/usr/share/icons/hicolor/256x256@2/apps/ctxcairn-preview.png": "../src-preview/icons/128x128@2x.png"
+        }
+      }
+    }
+  }
+}

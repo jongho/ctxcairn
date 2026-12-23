@@ -1374,6 +1374,15 @@ export const ko = {
   "undo.reason.remote": "원격 설정 변경은 되돌리지 않습니다",
   "manage.folderPrompt": "폴더의 경로",
   "nested.showInManage": "관리 창에서 보기",
+
+  "preview.empty": "파일을 선택해 미리 보세요.",
+  "preview.open": "파일 열기…",
+  "preview.failed": "파일을 열지 못했습니다.",
+  "preview.openMain": "CtxCairn에서 열기",
+  "preview.openMainHint": "이 파일을 CtxCairn에서 열어 편집합니다",
+  "preview.noMain": "CtxCairn 앱을 찾지 못했습니다.",
+  "preview.linkTitle": "미리보기는 이 파일만 보여 줍니다",
+  "preview.linkBody": "링크된 파일을 보려면 CtxCairn에서 여세요.",
 } as const;
 
 export type MessageKey = keyof typeof ko;

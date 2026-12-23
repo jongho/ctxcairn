@@ -1415,4 +1415,13 @@ export const en: Messages = {
   "undo.reason.remote": "Changes to remotes aren't undone",
   "manage.folderPrompt": "Path of the folder",
   "nested.showInManage": "Show in Manage",
+
+  "preview.empty": "Choose a file to preview.",
+  "preview.open": "Open file…",
+  "preview.failed": "Couldn't open the file.",
+  "preview.openMain": "Open in CtxCairn",
+  "preview.openMainHint": "Open this file in CtxCairn to edit it",
+  "preview.noMain": "Couldn't find the CtxCairn app.",
+  "preview.linkTitle": "A preview shows only this file",
+  "preview.linkBody": "To see the linked file, open this one in CtxCairn.",
 };

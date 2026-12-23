@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../target/packaging/ctxcairn-preview.exe": "ctxcairn-preview.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "../target/packaging/preview.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "../target/packaging/preview.wxs"
+        ],
+        "componentRefs": [
+          "PreviewRegistration",
+          "PreviewShortcut"
+        ]
+      }
+    }
+  }
+}

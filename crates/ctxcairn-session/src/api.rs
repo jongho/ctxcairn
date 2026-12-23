@@ -329,10 +329,31 @@ pub fn dispatch(manager: &Manager, command: &str, input: Value) -> Api<Value> {
     }
 }
 
+/// The read-only file viewer's commands, for a file of a folder without git (see `preview`).
+pub(crate) fn view_file(f: &FolderSession, real_name: Option<&str>, command: &str, input: Value) -> Api<Value> {
+    let viewer = Viewer { slot: &f.open_file, workdir: Some(f.workdir()), repo: None, real_name };
+    match command {
+        "file_open" => file_open(&viewer, args(input)?),
+        "file_lines" => file_lines(&viewer, args(input)?),
+        "file_tokens" => file_tokens(&viewer, args(input)?),
+        "file_search" => file_search(&viewer, args(input)?),
+        other => Err(ApiError::new("bad-request", format!("unknown command: {other}"))),
+    }
+}
+
+/// Reads one file of the folder as `file_open` does, but only if it is an image. The file being viewed stays the open one.
+pub(crate) fn view_image(f: &FolderSession, path: &str) -> Api<Value> {
+    let viewer = Viewer { slot: &Mutex::new(None), workdir: Some(f.workdir()), repo: None, real_name: None };
+    // Told by the name alone first, so nothing else is even read.
+    if !matches!(blob::classify(path, b""), Kind::Image { .. }) {
+        return Err(ApiError::new("bad-request", "not an image"));
+    }
+    file_open(&viewer, FileIn { file: FileKey { commit: None, path: path.to_owned(), encoding: None } })
+}
+
 /// Commands for a folder open in folder mode: edit mode, without anything that needs git.
 fn folder_dispatch(manager: &Manager, f: &FolderSession, command: &str, input: Value) -> Api<Value> {
     let w = f.workdir();
-    let viewer = || Viewer { slot: &f.open_file, workdir: Some(f.workdir()), repo: None };
     match command {
         "summary" => json(f.summary()),
         "dir_list" => {
@@ -362,10 +383,7 @@ fn folder_dispatch(manager: &Manager, f: &FolderSession, command: &str, input: V
         "draft_read" => crate::drafts::read(manager, &w, args(input)?),
         "draft_drop" => crate::drafts::drop(manager, &w, args(input)?),
         "draft_paths" => crate::drafts::paths(manager, &w),
-        "file_open" => file_open(&viewer(), args(input)?),
-        "file_lines" => file_lines(&viewer(), args(input)?),
-        "file_tokens" => file_tokens(&viewer(), args(input)?),
-        "file_search" => file_search(&viewer(), args(input)?),
+        "file_open" | "file_lines" | "file_tokens" | "file_search" => view_file(f, None, command, input),
         "line_marks" => json(LineMarks { state: "no-repository".to_owned(), marks: Vec::new() }),
         "op_history" => json(OpHistory { entries: Vec::new(), undo: None, redo: None }),
         "check_repo" => Ok(Value::Bool(f.became_repo())),
@@ -943,11 +961,13 @@ pub(crate) struct Viewer<'a> {
     /// None for a bare repository: no working folder, only commits.
     pub workdir: Option<Workdir<'a>>,
     pub repo: Option<&'a gix::ThreadSafeRepository>,
+    /// The file's real name in the folder, when it is shown under another one (`preview`).
+    pub real_name: Option<&'a str>,
 }
 
 impl Session {
     fn viewer(&self) -> Viewer<'_> {
-        Viewer { slot: &self.open_file, workdir: self.workdir().ok(), repo: Some(&self.repo) }
+        Viewer { slot: &self.open_file, workdir: self.workdir().ok(), repo: Some(&self.repo), real_name: None }
     }
 }
 
@@ -959,8 +979,9 @@ fn with_file<T>(v: &Viewer, key: &FileKey, f: impl FnOnce(&mut OpenFile) -> Api<
         let target = match &key.commit {
             None => {
                 let w = v.workdir.as_ref().ok_or_else(|| ApiError::new("no-worktree", "the repository has no working folder"))?;
-                let checked = crate::edit::inside(w, &key.path)?;
-                FileKey { path: crate::edit::follow(w, &key.path, checked)?.0, ..key.clone() }
+                let path = v.real_name.unwrap_or(&key.path);
+                let checked = crate::edit::inside(w, path)?;
+                FileKey { path: crate::edit::follow(w, path, checked)?.0, ..key.clone() }
             }
             Some(_) => key.clone(),
         };
@@ -968,7 +989,11 @@ fn with_file<T>(v: &Viewer, key: &FileKey, f: impl FnOnce(&mut OpenFile) -> Api<
             (Some(repo), _) => OpenFile::load(&repo.to_thread_local(), &target).map_err(git)?,
             (None, None) => {
                 let w = v.workdir.as_ref().expect("checked above");
-                OpenFile::load_folder(&w.root, &target).map_err(git)?
+                match v.real_name {
+                    Some(_) => OpenFile::load_named(&w.root, &target.path, key),
+                    None => OpenFile::load_folder(&w.root, &target),
+                }
+                .map_err(git)?
             }
             (None, Some(_)) => return Err(ApiError::new("no-repository", "this folder is not managed by git")),
         };

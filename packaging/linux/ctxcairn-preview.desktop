@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=CtxCairn Preview
+Name[ko]=CtxCairn 미리보기
+Comment=Read-only preview of images, documents, and code
+Comment[ko]=이미지, 문서, 코드를 보기 전용으로 표시
+Exec=ctxcairn-preview %F
+Icon=ctxcairn-preview
+StartupWMClass=ctxcairn-preview
+Terminal=false
+Categories=Utility;Viewer;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/vnd.microsoft.icon;image/avif;image/heif;image/svg+xml;application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/x-hwp;font/ttf;font/otf;font/collection;font/woff;font/woff2;text/plain;application/vnd.hancom.hwp;application/vnd.hancom.hwpx;image/heic;image/x-icns;text/markdown;text/html;application/xhtml+xml;application/json;application/yaml;application/x-yaml;application/xml;text/xml;text/rust;text/x-python;text/x-python3;application/x-ruby;text/x-go;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-csharp;text/x-java;text/javascript;application/javascript;application/typescript;text/css;application/x-php;application/x-shellscript;application/sql;application/toml;text/x-patch;text/x-lua;text/x-log;

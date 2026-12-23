@@ -57,6 +57,10 @@ clean-all: clean
 size:
     du -sh target node_modules dist 2>/dev/null || true
 
+# Build the installers for this OS with both apps (CtxCairn and CtxCairn Preview)
+bundle:
+    packaging/build.sh
+
 # Build the Mac app (CtxCairn.app) — target/release/bundle/macos/CtxCairn.app
 app:
     cargo tauri build --bundles app
@@ -68,3 +72,7 @@ install: app
     rm -rf "$HOME/Applications/CtxCairn.app"
     mv target/release/bundle/macos/CtxCairn.app "$HOME/Applications/"
     @echo "Installed: $HOME/Applications/CtxCairn.app"
+
+# Launch the preview app in dev mode, opening the given file: just preview ~/Pictures/a.png
+preview file="":
+    cd src-preview && cargo tauri dev -- -- "{{file}}"

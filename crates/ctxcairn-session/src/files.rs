@@ -40,6 +40,15 @@ impl OpenFile {
         Ok(Self::from_blob(key, blob::read_worktree(root, &key.path)?))
     }
 
+    /// Reads `name` in `root` but shows it as `key.path`, whose extension decides what kind of file it is.
+    pub fn load_named(root: &std::path::Path, name: &str, key: &FileKey) -> ctxcairn_read::Result<Self> {
+        let mut blob = blob::read_worktree(root, name)?;
+        if blob.kind != Kind::TooLarge {
+            blob.kind = blob::classify(&key.path, &blob.data);
+        }
+        Ok(Self::from_blob(key, blob))
+    }
+
     fn from_blob(key: &FileKey, blob: blob::Blob) -> Self {
         let mut file = Self {
             key: key.clone(),

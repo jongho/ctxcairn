@@ -47,6 +47,9 @@ export default defineConfig(() => ({
   plugins: [solid(), pdfjsAssets()],
   define: { __APP_VERSION__: JSON.stringify(version) },
 
+  // Two pages: the app, and the preview app (`src-preview`).
+  build: { rollupOptions: { input: ["index.html", "preview.html"] } },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors

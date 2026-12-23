@@ -10,9 +10,10 @@ import { api, type MdRendered, type TreeEntry } from "../api";
 import { contentLang, t } from "../i18n";
 import { startMdView } from "../settings";
 import type { ConfirmRequest } from "./Confirm";
-import { isHtml, isMarkdown, resolvePath, safeDecode } from "./EditMode";
-import { addCopyButton, copyCode } from "./mdCode";
-import { drawDiagrams, keepDiagrams, toggleDiagramCode } from "./mermaid";
+import { isHtml, isMarkdown, resolvePath, safeDecode } from "./fileKinds";
+import { copyCode } from "./mdCode";
+import { toggleDiagramCode } from "./mermaid";
+import { fillDocument, jumpTo } from "./renderedDoc";
 import FileIcon from "./FileIcon";
 import FileView from "./FileView";
 import Icon from "./Icon";
@@ -144,33 +145,14 @@ export default function BrowseFiles(props: {
     return err?.code === "too-large" ? t("browse.docTooLarge") : (err?.message ?? String(e));
   };
 
-  /// Puts the rendered HTML in, with copy buttons on code, diagrams drawn, and images read from the same commit.
-  function fill(box: HTMLDivElement, html: string, from: string) {
-    const kept = box.dataset.from === from ? keepDiagrams(box) : [];
-    box.dataset.from = from;
-    box.innerHTML = html;
-    for (const pre of box.querySelectorAll<HTMLPreElement>("pre.md-code")) addCopyButton(pre);
-    if (box.querySelector('pre.md-code[data-lang="mermaid" i]')) void drawDiagrams(box, kept, () => undefined);
-    for (const img of box.querySelectorAll<HTMLImageElement>("img.md-image")) {
-      const path = resolvePath(from, safeDecode(img.dataset.path ?? "", decodeURI).split("#")[0]);
-      const missing = () => img.replaceWith(document.createTextNode(`[${img.alt || path || ""}]`));
-      if (!path) {
-        missing();
-        continue;
-      }
-      void api.fileOpen(props.session, { commit: props.commit, path, encoding: null }).then(
-        (info) => (info.image ? (img.src = info.image) : missing()),
-        missing,
-      );
-    }
-  }
-
   createEffect(() => {
     const d = doc();
     const box = docBox();
     if (box && d?.rendered && d.path === chosen() && box.dataset.shown !== d.path) {
       box.dataset.shown = d.path;
-      fill(box, d.rendered.html, d.path);
+      fillDocument(box, d.rendered.html, d.path, {
+        image: (path) => api.fileOpen(props.session, { commit: props.commit, path, encoding: null }).then((info) => info.image),
+      });
     }
   });
 
@@ -178,11 +160,7 @@ export default function BrowseFiles(props: {
   function jump(fragment: string) {
     const box = docBox();
     if (!box || !fragment) return;
-    const wanted = safeDecode(fragment, decodeURIComponent);
-    const headings = doc()?.rendered?.headings ?? [];
-    const slug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s+/g, "-");
-    const id = headings.find((h) => h.id === fragment)?.id ?? headings.find((h) => slug(h.text) === slug(wanted))?.id ?? fragment;
-    box.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView({ block: "start" });
+    jumpTo(box, doc()?.rendered?.headings ?? [], fragment);
   }
 
   function onDocClick(e: MouseEvent) {

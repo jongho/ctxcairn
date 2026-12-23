@@ -4,7 +4,7 @@
 
 import { shortcutKey } from "../shortcuts";
 import { findFolded } from "../fold";
-import { batch, createEffect, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, createMemo } from "solid-js";
+import { batch, type JSX, createEffect, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, createMemo } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { api, type BinaryInfo, type FileInfo, type FileKey, isStale, type LineMark } from "../api";
 import { encodingChoices, formatBytes, formatNumber, type MessageKey, t } from "../i18n";
@@ -44,6 +44,8 @@ interface Props {
    *  binary's info card then shows a button for it, labelled `openDefaultLabel` (worded per OS by the caller). */
   onOpenDefault?: () => void;
   openDefaultLabel?: string;
+  /** Buttons at the end of the bar, which then shows for every kind of file. */
+  actions?: JSX.Element;
   /** Asks before a link in a document opens in the browser. Without it, such links don't open. */
   confirm?: (request: ConfirmRequest) => void;
 }
@@ -122,7 +124,7 @@ export default function FileView(props: Props) {
     if (file) props.onKind?.(file.binary && ![...PREVIEW_KINDS].includes(file.kind) ? "binary" : file.kind);
   });
 
-  const showBar = () => Boolean(props.onBack || props.commit || !props.hidePath || infoOk()?.kind === "text");
+  const showBar = () => Boolean(props.actions || props.onBack || props.commit || !props.hidePath || infoOk()?.kind === "text");
 
   function need(first: number, last: number) {
     const file = infoOk();
@@ -244,6 +246,7 @@ export default function FileView(props: Props) {
               </select>
             </label>
           </Show>
+          {props.actions}
         </header>
       </Show>
       <Show when={info.error}>

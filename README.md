@@ -14,6 +14,7 @@ It looks and works the same on Windows, macOS, and Linux, stays responsive on ve
 
 - Two modes — **Git mode** for history, staging, branches, worktrees, and remotes; **Edit mode** for files, with
   previews for Markdown, HTML, JSON, XML, YAML, images, PDFs, Word and Hangul documents, and fonts.
+- CtxCairn Preview — a small app installed alongside, which opens single files read-only from your file manager's "Open with".
 - Any folder — folders Git doesn't manage open too, and can be made into a Git repository in a few clicks.
 - Goals — open even very large repositories quickly, scroll smoothly, and stay light on memory.
 - Architecture — Tauri 2 app shell + Rust core + Solid UI.
@@ -104,6 +105,16 @@ Shown in light or dark to match your GitHub theme.
 - Make such a folder into a Git repository in a few clicks: a suggested `.gitignore`, sensitive or oversized files
   (keys, `.env`, very large files) flagged first, and an optional first commit. New folders can start as repositories too.
 
+**CtxCairn Preview**
+
+- A view-only app that shows files opened from the file manager's "Open with", dropped on it, or picked in its file
+  dialog, one per window. It never changes a file.
+- Markdown and HTML are rendered, JSON and XML are indented, and YAML is shown as written with colors and folding. Code
+  and text are highlighted; images, PDFs, Word and Hangul documents, and fonts look as they do in the file viewer.
+- Images in a document show only if they are in the document's folder or below it.
+- It follows CtxCairn's theme, language, and fonts, and **Open in CtxCairn** opens the file for editing.
+- Default apps you already have stay as they are. macOS takes `.ts` for video, so "Open with" doesn't list the app there.
+
 **Common**
 
 - Pull from the top bar in either mode, or turn on Auto Pull per folder: by default, it checks the remote every
@@ -119,9 +130,9 @@ Download the file for your OS from [Releases](../../releases).
 
 | OS | File |
 |---|---|
-| macOS (Apple Silicon and Intel) | `.dmg` |
+| macOS (Apple Silicon and Intel) | `.dmg` (drag both apps to `Applications`) |
 | Windows | `-setup.exe` or `.msi` |
-| Linux | `.AppImage`, `.deb`, or `.rpm` |
+| Linux | `.deb`, `.rpm`, or `.AppImage` (the `.AppImage` comes without CtxCairn Preview) |
 
 Builds are not code-signed yet, so the first launch shows a warning:
 
@@ -203,12 +214,12 @@ Commit regenerated files in `src/bindings` together with the Rust change that ca
 ```bash
 just build                # release executable only, no installer — target/release/ctxcairn-app
 just run /path/to/repo    # build, then open a repository and print per-command timings
-cargo tauri build         # installers for this OS, in target/release/bundle/
+just bundle               # installers for this OS, in target/release/bundle/
 just app                  # macOS: CtxCairn.app only
 just install              # macOS: build CtxCairn.app and move it to ~/Applications
 ```
 
-`cargo tauri build` builds installers for the current OS: `.dmg` and `.app` on macOS, `.msi` and `-setup.exe`
+`just bundle` builds installers for the current OS: `.dmg` and `.app` on macOS, `.msi` and `-setup.exe`
 on Windows, and `.deb`, `.rpm`, and `.AppImage` on Linux. It can't build for another OS — for that, use the release
 workflow below. Builds aren't code-signed.
 
@@ -226,7 +237,7 @@ gigabytes; `node_modules/` adds a few hundred megabytes.
 - `just clean` removes `target/` and `dist/` (the next build starts from scratch); `just clean-all` also removes `node_modules/`.
 - To keep build output on another disk, set `CARGO_TARGET_DIR` to a folder there. Avoid small or memory-backed
   folders such as a `tmpfs` `/tmp`: a full disk shows up as odd link or test failures, not as a clear message.
-- `just run`, `just bench`, and `cargo tauri build` add a release build next to the debug one, roughly doubling the size.
+- `just run`, `just bench`, and `just bundle` add a release build next to the debug one, roughly doubling the size.
 
 ## Layout
 
