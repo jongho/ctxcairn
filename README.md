@@ -4,144 +4,215 @@
 
 <p align="center">English | <a href="README.ko.md">한국어</a></p>
 
-**Follow your AI's trail.**
+CtxCairn is a desktop app for looking through, editing, and versioning a folder, with or without Git. It runs on
+Windows, macOS, and Linux. The name is read "context cairn"; a cairn is a pile of stones that marks a trail.
 
-*CtxCairn* is read "context cairn" (/ˈkɒntekst keən/), or "C-T-X cairn". A cairn is a pile of stones that marks a trail.
+It comes as two apps, installed together:
 
-A lightweight desktop app to browse, edit, and version any folder — with or without Git.
-Built to sit alongside AI coding and writing agents: watch changes land in real time, review generated code and documents without a heavy IDE, and commit only what you want.
-It looks and works the same on Windows, macOS, and Linux, stays responsive on very large repositories, and needs no sign-in.
+| App | What it does |
+|---|---|
+| **CtxCairn** | Opens a Git repository or a plain folder. Git mode shows history and working changes; Edit mode shows the files. |
+| **CtxCairn Preview** | Opens single files, view only, from the file manager's "Open with". |
 
-- Two modes — **Git mode** for history, staging, branches, worktrees, and remotes; **Edit mode** for files, with
-  previews for Markdown, HTML, JSON, XML, YAML, images, PDFs, Word and Hangul documents, and fonts.
-- CtxCairn Preview — a small app installed alongside, which opens single files read-only from your file manager's "Open with".
-- Any folder — folders Git doesn't manage open too, and can be made into a Git repository in a few clicks.
-- Goals — open even very large repositories quickly, scroll smoothly, and stay light on memory.
-- Architecture — Tauri 2 app shell + Rust core + Solid UI.
-- Performance-critical reads (commit graph, commit details, diffs, file contents) go directly through gitoxide.
-  Every write (commit, branch, merge, push, etc.) and status-style queries (working-folder status, ignore rules,
-  file history, search) use the git CLI, so hooks, config, and credential helpers behave as they do in the
-  terminal — password prompts appear in an app dialog instead.
+Builds are not code-signed, and there is no automatic update: the app only tells you when a newer release exists.
 
-> **Note:** Builds are not code-signed yet.
+## Contents
+
+- [Screenshots](#screenshots)
+- [What you can open](#what-you-can-open)
+- [Git mode](#git-mode)
+- [Edit mode](#edit-mode)
+- [File types](#file-types)
+- [CtxCairn Preview](#ctxcairn-preview)
+- [Both modes](#both-modes)
+- [Not included](#not-included)
+- [Install](#install)
+- [Requirements](#requirements)
+- [Building](#building)
+- [Layout](#layout)
+- [License](#license)
 
 ## Screenshots
 
 Shown in light or dark to match your GitHub theme.
 
-**Git mode** — branch graph, commit details, and diff
+**Git mode**: the commit graph, a commit's details, and its changes
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/git-mode-dark.png">
   <img src="docs/screenshots/git-mode-light.png" alt="Git mode">
 </picture>
 
-**Edit mode** — file tree, editor, and previews
+**Edit mode**: the file tree, a Markdown file and its rendered view side by side
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/edit-mode-dark.png">
   <img src="docs/screenshots/edit-mode-light.png" alt="Edit mode">
 </picture>
 
-## Features
+**CtxCairn Preview**: one file in one window
 
-**Git mode**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/preview-dark.png">
+  <img src="docs/screenshots/preview-light.png" alt="CtxCairn Preview">
+</picture>
 
-- All branches and tags in a single graph, with `main` pinned to the left, plus filtering and search. Search supports
-  operators: `author:`, `title:`, `id:`, `is:merge`, `after:` / `before:` (synced with the date-range fields), `OR`,
-  `-word`, and `"phrases"`.
-- Very large histories open right away: the newest commits are drawn first and older ones are added while you work.
-  Commit data of large repositories is cached in the app's cache folder (never inside the repository), so reopening is faster.
-- Commit details, diff viewer (inline and side-by-side, syntax highlighting), and file viewer.
-- Staging by file, hunk, or line; commit and amend.
-- Patches: copy or save what any diff shows as a patch (a commit in `format-patch` form, a file, or working changes),
-  and apply one — picked, pasted, or dropped on the window — to the working folder, to it and staged, or as the
-  commits it was made from (`git am`).
-- Double-click a commit (or press Enter) to switch to its branch; with several branches on it, a menu asks which.
-- Create, switch, rename, and delete branches; fetch, pull, and push. The branch, remote, tag, and worktree lists fold
-  to their title.
-- Worktrees: create, open, lock/unlock, prune, repair, and remove them, and see in the graph and branch lists what
-  each has checked out. New worktrees go in the repository's `.worktrees` folder, which Git is told to ignore through
-  `.git/info/exclude` (nothing is committed). Build tools and file watchers that don't follow Git's ignore rules may
-  still look inside it, so settings offer a sibling folder next to the repository or a custom folder instead.
-- Merge and rebase, with conflict resolution.
-- Undo and redo, with an operation history.
-- Switch quickly in the Open window (`Ctrl/⌘ O`, type to filter). The Manage window (`Ctrl/⌘ Shift O`) registers
-  repositories and folders, parent folders whose repositories it finds for you, and clones.
-- Repositories inside the open one (submodules, and repositories of their own such as clones kept in a subfolder) are
-  kept apart: they show as one row each in the changes list and can't be staged by mistake, submodule changes show
-  the commits they point to, and the Manage window's Current section shows the way in and the
-  repositories inside, to go into one or back out with the mouse or keys (`Ctrl/⌘ Shift Backspace` goes back out). A folder holding several repositories lists
-  them with branch, last commit, and changes, and making it a repository offers to add them to `.gitignore`.
+## What you can open
 
-**Edit mode**
+| What | How it opens |
+|---|---|
+| A Git repository, or one of its worktrees | Both modes. |
+| A folder Git doesn't manage | Edit mode only. `.gitignore` rules still apply. It can be made into a repository: a `.gitignore` is suggested, keys, `.env` files, and very large files are pointed out first, and a first commit is optional. |
+| A folder inside a repository | The repository opens, with a choice to open just the folder. |
+| A remote repository, by its address | Git mode, view only, without cloning it. Commits are fetched first and a file's content only when it is opened. Clone it to make changes. |
+| A single file | In CtxCairn, its folder (or the repository it is in) opens with the file shown in Edit mode. In CtxCairn Preview, only the file opens. |
 
-- Working-folder file tree with real-time change tracking, quick open (`Ctrl/⌘ P`), and per-file change markers in the gutter.
-- Markdown and HTML preview (split view with synced scrolling, outline, backlinks and wiki links, Mermaid diagrams, code-block copy
-  buttons, and a clean reading view for HTML), plus formatted and foldable views for JSON, JSONL/NDJSON, XML, and YAML.
-- Images and PDFs shown in the file viewer, with zoom. PDF text can be selected, copied, and searched, and a side
-  panel shows page thumbnails and the document's outline. HEIC and HEIF photos are decoded in the app, so they show
-  on every platform.
-- Word (DOCX) and Hangul (HWP, HWPX) documents shown page by page, read-only, with zoom and find. Fonts a document
-  names but the system lacks fall back to bundled serif and sans-serif fonts with Hangul (MaruBuri, Pretendard,
-  Literata, Inter); a setting uses the bundled fonts first instead, so a document looks the same on every machine.
-  Documents and PDFs open fitted to the width, up to 125%.
-- Font files (TTF, OTF, WOFF, WOFF2, TTC) shown as type samples at any size, with variable-font axes, font names,
-  version, and license, and writing-system coverage (Latin, Cyrillic, kana, Hangul including KS X 1001, and the Han
-  character sets of JIS X 0208, GB 2312, Big5, and KS X 1001). Fonts with Han characters show them in each language's
-  forms side by side, and in vertical text.
-- Built-in editor (CodeMirror 6) with find and replace across files, line-ending (LF/CRLF/CR) detection and conversion,
-  and customizable viewing backgrounds. Searches ignore case, accents, and full- and half-width forms unless set to match case.
-- Repositories inside the folder are marked in the tree, with a dot for their uncommitted changes. Their files open
-  and save as usual, but history and change markers are left to them. Find across files can include them (without
-  replacing there), and quick open looks inside one when typed as `name/`. Submodules not yet checked out can be
-  checked out from the tree.
-- Text in legacy encodings (Shift_JIS, EUC-JP, GBK, Big5, EUC-KR, windows-1251, KOI8-R, windows-1252, …) is
-  recognized, leaning toward the encodings of your languages, and saved back in the same encoding.
-- Unsaved edits are kept as drafts across restarts — files on disk change only when you save.
-- Per-file change history.
-- Folders Git doesn't manage open too, for editing and searching (`.gitignore` rules still apply). A folder inside
-  a repository opens that repository, with a choice to open just the folder.
-- Make such a folder into a Git repository in a few clicks: a suggested `.gitignore`, sensitive or oversized files
-  (keys, `.env`, very large files) flagged first, and an optional first commit. New folders can start as repositories too.
+- The Open window (`Ctrl/⌘ O`) lists what was opened recently, filtered as you type.
+- The Manage window (`Ctrl/⌘ Shift O`) keeps repositories and folders, parent folders whose repositories are found for
+  you, this repository's Git remotes, remotes opened recently, and clones.
+- Up to six repositories stay open in memory, so going back to one doesn't read it again.
 
-**CtxCairn Preview**
+## Git mode
 
-- A view-only app that shows files opened from the file manager's "Open with", dropped on it, or picked in its file
-  dialog, one per window. It never changes a file.
-- Markdown and HTML are rendered, JSON and XML are indented, and YAML is shown as written with colors and folding. Code
-  and text are highlighted; images, PDFs, Word and Hangul documents, and fonts look as they do in the file viewer.
-- Images in a document show only if they are in the document's folder or below it.
-- It follows CtxCairn's theme, language, and fonts, and **Open in CtxCairn** opens the file for editing.
-- Default apps you already have stay as they are. macOS takes `.ts` for video, so "Open with" doesn't list the app there; before macOS 26 the same goes for `.toml`, `.sql`, `.ini`, and `.cfg`.
+**History**
 
-**Common**
+- One graph of all branches and tags, with the current branch's line on the left. Branches, remote branches, and tags
+  can each be hidden from the graph.
+- The newest commits of a large history are drawn first and older ones are added while you work. Commit data of large
+  repositories is cached in the app's cache folder, never in the repository.
+- Search, or filter the graph, by subject, author, and commit ID, and by date range. Operators: `author:`, `title:`,
+  `id:`, `is:merge`, `after:`, `before:`, `OR`, `-word`, `"a phrase"`.
+- A commit's details, its changed files as a list or tree, and their diffs: inline or side by side, with syntax
+  colors. A changed picture is shown before and after.
+- Any file as it was at a commit, and a file's own history.
+- Keys to move along the graph: to the next or previous merge, and to where a branch forked.
 
-- Pull from the top bar in either mode, or turn on Auto Pull per folder: by default, it checks the remote every
-  5 minutes and fast-forwards when new commits arrive — handy for following work pushed or merged elsewhere soon after
-  it lands. It never merges, rebases, or asks for a password; when your commits or unsaved edits are in the way, it
-  pauses and explains why.
-- Korean and English (dates and numbers formatted for the language), light and dark themes, command palette, zoom,
-  and hold-modifier shortcut hints; shortcuts work on any keyboard layout.
+**Working changes**
+
+- Stage, unstage, and discard by file, by block, or by line. Several files can be selected at once.
+- Commit, and amend the last commit.
+- Patches: copy or save what a diff shows (a commit in `format-patch` form, a file, or working changes), and apply a
+  patch that is picked, pasted, or dropped on the window, to the working folder, to it and staged, or as commits
+  (`git am`).
+
+**Branches and remotes**
+
+- Create, switch, rename, and delete branches. Double-clicking a commit switches to its branch.
+- Fetch, pull, and push, with progress and cancel. Push a branch or tag to a chosen remote; delete one on a remote.
+- Add, rename, and remove remotes, change their addresses, and set a branch's upstream.
+- Merge and rebase. Conflicts are resolved in the app: pick a side, both, or the common ancestor per conflict, or
+  edit the result.
+- Passwords and passphrases are asked for in an app dialog. They can be kept in memory until the app quits; nothing
+  is written to disk by the app.
+
+**Worktrees**
+
+- Create, open, lock, unlock, prune, repair, and remove worktrees. The graph and the branch list show what each has
+  checked out.
+- New worktrees go in the repository's `.worktrees` folder by default, which is added to `.git/info/exclude`.
+  A setting puts them next to the repository or in a folder you choose instead.
+
+**Repositories inside the open one**
+
+- Submodules, and other repositories kept in a subfolder, show as one row each in the changes list and are not
+  staged with the rest. A submodule's change shows the commits it moved between.
+- Go into one and back out from the Manage window or with keys. Submodules not checked out yet can be checked out.
+
+**Undo**
+
+- Undo and redo for the app's own operations (staging, commits, branch changes, merges), with a list of what was done.
+  Discarded changes can't be brought back, and the app says so before discarding.
+
+## Edit mode
+
+- A file tree of the working folder that follows changes on disk, with Git status on each name. Ignored files can be
+  hidden.
+- Tabs. A single click opens a file in a preview tab that the next file replaces; a double click or an edit keeps it.
+- An editor (CodeMirror 6) with syntax colors, folding, find and replace, and marks in the gutter for lines not
+  committed yet.
+- Quick open by file name (`Ctrl/⌘ P`). Find across files, and replace across files (`Ctrl/⌘ Shift F`). Search ignores
+  case, accents, and full- and half-width forms unless set to match case.
+- Unsaved edits are kept as drafts between runs. A file on disk changes only when you save; a file changed on disk
+  since it was opened is not overwritten without asking. Auto save is a setting.
+- Text in older encodings (Shift_JIS, EUC-JP, GBK, Big5, EUC-KR, windows-1251, KOI8-R, windows-1252, and others) is
+  recognized and saved back in the same encoding. Line endings (LF, CRLF, CR) are detected and can be converted.
+- A file's changes against the last commit, and its history.
+- Create, rename, and delete files and folders. Deleted ones go to the system's trash.
+- Open a file with the system's default program, or show it in the file manager.
+
+## File types
+
+How a file is shown in Edit mode's view and in CtxCairn Preview. In Edit mode, text files can also be edited as text.
+
+| Type | Extensions | Shown as |
+|---|---|---|
+| Markdown | `md`, `markdown`, `mdx` | Rendered: tables, task lists, front matter, code blocks with a copy button, Mermaid diagrams, wiki links. Edit mode adds an outline, the documents linking here, and a side-by-side view with scrolling kept together. |
+| HTML | `html`, `htm`, `xhtml` | A reading view. Scripts and styles are dropped; images on the internet are not loaded. |
+| JSON | `json`, `jsonc`, `json5`, `jsonl`, `ndjson`, `geojson`, and others | Indented, with folding. |
+| XML | `xml`, `plist`, `xsd`, `csproj`, `rss`, and others | Indented, with folding. |
+| YAML | `yaml`, `yml` | As written, with colors and folding. |
+| Images | `png`, `jpg`, `gif`, `webp`, `bmp`, `ico`, `avif`, `heic`, `heif`, `svg`, `icns` | With zoom. HEIC and HEIF are decoded in the app. |
+| PDF | `pdf` | Pages with zoom, text selection and search, page thumbnails, and the outline. |
+| Documents | `docx`, `hwp`, `hwpx` | Page by page, view only, with zoom and find. Fonts a document names but the system lacks are replaced by bundled ones (MaruBuri, Pretendard, Literata, Inter). |
+| Fonts | `ttf`, `otf`, `ttc`, `woff`, `woff2` | Sample text at any size, names, version, license, variable axes, and which writing systems are covered. |
+| Other text | | Lines with syntax colors, find, go to line, and a choice of encoding. |
+| Other binary files | | The detected format, some of its header fields, and the first bytes in hex. |
+
+Limits: rendered Markdown and HTML up to 8 MB, editing and tidied views up to 5 MB, images up to 16 MB, PDFs and
+documents up to 32 MB, fonts up to 64 MB. Larger text files still open, read a part at a time.
+
+## CtxCairn Preview
+
+- Opens files given by the file manager's "Open with", dropped on a window, or picked in its file dialog. Each file
+  has its own window; a file already open comes to the front.
+- View only. It has no editor and never writes to a file.
+- Shows the types in the table above. Markdown and HTML have no source view.
+- Images in a Markdown or HTML document show only if they are in the document's folder or below it.
+- A file changed on disk is read again when the window gets the focus, or with `F5`.
+- **Open in CtxCairn** opens the file in CtxCairn for editing.
+- Theme, language, and fonts follow CtxCairn's settings.
+- Installing it does not change which app opens a file by default. It is only added to "Open with".
+- On macOS, "Open with" does not offer it for `.ts` files, which the system takes for video. Before macOS 26 the
+  same holds for `.toml`, `.sql`, `.ini`, and `.cfg`. Open those from inside the app.
+
+## Both modes
+
+- Pull from the top bar. Auto Pull, per folder, checks the remote every 5 minutes by default and fast-forwards when it
+  can. It never merges or rebases, and stops with a reason when local commits or unsaved edits are in the way.
+- A command palette (`Ctrl/⌘ K`), a list of keyboard shortcuts, and hints shown while `Ctrl`/`⌘` is held. Shortcuts
+  follow the keyboard layout.
+- Korean and English. Light and dark themes, or the system's. Zoom from 70% to 200%. Fonts for the interface, for
+  reading text, and for code can be chosen.
+- A notice when a newer release exists. It checks GitHub at start and once a day, downloads nothing, and can be
+  turned off.
+
+## Not included
+
+- Stash, cherry-pick, revert, reset, and creating or deleting tags.
+- Editing a remote repository opened without cloning.
+- Automatic updates and code signing.
+- Git LFS content: a pointer file is shown as a pointer.
+
+How it works: the app shell is Tauri 2, the core is Rust, and the interface is Solid. History, commit details,
+diffs, and file contents are read directly with gitoxide. Everything that changes a repository, and status-style
+queries, run the `git` program, so hooks, configuration, and credential helpers behave as they do in a terminal.
 
 ## Install
 
 Download the file for your OS from [Releases](../../releases).
 
-| OS | File |
-|---|---|
-| macOS (Apple Silicon and Intel) | `.dmg` (drag both apps to `Applications`) |
-| Windows | `-setup.exe` or `.msi` |
-| Linux | `.deb`, `.rpm`, or `.AppImage` (the `.AppImage` comes without CtxCairn Preview) |
+| OS | File | Notes |
+|---|---|---|
+| macOS (Apple Silicon and Intel) | `.dmg` | Drag both apps to `Applications`. |
+| Windows | `-setup.exe` or `.msi` | Both apps are installed. |
+| Linux | `.deb` or `.rpm` | Both apps are installed. |
+| Linux | `.AppImage` | CtxCairn only. |
 
-Builds are not code-signed yet, so the first launch shows a warning:
+The first launch shows a warning, because the builds are not code-signed:
 
-- macOS: right-click the app in Finder and choose **Open**. If it is still blocked, click **Open Anyway** in
+- macOS: right-click each app in Finder and choose **Open**. If it is still blocked, click **Open Anyway** in
   **System Settings → Privacy & Security**.
 - Windows: in the SmartScreen dialog, click **More info → Run anyway**.
-
-The app checks GitHub for a newer release at start and once a day, and shows a "New version" button in the toolbar
-that opens the release page. Nothing is downloaded. Turn it off in **Settings → General → New version notice**.
 
 ## Requirements
 
@@ -244,12 +315,14 @@ gigabytes; `node_modules/` adds a few hundred megabytes.
 ```
 crates/
   ctxcairn-graph/      history walk · topological sort · lane assignment
-  ctxcairn-read/       commit details · diff · file reading · syntax highlighting
-  ctxcairn-write/      git CLI runner · status reading · operation log
+  ctxcairn-read/       commit details · diff · file reading · syntax highlighting · Markdown and HTML rendering
+  ctxcairn-write/      git CLI runner · status reading · operation log · password prompts
   ctxcairn-session/    repository session · command dispatch · UI types
   ctxcairn-devserver/  dev bridge (for building the UI in a browser)
-src-tauri/             app shell
-src/                   UI (Solid + TypeScript)
+src-tauri/             CtxCairn app shell
+src-preview/           CtxCairn Preview app shell
+src/                   UI (Solid + TypeScript), shared by both apps
+packaging/             installers with both apps
 fixtures/              fixed test repositories
 ```
 
