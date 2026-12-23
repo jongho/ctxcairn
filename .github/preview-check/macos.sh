@@ -24,7 +24,7 @@ printf '%%PDF-1.4\n' > "$work/doc.pdf"
 printf 'PK\003\004' > "$work/doc.docx"
 printf 'x' > "$work/doc.hwp"
 # One more file for every extension the app registers, so none takes over a default app unnoticed.
-for ext in $(jq -r '.bundle.fileAssociations[].ext[]' src-preview/tauri.macos.conf.json) toml java tsx diff patch ttf otf md html json yaml xml plist; do
+for ext in $(jq -r '.bundle.fileAssociations[].ext[]' src-preview/tauri.macos.conf.json) toml sql ini cfg java tsx diff patch ttf otf md html json yaml xml plist; do
   printf 'x\n' > "$work/any.$ext"
 done
 files=("$work"/*)
@@ -55,8 +55,11 @@ sleep 10; "$RUNNER_TEMP/apps" "${files[@]}" > "$out/copied.txt"
 grep -q 'preview=/Applications' "$out/copied.txt" && echo "found without registering" || { echo "needs registering"; "$lsregister" -f "/Applications/CtxCairn Preview.app"; sleep 3; }
 "$RUNNER_TEMP/apps" "${files[@]}" | tee "$out/after.txt"
 grep "preview=no" "$out/after.txt" | cut -f1,2 | sed 's/^/not offered: /'
-# macOS takes .ts and .mts for video, and older versions know no type for .toml.
-check "offered for every file but the known exceptions" '! grep "preview=no" "$out/after.txt" | cut -f1 | grep -qvE "\.(ts|mts|toml|plist)$"'
+# macOS takes .ts and .mts for video. Before macOS 26 it knows no type for .toml, .sql, .ini, and
+# .cfg; claiming those by extension would take them from TextEdit on the versions that do.
+except="ts|mts|plist"
+[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] || except="$except|toml|sql|ini|cfg"
+check "offered for every file but the known exceptions" '! grep "preview=no" "$out/after.txt" | cut -f1 | grep -qvE "\.($except)$"'
 awk -F'\t' 'NR == FNR { was[$1] = $3; next } was[$1] != "default=none" && was[$1] != $3 { print "taken over: " $1, was[$1], "->", $3 }' "$out/before.txt" "$out/after.txt" | tee "$out/taken.txt"
 check "defaults unchanged where there was one" '[ ! -s "$out/taken.txt" ]'
 

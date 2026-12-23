@@ -105,7 +105,6 @@
           "lua",
           "pl",
           "r",
-          "sql",
           "sh",
           "bash",
           "zsh",
@@ -120,8 +119,6 @@
           "lisp",
           "groovy",
           "tex",
-          "ini",
-          "cfg",
           "conf",
           "log"
         ]
