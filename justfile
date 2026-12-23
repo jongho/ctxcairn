@@ -57,6 +57,10 @@ clean-all: clean
 size:
     du -sh target node_modules dist 2>/dev/null || true
 
+# Build the installers for this OS with both apps (CtxCairn and CtxCairn Preview)
+bundle:
+    packaging/build.sh
+
 # Build the Mac app (CtxCairn.app) — target/release/bundle/macos/CtxCairn.app
 app:
     cargo tauri build --bundles app

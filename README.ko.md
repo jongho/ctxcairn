@@ -14,6 +14,7 @@ Windows, macOS, Linux에서 같은 모습으로 동작하며 아주 큰 저장�
 
 - **두 가지 모드**: **Git 모드**에서는 이력, 스테이징, 브랜치, 워크트리, 원격을 다루고 **편집 모드**에서는 파일을 다룬다.
   Markdown, HTML, JSON, XML, YAML, 이미지, PDF, Word·한글 문서, 폰트는 미리 보기를 제공한다.
+- **CtxCairn Preview**: 함께 설치되는 작은 앱. 파일 관리자의 "다음으로 열기"로 파일 하나를 보기 전용으로 연다.
 - **어떤 폴더든**: Git이 관리하지 않는 폴더도 바로 열리며 클릭 몇 번으로 Git 저장소로 전환한다.
 - **목표**: 아주 큰 저장소도 빠르게 열고 부드럽게 스크롤하며 메모리를 적게 쓴다.
 - **구조**: Tauri 2 앱 셸 + Rust 코어 + Solid UI.
@@ -91,6 +92,15 @@ GitHub 테마에 맞춰 라이트 또는 다크 화면으로 보인다.
 - Git이 관리하지 않는 폴더도 클릭 몇 번으로 Git 저장소로 만든다. `.gitignore`를 추천하고 커밋하지 않는 편이 나은 파일(키, `.env`,
   아주 큰 파일)을 먼저 알려 주며 첫 커밋은 선택해 만든다. 새 폴더도 처음부터 저장소로 만들 수 있다.
 
+**CtxCairn Preview**
+
+- 파일 관리자의 "다음으로 열기", 끌어다 놓기, 파일 열기 창으로 연 파일을 창마다 하나씩 보여 주는 보기 전용 앱. 파일을 고치지 않는다.
+- Markdown과 HTML은 렌더링해서, JSON과 XML은 들여쓰기를 맞춰서, YAML은 그대로 색과 접기를 넣어 보여 준다. 코드와 텍스트는 구문을
+  강조하고, 이미지, PDF, Word·한글 문서, 폰트는 파일 뷰어와 같은 모습으로 보여 준다.
+- 문서 안의 이미지는 그 문서의 폴더와 그 아래에 있는 것만 보여 준다.
+- 테마, 언어, 글꼴은 CtxCairn을 따르고, **CtxCairn에서 열기**를 누르면 편집할 수 있게 연다.
+- 이미 정해 둔 기본 앱은 바꾸지 않는다. macOS는 `.ts`를 동영상으로 보므로 이 파일은 "다음으로 열기"에 나오지 않는다.
+
 **공통**
 
 - 두 모드 모두 상단 바에서 pull하거나 폴더별로 자동 Pull을 켤 수 있다. 자동 Pull을 켠 폴더는 기본 5분마다 원격을 확인해
@@ -105,9 +115,9 @@ GitHub 테마에 맞춰 라이트 또는 다크 화면으로 보인다.
 
 | OS | 파일 |
 |---|---|
-| macOS (Apple Silicon·Intel) | `.dmg` |
+| macOS (Apple Silicon·Intel) | `.dmg` (두 앱을 모두 `Applications`로 끌어다 놓는다) |
 | Windows | `-setup.exe` 또는 `.msi` |
-| Linux | `.AppImage`, `.deb`, `.rpm` 중 하나 |
+| Linux | `.deb`, `.rpm`, `.AppImage` 중 하나 (`.AppImage`에는 CtxCairn Preview가 없다) |
 
 아직 코드 서명이 없어 처음 실행할 때 경고가 뜬다.
 
@@ -188,12 +198,12 @@ just bench /path/to/repo  # 저장소 열기 단계별 시간 재기 (릴리스 
 ```bash
 just build                # 설치 파일 없이 릴리스 실행 파일만 — target/release/ctxcairn-app
 just run /path/to/repo    # 빌드한 뒤 저장소를 열고 명령별 시간을 출력
-cargo tauri build         # 이 OS용 설치 파일, target/release/bundle/에 생긴다
+just bundle               # 이 OS용 설치 파일, target/release/bundle/에 생긴다
 just app                  # macOS: CtxCairn.app만
 just install              # macOS: CtxCairn.app을 만들어 ~/Applications로 옮긴다
 ```
 
-`cargo tauri build`는 실행 중인 OS용 설치 파일을 만든다. macOS는 `.dmg`와 `.app`, Windows는 `.msi`와 `-setup.exe`,
+`just bundle`은 실행 중인 OS용 설치 파일을 만든다. macOS는 `.dmg`와 `.app`, Windows는 `.msi`와 `-setup.exe`,
 Linux는 `.deb`, `.rpm`, `.AppImage`다. 다른 OS용은 만들 수 없으니 아래 릴리스 워크플로를 쓴다. 코드 서명은 하지 않는다.
 
 ### 6. GitHub Actions 릴리스 빌드
@@ -210,7 +220,7 @@ Linux는 `.deb`, `.rpm`, `.AppImage`다. 다른 OS용은 만들 수 없으니 �
 - `just clean`은 `target/`과 `dist/`를 지운다(다음 빌드는 처음부터 한다). `just clean-all`은 `node_modules/`까지 지운다.
 - 빌드 결과물을 다른 디스크에 두려면 `CARGO_TARGET_DIR`을 그쪽 폴더로 정한다. `tmpfs`로 된 `/tmp`처럼 작거나
   메모리에 올라가는 폴더는 피한다. 디스크가 차면 분명한 메시지 대신 이상한 링크 오류나 테스트 실패로 나타난다.
-- `just run`, `just bench`, `cargo tauri build`는 디버그 빌드 옆에 릴리스 빌드를 하나 더 만들어 크기가 대략 두 배가 된다.
+- `just run`, `just bench`, `just bundle`은 디버그 빌드 옆에 릴리스 빌드를 하나 더 만들어 크기가 대략 두 배가 된다.
 
 ## 구조
 

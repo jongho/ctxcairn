@@ -27,7 +27,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
+      tag: ${{ steps.release.outputs.tag }}
     steps:
+      - uses: actions/checkout@v7
+
       - id: pick
         env:
           PLATFORM: ${{ inputs.platform || 'all' }}
@@ -40,6 +43,22 @@ jobs:
             {"name": "Linux", "os": "ubuntu-22.04", "rust-targets": "", "args": ""}
           ]'
           echo "matrix=$(jq -c --arg p "$PLATFORM" '{include: [.[] | select($p == "all" or .name == $p)]}' <<<"$all")" >> "$GITHUB_OUTPUT"
+
+
+      # The version comes from package.json. Installers are added to the draft as each platform finishes.
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(jq -r .version package.json)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          draft="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)"
+          if [ "$draft" = false ]; then
+            echo "::error::$tag is already published"; exit 1
+          elif [ -z "$draft" ]; then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "CtxCairn $tag" \
+              --notes "Builds are not code-signed yet, so macOS and Windows show a warning on first launch."
+          fi
 
   build:
     needs: plan
@@ -76,15 +95,16 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # Runs `pnpm tauri build` (which builds the UI first via beforeBuildCommand) and uploads the bundles.
-      # The release version and tag come from src-tauri/tauri.conf.json.
-      - uses: tauri-apps/tauri-action@v1
+      # Builds both apps and puts them in each installer (see the script).
+      - name: Build the installers
+        shell: bash
+        run: packaging/build.sh ${{ matrix.args }}
+
+      - name: Add them to the release
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: v__VERSION__
-          releaseName: CtxCairn v__VERSION__
-          releaseBody: Builds are not code-signed yet, so macOS and Windows show a warning on first launch.
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          find target -path '*/release/bundle/*' -maxdepth 6 -type f \
+            \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.msi' \) \
+            -exec gh release upload "${{ needs.plan.outputs.tag }}" --clobber {} +

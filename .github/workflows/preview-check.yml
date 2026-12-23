@@ -1,24 +1,35 @@
-# Checks on a real Mac what can't be checked elsewhere: that Finder's "Open With" offers the preview app, that files
-# reach it, and that installing it leaves the default apps alone. Runs only on the preview-app branch.
+# Installs what packaging/build.sh makes on each OS and checks what can't be checked elsewhere: that the system's
+# "Open with" offers the preview app, that files reach it, and that installing it leaves the default apps alone.
 name: Preview app check
 
 on:
   push:
     branches: [preview-app]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: preview-check
+  group: preview-check-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  macos:
-    runs-on: macos-15-intel
-    timeout-minutes: 90
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, windows-latest, ubuntu-22.04]
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: pnpm/action-setup@v6
         with:
           version: 10
@@ -29,19 +40,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - run: pnpm install --frozen-lockfile
-      - name: Build the app
-        working-directory: src-preview
-        run: ../node_modules/.bin/tauri build --debug --bundles app
-      - name: Build the main app
-        run: node_modules/.bin/tauri build --debug --bundles app
-      - name: Check
-        run: bash .github/preview-check/macos.sh "target/debug/bundle/macos/CtxCairn Preview.app"
-      - name: Pack
-        if: always()
-        run: ditto -c -k --keepParent "target/debug/bundle/macos/CtxCairn Preview.app" "$RUNNER_TEMP/preview/CtxCairn-Preview-debug.zip"
+      - name: Build
+        shell: bash
+        run: packaging/build.sh
+      - name: Sizes
+        shell: bash
+        run: find target/release/bundle -maxdepth 2 -type f -size +1M -exec ls -l {} + ; ls -l target/release/ctxcairn-app* target/release/ctxcairn-preview* || true
+      - name: Check on macOS
+        if: runner.os == 'macOS'
+        run: bash .github/preview-check/macos.sh target/release/bundle/dmg/*.dmg
+      - name: Check on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/preview-check/windows.ps1 (Get-Item target/release/bundle/nsis/*-setup.exe) (Get-Item target/release/bundle/msi/*.msi)
+      - name: Check on Linux
+        if: runner.os == 'Linux'
+        run: bash .github/preview-check/linux.sh ./target/release/bundle/deb/*.deb
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: preview-check
-          path: ${{ runner.temp }}/preview
+          name: preview-check-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/preview
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/deb/*.deb
           retention-days: 7

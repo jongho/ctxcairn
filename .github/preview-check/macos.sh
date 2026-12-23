@@ -1,7 +1,10 @@
 #!/bin/bash
-# Usage: macos.sh "<path>/CtxCairn Preview.app"
+# Usage: macos.sh <.dmg>
 set -u
-app="$1"
+mount="$(mktemp -d)"
+hdiutil attach "$1" -nobrowse -readonly -mountpoint "$mount" >/dev/null
+ls -l "$mount"
+app="$mount/CtxCairn Preview.app"
 here="$(cd "$(dirname "$0")" && pwd)"
 out="$RUNNER_TEMP/preview"
 work="$RUNNER_TEMP/files"
@@ -28,7 +31,9 @@ files=("$work"/*)
 swiftc -o "$RUNNER_TEMP/apps" "$here/apps.swift"
 
 # The build folder's copy may be registered already; only the installed one counts.
-"$lsregister" -u "$PWD/$app" 2>/dev/null
+"$lsregister" -u "$app" 2>/dev/null
+"$lsregister" -u "$PWD/target/release/bundle/macos/CtxCairn Preview.app" 2>/dev/null
+"$lsregister" -u "$PWD/target/packaging/dmg/CtxCairn Preview.app" 2>/dev/null
 echo "== before"; "$RUNNER_TEMP/apps" "${files[@]}" | tee "$out/before.txt"
 
 echo "== nested in another app, as an installer with one app would leave it"
@@ -87,7 +92,7 @@ screencapture -x "$out/4-document.png"
 pkill -f "CtxCairn Preview.app/Contents/MacOS"
 
 echo "== handing a file to the main app"
-ditto target/debug/bundle/macos/CtxCairn.app /Applications/CtxCairn.app; sleep 8
+ditto "$mount/CtxCairn.app" /Applications/CtxCairn.app; sleep 8
 main="$out/main.log"; : > "$main"
 open -b org.zwolf.ctxcairn --env CTXCAIRN_TRACE=1 --stderr "$main" "$work/doc.md"; sleep 20
 check "cold start opens the file" 'grep -q "rpc md_render ok" "$main"'
