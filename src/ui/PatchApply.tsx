@@ -29,7 +29,7 @@ export default function PatchApply(props: {
   const [source, setSource] = createSignal<PatchSource | undefined>(props.source);
   const [busy, setBusy] = createSignal(false);
   const [problem, setProblem] = createSignal("");
-  const [info] = createResource(source, async (s): Promise<PatchInfo | undefined> => {
+  const [info, { refetch }] = createResource(source, async (s): Promise<PatchInfo | undefined> => {
     setProblem("");
     try {
       return await api.patchInspect(props.session, s);
@@ -65,14 +65,15 @@ export default function PatchApply(props: {
   async function apply() {
     const s = source();
     const i = info();
-    if (!s || !i || whyNot(to(), i) || busy()) return;
+    if (!s || !i || info.loading || whyNot(to(), i) || busy()) return;
     setBusy(true);
     try {
-      const status = await api.patchApply(props.session, s, to());
+      const status = await api.patchApply(props.session, s, to(), i.token);
       props.onApplied(status, to());
       props.onClose();
     } catch (e) {
       props.onError(e);
+      void refetch();
     } finally {
       setBusy(false);
     }
@@ -187,7 +188,7 @@ export default function PatchApply(props: {
           <button class="secondary" disabled={busy()} onClick={close}>
             {t("confirm.cancel")}
           </button>
-          <button disabled={busy() || !info() || !!whyNot(to(), info()!)} onClick={() => void apply()}>
+          <button disabled={busy() || info.loading || !info() || !!whyNot(to(), info()!)} onClick={() => void apply()}>
             {busy() ? t("patch.applying") : t("patch.apply")}
           </button>
         </div>

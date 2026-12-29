@@ -76,8 +76,12 @@ export function textDates(text: string): TextDates {
 /** The text without these words, spaces tidied. */
 export function withoutTokens(text: string, remove: Token[]): string {
   let out = text;
-  for (const t of [...remove].sort((a, b) => b.start - a.start)) out = out.slice(0, t.start) + out.slice(t.end);
-  return out.replace(/\s{2,}/g, " ").trim();
+  for (const t of [...remove].sort((a, b) => b.start - a.start)) {
+    const left = out.slice(0, t.start).trimEnd();
+    const right = out.slice(t.end).trimStart();
+    out = left && right ? left + " " + right : left + right;
+  }
+  return out;
 }
 
 /** The day before `YYYY-MM-DD`: `before:` leaves its day out, while the end date field includes its day. */

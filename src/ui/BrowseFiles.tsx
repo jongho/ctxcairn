@@ -117,7 +117,10 @@ export default function BrowseFiles(props: {
   }
 
   // Each file starts in the mode the setting gives, as a newly opened tab does in edit mode.
-  createEffect(on(chosen, () => setMode(startMode()), { defer: true }));
+  createEffect(on(chosen, (path) => {
+    if (destination?.path !== path) destination = undefined;
+    setMode(destination ? "view" : startMode());
+  }, { defer: true }));
 
   const showsDoc = () => {
     const path = chosen();
@@ -126,6 +129,8 @@ export default function BrowseFiles(props: {
 
   // The rendered document, fetched (with what it needs from the server) when it is first shown.
   let docRun = 0;
+  let navigation = 0;
+  let destination: { path: string; fragment: string } | undefined;
   createEffect(
     on([chosen, showsDoc], ([path, shown]) => {
       if (!path || !shown || doc()?.path === path) return;
@@ -153,6 +158,10 @@ export default function BrowseFiles(props: {
       fillDocument(box, d.rendered.html, d.path, {
         image: (path) => api.fileOpen(props.session, { commit: props.commit, path, encoding: null }).then((info) => info.image),
       });
+      if (destination?.path === d.path) {
+        jump(destination.fragment);
+        destination = undefined;
+      }
     }
   });
 
@@ -189,12 +198,13 @@ export default function BrowseFiles(props: {
     if (!from || !link) return;
     const [raw, fragment] = link.split("#");
     if (!raw) return jump(fragment ?? "");
-    void follow(from, safeDecode(raw, decodeURI));
+    void follow(from, safeDecode(raw, decodeURIComponent), fragment);
   }
 
   /// Opens another file of the same commit here, as picking it in the tree would: as written, or with `.md` added
   /// (as edit mode does). A link to nothing there says so instead of opening an empty view.
-  async function follow(from: string, target: string) {
+  async function follow(from: string, target: string, fragment?: string) {
+    const request = ++navigation;
     const direct = resolvePath(from, target);
     const missing = () => props.onError(new Error(t("edit.linkMissing", { target })));
     if (!direct) return missing();
@@ -202,8 +212,11 @@ export default function BrowseFiles(props: {
     try {
       const names = new Set((await list(dir)).filter((e) => e.kind === "file" || e.kind === "link").map((e) => e.path));
       const found = [direct, `${direct}.md`].find((p) => names.has(p));
-      if (found) setChosen(found);
-      else missing();
+      if (request !== navigation || chosen() !== from) return;
+      if (!found) return missing();
+      if (found === from) return jump(fragment ?? "");
+      destination = fragment ? { path: found, fragment } : undefined;
+      setChosen(found);
     } catch {
       missing();
     }

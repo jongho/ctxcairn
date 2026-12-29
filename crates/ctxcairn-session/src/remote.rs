@@ -478,6 +478,10 @@ pub fn pull(session: &Session, input: PullIn) -> Api<Value> {
 
 #[derive(Deserialize)]
 pub struct AutoPullIn {
+    #[serde(default)]
+    prepare: bool,
+    /// The branch and upstream fetched before the UI sampled the latest unsaved edits.
+    fetched: Option<(String, String)>,
     /// Files with unsaved edits in the app. Incoming changes to any of them hold the pull back, as working changes do.
     #[serde(default)]
     unsaved: Vec<String>,
@@ -514,8 +518,12 @@ pub fn auto_pull(session: &Session, input: AutoPullIn) -> Api<Value> {
         .run(&["config", "--get", &format!("branch.{branch}.remote")], None)
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         .unwrap_or_default();
-    // An upstream in this repository (remote `.`) needs no fetch.
-    if !remote.is_empty() && remote != "." {
+    let identity = (branch.to_owned(), now.upstream.clone().unwrap_or_default());
+    if let Some(expected) = input.fetched {
+        if expected != identity {
+            return held(session, "in-progress", Vec::new());
+        }
+    } else if !remote.is_empty() && remote != "." {
         if remote.starts_with('-') {
             return Err(ApiError::new("bad-request", format!("not a remote name: {remote}")));
         }
@@ -541,11 +549,14 @@ pub fn auto_pull(session: &Session, input: AutoPullIn) -> Api<Value> {
         fetched?;
     }
 
+    if input.prepare {
+        return json(identity);
+    }
     // From here to the fast-forward nothing else may write: the checks below hold only while nobody switches branches,
     // starts a merge, or commits in between. The fetch ran unlocked — it doesn't touch the branch or the files.
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
     let now = status::read(git).map_err(classify)?;
-    if now.branch.as_deref() != Some(branch) {
+    if now.branch.as_deref() != Some(branch) || now.upstream.as_ref() != Some(&identity.1) {
         return held(session, if now.branch.is_none() { "detached" } else { "in-progress" }, Vec::new());
     }
     if crate::merge::repo_state(session).kind != "none" {

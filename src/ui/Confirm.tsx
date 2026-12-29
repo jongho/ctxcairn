@@ -23,14 +23,19 @@ export interface ConfirmRequest {
    * action, so a habitual Enter does no harm, and to the action button for a safe one or a notice.
    */
   focus?: "cancel" | "ok";
+  cancel?: () => void;
   run: () => void;
 }
 
 export default function Confirm(props: { request: ConfirmRequest; onClose: () => void }): JSX.Element {
+  const cancel = () => {
+    props.request.cancel?.();
+    props.onClose();
+  };
   const shown = () => (props.request.items ?? []).slice(0, 12);
   const focusOk = () => props.request.single || (props.request.focus ?? (props.request.safe ? "ok" : "cancel")) === "ok";
   return (
-    <div class="overlay" onClick={props.onClose}>
+    <div class="overlay" onClick={cancel}>
       <div
         ref={modal}
         class="dialog"
@@ -41,7 +46,7 @@ export default function Confirm(props: { request: ConfirmRequest; onClose: () =>
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
-            props.onClose();
+            cancel();
           }
         }}
       >
@@ -60,7 +65,7 @@ export default function Confirm(props: { request: ConfirmRequest; onClose: () =>
         </Show>
         <div class="row end">
           <Show when={!props.request.single}>
-            <button type="button" class="secondary" data-autofocus={focusOk() ? undefined : ""} onClick={props.onClose}>
+            <button type="button" class="secondary" data-autofocus={focusOk() ? undefined : ""} onClick={cancel}>
               {t("confirm.cancel")}
             </button>
           </Show>

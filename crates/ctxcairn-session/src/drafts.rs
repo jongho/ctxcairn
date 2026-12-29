@@ -102,12 +102,41 @@ pub struct SaveIn {
     keep: Vec<String>,
 }
 
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !dir.symlink_metadata()?.is_dir() {
+            return Err(std::io::Error::other("Not a draft directory"));
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.write(true).create_new(true).open(path)
+}
+
 /// The largest draft kept.
 const MAX_DRAFT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Keeps (or replaces) the draft of one file. Written to a temporary file and renamed, so a crash never leaves half of one.
 pub fn save(manager: &Manager, w: &Workdir, input: SaveIn) -> Api<Value> {
-    let Some(dir) = manager.draft_dir() else { return json(DraftSaved::default()) };
+    let dir = manager.draft_dir().ok_or_else(|| ApiError::new("io", "Draft storage is unavailable"))?;
     // The path must be one the editor could open. Drafts are never kept for anything outside the working folder.
     crate::edit::inside(w, &input.path)?;
     // Far past what the editor opens (5 MB); a draft that size is more likely pasted by mistake than worth keeping.
@@ -116,7 +145,7 @@ pub fn save(manager: &Manager, w: &Workdir, input: SaveIn) -> Api<Value> {
     }
     let root = root_of(w)?;
     let _guard = DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::fs::create_dir_all(&dir).map_err(io)?;
+    private_dir(&dir).map_err(io)?;
     let head = Head {
         root: root.clone(),
         path: input.path.clone(),
@@ -132,7 +161,7 @@ pub fn save(manager: &Manager, w: &Workdir, input: SaveIn) -> Api<Value> {
     let temp = dir.join(format!("{:016x}-{:016x}.{}-{seq}.tmp", fnv(&root), fnv(&input.path), std::process::id()));
     let result: Api<()> = (|| {
         {
-            let mut out = std::fs::File::create(&temp).map_err(io)?;
+            let mut out = create_private(&temp).map_err(io)?;
             let line = serde_json::to_string(&head).map_err(|e| ApiError::new("io", e.to_string()))?;
             out.write_all(line.as_bytes()).map_err(io)?;
             out.write_all(b"\n").map_err(io)?;
@@ -234,6 +263,7 @@ pub fn paths(manager: &Manager, w: &Workdir) -> Api<Value> {
 /// would wait under a folder the user may never open in that way again. A draft already kept here wins.
 pub(crate) fn rebase(manager: &Manager, w: &Workdir) {
     let Some(dir) = manager.draft_dir() else { return };
+    if !dir.exists() || private_dir(&dir).is_err() { return; }
     let Ok(root) = root_of(w) else { return };
     let here = Path::new(&root);
     let _guard = DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -273,7 +303,7 @@ pub(crate) fn rebase(manager: &Manager, w: &Workdir) {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let temp = dir.join(format!("rebase-{}-{seq}.tmp", std::process::id()));
         // On disk before the original goes, as `save` does: a power loss must not leave neither.
-        let written = std::fs::File::create(&temp).and_then(|mut f| {
+        let written = create_private(&temp).and_then(|mut f| {
             f.write_all(&out)?;
             f.sync_all()
         });

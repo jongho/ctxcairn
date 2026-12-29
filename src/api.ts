@@ -231,7 +231,8 @@ export const api = {
   /// Every change, including those past the list's limit (conflicts excepted).
   stageAll: (session: number) => rpc<WorkStatus>("stage", { session, all: true }),
   unstageAll: (session: number) => rpc<WorkStatus>("unstage", { session, all: true }),
-  discard: (session: number, paths: string[]) => rpc<WorkStatus>("discard", { session, paths }),
+  discardPreview: (session: number, paths: string[]) => rpc<string>("discard_preview", { session, paths }),
+  discard: (session: number, paths: string[], token: string) => rpc<WorkStatus>("discard", { session, paths, token }),
   /// Adds a repository of its own inside this one (an untracked `path/`) to the top `.gitignore`.
   ignoreNested: (session: number, path: string) => rpc<WorkStatus>("ignore_nested", { session, path }),
   applyLines: (
@@ -250,8 +251,8 @@ export const api = {
   worktreeAdd: (session: number, add: { path: string; branch?: string; newBranch?: string; start?: string; detach?: boolean; track?: boolean }) =>
     rpc<string>("worktree_add", { session, ...add }),
   worktreeRemovePreview: (session: number, path: string) => rpc<WorktreeRemovePreview>("worktree_remove_preview", { session, path }),
-  worktreeRemove: (session: number, path: string, force: boolean, deleteBranch: boolean) =>
-    rpc<WorktreeInfo[]>("worktree_remove", { session, path, force, deleteBranch }),
+  worktreeRemove: (session: number, path: string, force: boolean, deleteBranch: boolean, token: string) =>
+    rpc<WorktreeInfo[]>("worktree_remove", { session, path, force, deleteBranch, token }),
   /** What `git worktree prune` would forget (dry run) or forgot, one line per worktree. */
   worktreePrune: (session: number, dryRun: boolean) => rpc<string[]>("worktree_prune", { session, dryRun }),
   worktreeLock: (session: number, path: string, lock: boolean, reason?: string) =>
@@ -284,7 +285,8 @@ export const api = {
   pushTo: (session: number, remote: string, name: string, tag: boolean, upstream: boolean) => rpc<OpResult>("push_to", { session, remote, name, tag, upstream }),
   pull: (session: number, mode: "merge" | "rebase" | null) => rpc<OpResult>("pull", { session, mode }),
   /** One Auto Pull round: quiet fetch, then fast-forward if nothing here is in the way. `unsaved` lists files with unsaved edits. */
-  autoPull: (session: number, unsaved: string[]) => rpc<AutoPullResult>("auto_pull", { session, unsaved }),
+  autoFetch: (session: number) => rpc<AutoPullResult | [string, string]>("auto_pull", { session, prepare: true }),
+  autoPull: (session: number, fetched: [string, string], unsaved: string[]) => rpc<AutoPullResult>("auto_pull", { session, fetched, unsaved }),
   push: (session: number, remote: string | null) => rpc<OpResult>("push", { session, remote }),
   cancelJob: (session: number) => rpc<boolean>("cancel_job", { session }),
   authAnswer: (id: number, value: string, password: string | null, remember: boolean) =>
@@ -316,6 +318,7 @@ export const api = {
   textRead: (session: number, path: string) => rpc<TextFile>("text_read", { session, path }),
   textWrite: (session: number, input: { path: string; text: string; encoding: string; eol: string; bom: boolean; token: string; force?: boolean }) =>
     rpc<{ token: string; size: number }>("text_write", { session, ...input }),
+  documentPath: (session: number, path: string) => rpc<string | null>("document_path", { session, path }),
   fileNames: (session: number) => rpc<{ names: string[]; truncated: boolean }>("file_names", { session }),
   /** `nested`: the repositories inside are searched too, each by its own rules. */
   findInFiles: (session: number, query: string, caseSensitive: boolean, nested = false) => rpc<GrepResult>("find_in_files", { session, query, caseSensitive, nested }),
@@ -357,7 +360,7 @@ export const api = {
   patchText: (session: number, of: PatchOf) => rpc<PatchText>("patch_text", { session, of }),
   patchSave: (session: number, of: PatchOf, to: string) => rpc<null>("patch_save", { session, of, to }),
   patchInspect: (session: number, source: PatchSource) => rpc<PatchInfo>("patch_inspect", { session, source }),
-  patchApply: (session: number, source: PatchSource, to: PatchTarget) => rpc<WorkStatus>("patch_apply", { session, source, to }),
+  patchApply: (session: number, source: PatchSource, to: PatchTarget, token: string) => rpc<WorkStatus>("patch_apply", { session, source, to, token }),
 };
 
 /** Folder picker dialog. Browsers don't have one, so the path is typed in. */
@@ -412,16 +415,21 @@ export function onCloseTab(handler: () => void): () => void {
   return () => void unlisten.then((stop) => stop());
 }
 
-/** The window is about to close. The handler runs first (awaited, but given at most `limit` ms) and the window closes
- * after it — for writing what must survive, like drafts. Browsers: on page unload, without waiting. */
-export function beforeClose(handler: () => Promise<void>, limit = 1500): () => void {
-  const bounded = () => Promise.race([handler().catch(() => {}), new Promise<void>((done) => window.setTimeout(done, limit))]);
+/** Desktop close requests can wait for storage and be cancelled. Browser pagehide is best effort. */
+export function beforeClose(handler: () => Promise<boolean>, onHide: () => void): () => void {
   if (!isTauri) {
-    const unload = () => void bounded();
-    window.addEventListener("pagehide", unload);
-    return () => window.removeEventListener("pagehide", unload);
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
   }
-  const unlisten = import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().onCloseRequested(bounded));
+  let closing = false;
+  const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
+    if (closing) return event.preventDefault();
+    closing = true;
+    if (!(await handler().catch(() => false))) {
+      event.preventDefault();
+      closing = false;
+    }
+  });
   return () => void unlisten.then((stop) => stop());
 }
 

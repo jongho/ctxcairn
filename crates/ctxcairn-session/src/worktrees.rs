@@ -233,27 +233,31 @@ pub fn add(session: &Session, input: AddIn) -> Api<Value> {
 /// What removing a worktree would lose, for the confirmation.
 pub fn remove_preview(session: &Session, input: PathIn) -> Api<Value> {
     let wt = find(session, &input.path)?;
-    let git = runner(session);
+    json(removal_state(&runner(session), &wt)?)
+}
+
+fn removal_state(git: &Git, wt: &Worktree) -> Api<WorktreeRemovePreview> {
     let branch = wt.head_ref.as_deref().and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned);
     // A prunable worktree (its `.git` file gone) has no status of its own: `git status` there would list the
     // changes of the repository around it, which removing this worktree doesn't touch.
     let usable = wt.path.is_dir() && !wt.prunable;
-    let (changes, total) = match usable.then(|| status::read(&Git::new(&wt.path))) {
-        Some(Ok(s)) => {
-            let all: Vec<String> =
-                s.conflicted.iter().chain(&s.staged).chain(&s.unstaged).chain(&s.untracked).map(|e| e.path.clone()).collect();
-            let total = all.len() as u32;
-            (all.into_iter().take(MAX_LISTED).collect(), total)
-        }
-        _ => (Vec::new(), 0),
-    };
-    json(WorktreeRemovePreview {
+    let target = Git::new(&wt.path);
+    let state = if usable { status::read(&target).map_err(classify)? } else { status::Status::default() };
+    let mut changes: Vec<_> = state.conflicted.iter().chain(&state.staged).chain(&state.unstaged).chain(&state.untracked)
+        .map(|e| e.path.clone()).collect();
+    changes.sort();
+    changes.dedup();
+    let token = if usable { crate::work::change_token(&target, &state, &changes)? } else { String::new() };
+    let total = changes.len() as u32;
+    changes.truncate(MAX_LISTED);
+    Ok(WorktreeRemovePreview {
+        token,
         path: wt.path.display().to_string(),
         name: wt.name(),
         main: wt.main,
         current: wt.current,
         locked: wt.locked.clone(),
-        unique: unique(&git, &wt),
+        unique: unique(git, wt)?,
         branch,
         changes,
         changes_total: total,
@@ -265,18 +269,16 @@ const MAX_LISTED: usize = 50;
 
 /// Commits only this worktree reaches: on its branch but on no other branch or remote branch, or, when detached,
 /// reachable from its `HEAD` alone. Removing the worktree (and deleting its branch) would leave them unreachable.
-fn unique(git: &Git, wt: &Worktree) -> u32 {
-    let Some(head) = wt.head else { return 0 };
+fn unique(git: &Git, wt: &Worktree) -> Api<u32> {
+    let Some(head) = wt.head else { return Ok(0) };
     let tip = wt.head_ref.clone().unwrap_or_else(|| head.to_string());
     // For `--branches`, the pattern is the name without `refs/heads/`. It applies only to the `--branches` after it.
     let exclude = wt.head_ref.as_deref().and_then(|r| r.strip_prefix("refs/heads/")).map(|b| format!("--exclude={b}"));
     let mut args = vec!["rev-list", "--count", tip.as_str(), "--not"];
     args.extend(exclude.as_deref());
     args.extend(["--branches", "--remotes"]);
-    match git.run_raw(&args, None) {
-        Ok((Some(0), out)) => String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0),
-        _ => 0,
-    }
+    let out = git.run(&args, None).map_err(classify)?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().map_err(|_| ApiError::new("git", "Cannot count unique commits"))
 }
 
 #[derive(Deserialize)]
@@ -287,6 +289,7 @@ pub struct PathIn {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveIn {
+    token: Option<String>,
     path: String,
     /// Remove even with changes. They are lost.
     #[serde(default)]
@@ -313,9 +316,6 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
     let git = runner(session);
     let branch = wt.head_ref.as_deref().and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned);
     let doomed = input.delete_branch.then(|| branch.clone()).flatten();
-    if doomed.is_some() && unique(&git, &wt) > 0 {
-        return Err(ApiError::new("bad-request", "the branch has commits found nowhere else, so it is kept"));
-    }
     // git refuses to remove a worktree with changes unless forced. Asked here first, so that refusal too comes before
     // the worktree's session is closed. A status that can't be read is left for git to judge, and so is a prunable one,
     // where `git status` would read the repository around it.
@@ -342,6 +342,21 @@ pub fn remove(manager: &Manager, session: &Session, input: RemoveIn) -> Api<Valu
             Err(std::sync::TryLockError::Poisoned(e)) => held.push(e.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) => return Err(ApiError::new("busy", "that worktree is being changed right now")),
         }
+    }
+    let unique_count = if let Some(expected) = input.token {
+        let latest = find(session, &path)?;
+        let current = removal_state(&git, &latest)?;
+        if current.token != expected || latest.head != wt.head || latest.head_ref != wt.head_ref || latest.locked.is_some() {
+            return Err(ApiError::new("preview-changed", "The worktree changed. Review it again before removing."));
+        }
+        current.unique
+    } else if doomed.is_some() {
+        unique(&git, &wt)?
+    } else {
+        0
+    };
+    if doomed.is_some() && unique_count > 0 {
+        return Err(ApiError::new("bad-request", "the branch has commits found nowhere else, so it is kept"));
     }
     // Closed, and their watchers stopped, before git deletes the folder they watch. (`open` keeps the sessions
     // themselves alive until the end, so the watchers are stopped here rather than left to go with them.)

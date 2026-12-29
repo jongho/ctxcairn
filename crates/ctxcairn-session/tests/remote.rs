@@ -312,7 +312,10 @@ fn auto_pull_fast_forwards_only_when_nothing_here_is_in_the_way() {
     // An incoming file that is unsaved in the app, or changed in the working folder, holds it back untouched.
     r.someone_else_pushes("main", "shared.txt");
     let head = r.head();
-    let held = r.call("auto_pull", json!({ "unsaved": ["shared.txt"] })).unwrap();
+    let fetched = r.call("auto_pull", json!({ "prepare": true })).unwrap();
+    assert!(fetched.is_array());
+    assert_eq!(head, r.head());
+    let held = r.call("auto_pull", json!({ "fetched": fetched, "unsaved": ["shared.txt"] })).unwrap();
     assert_eq!((held["received"].as_u64(), held["held"].as_str()), (Some(0), Some("overlap")));
     assert_eq!(held["files"], json!(["shared.txt"]));
     assert_eq!(held["result"]["status"]["behind"], 1, "the fetch still shows what is waiting");

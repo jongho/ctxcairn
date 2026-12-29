@@ -22,10 +22,20 @@ export function fillDocument(box: HTMLDivElement, html: string, from: string, fi
   const kept = box.dataset.from === from ? keepDiagrams(box) : [];
   box.dataset.from = from;
   box.innerHTML = html;
+  for (const link of box.querySelectorAll<HTMLAnchorElement>("a.md-link")) {
+    link.setAttribute("role", "link");
+    link.tabIndex = 0;
+    link.onkeydown = (event) => {
+      if (event.key !== "Enter" || event.repeat) return;
+      event.preventDefault();
+      event.stopPropagation();
+      link.click();
+    };
+  }
   for (const pre of box.querySelectorAll<HTMLPreElement>("pre.md-code")) addCopyButton(pre);
   if (box.querySelector('pre.md-code[data-lang="mermaid" i]')) void drawDiagrams(box, kept, () => fill.onDiagram?.());
   for (const img of box.querySelectorAll<HTMLImageElement>("img.md-image")) {
-    const path = resolvePath(from, safeDecode(img.dataset.path ?? "", decodeURI).split("#")[0]);
+    const path = resolvePath(from, safeDecode((img.dataset.path ?? "").split("#")[0], decodeURIComponent));
     const missing = () => img.replaceWith(document.createTextNode(`[${img.alt || path || ""}]`));
     if (!path) {
       missing();

@@ -68,9 +68,14 @@ fn working_changes_saved_as_a_patch_come_back_when_applied() {
     assert!(info["commits"].as_array().unwrap().is_empty(), "a plain diff has no commits");
     assert!(info["workError"].is_null(), "{info}");
 
+    let original = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"changed").unwrap();
+    let apply = json!({ "source": { "file": file }, "to": "work", "token": info["token"] });
+    assert_eq!(r.call("patch_apply", apply.clone()).unwrap_err().code, "preview-changed");
+    std::fs::write(&file, original).unwrap();
     // Not as commits: it has none.
     assert_eq!(r.call("patch_apply", json!({ "source": { "file": file }, "to": "commit" })).unwrap_err().code, "bad-request");
-    r.call("patch_apply", json!({ "source": { "file": file }, "to": "work" })).unwrap();
+    r.call("patch_apply", apply).unwrap();
     assert_eq!([r.read("digits.txt"), r.read("crlf.txt"), r.read("brand-new.txt")], want);
     assert!(r.fixture.git_text(&["diff", "--cached", "--name-only"]).is_empty(), "the index is left alone");
     let _ = std::fs::remove_file(file);

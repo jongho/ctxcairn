@@ -59,7 +59,11 @@ fn main() -> std::io::Result<()> {
         manager.set_cache_dir(dir.into());
     }
     // Unsaved edits of the browser UI. A folder of its own, apart from the desktop app's.
-    manager.set_draft_dir(std::env::var_os("CTXCAIRN_DRAFT_DIR").map(Into::into).unwrap_or_else(|| std::env::temp_dir().join("ctxcairn-dev-drafts")));
+    if let Some(dir) = std::env::var_os("CTXCAIRN_DRAFT_DIR").map(Into::into)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".ctxcairn-dev-drafts")))
+    {
+        manager.set_draft_dir(dir);
+    }
     ctxcairn_session::warm_up();
 
     let listener = TcpListener::bind(ADDRESS)?;

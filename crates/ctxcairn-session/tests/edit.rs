@@ -274,6 +274,11 @@ fn files_that_cannot_be_edited_say_why() {
 #[test]
 fn markdown_from_a_file_is_rendered_safely() {
     let r = open("e-md");
+    r.put("docs/a#b.md", b"file");
+    let resolve = |path| r.call("document_path", json!({ "path": path }));
+    assert_eq!(resolve("docs/a#b").unwrap(), "docs/a#b.md");
+    assert!(resolve("other/a#b.md").unwrap().is_null());
+    assert!(resolve("../a#b.md").is_err());
     r.put("docs/guide.md", "# 안내\n\n<script>alert(1)</script>\n\n![그림](../pic.png) ![밖](https://example.test/x.png)\n\n[다른 문서](other.md) · [[위키]]\n".as_bytes());
     let rendered = r.call("md_render", json!({ "path": "docs/guide.md" })).unwrap();
     let html = rendered["html"].as_str().unwrap();
@@ -905,13 +910,19 @@ fn unsaved_edits_are_kept_as_drafts_outside_the_repository() {
     };
     let read = |path: &str| r.call("draft_read", json!({ "path": path })).unwrap();
 
-    // With no folder set, nothing is kept and nothing fails.
-    assert_eq!(save("a.txt", "x", &[]).unwrap()["evicted"], 0);
+    assert_eq!(save("a.txt", "x", &[]).unwrap_err().code, "io");
     assert!(read("a.txt").is_null());
 
     let dir = r.fixture.dir.with_extension("drafts");
     r.manager.set_draft_dir(dir.clone());
     save("a.txt", "첫 줄\n둘째 줄\n", &[]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o077, 0);
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
     let draft = read("a.txt");
     assert_eq!((draft["text"].clone(), draft["base"].clone(), draft["eol"].clone(), draft["convert"].clone()), (json!("첫 줄\n둘째 줄\n"), json!("t1"), json!("crlf"), json!("lf")));
     save("docs/b.md", "b", &[]).unwrap();

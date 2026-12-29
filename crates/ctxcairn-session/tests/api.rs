@@ -610,7 +610,12 @@ fn worktrees_are_suggested_added_and_removed() {
     // Changes stop a plain removal, also before the worktree's session is closed.
     assert_eq!(o.call("worktree_remove", json!({ "path": wt_str })).unwrap_err().code, "local-changes");
     assert!(alive(), "a refused removal closed the worktree's session");
-    let list = o.call("worktree_remove", json!({ "path": wt_str, "force": true })).unwrap();
+    let removal = json!({ "path": wt_str, "force": true, "token": preview["token"] });
+    std::fs::write(wt.join("loose.txt"), "y\n").unwrap();
+    assert_eq!(o.call("worktree_remove", removal.clone()).unwrap_err().code, "preview-changed");
+    assert!(alive());
+    std::fs::write(wt.join("loose.txt"), "x\n").unwrap();
+    let list = o.call("worktree_remove", removal).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert!(!wt.exists());
     // Its session was closed with it.
