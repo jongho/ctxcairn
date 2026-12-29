@@ -941,6 +941,7 @@ pub struct WorktreeRemovePreview {
     /// Changed files, the first ones only.
     pub changes: Vec<String>,
     pub changes_total: u32,
+    pub token: String,
 }
 
 /// What to show in the repository list. Read without opening a session.

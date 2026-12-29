@@ -371,6 +371,7 @@ export default function App() {
     busy: "error.busy",
     timeout: "error.timeout",
     changed: "error.changed",
+    "preview-changed": "error.previewChanged",
     "no-worktree": "error.noWorktree",
     "no-repository": "error.noRepository",
     "not-found": "error.notFound",
@@ -1389,7 +1390,9 @@ export default function App() {
     const round = (async () => {
       let pullNow = false;
       try {
-        const r = await api.autoPull(s.session, edit?.unsaved() ?? []);
+        const fetched = await api.autoFetch(s.session);
+        if (summary()?.session !== s.session || !autoOn()) return;
+        const r = Array.isArray(fetched) ? await api.autoPull(s.session, fetched, edit?.unsaved() ?? []) : fetched;
         if (summary()?.session !== s.session) return;
         setAuthNeeded(false);
         setAutoChecked(Date.now());
@@ -1491,7 +1494,11 @@ export default function App() {
   };
 
   const branchActions = {
-    create: (name: string, doSwitch: boolean) => void runOp((s) => api.branchCreate(s, name, selected()?.id ?? null, doSwitch)),
+    create: async (name: string, doSwitch: boolean) => {
+      const at = selected()?.id ?? null;
+      if (doSwitch && !(await flushEdits())) return;
+      await runOp((s) => api.branchCreate(s, name, at, doSwitch));
+    },
     // Also reached by double-clicking a branch, with no menu to disable it: checked here. Edits are saved (or kept as
     // drafts) first, as when switching from the branch list.
     switchTo: (name: string) => {
@@ -2037,8 +2044,10 @@ export default function App() {
         }
         if (e.key === "Escape") {
           if (e.defaultPrevented) return;
-          if (confirming()) setConfirming(undefined);
-          else if (searchHelp()) setSearchHelp(undefined);
+          if (confirming()) {
+            confirming()?.cancel?.();
+            setConfirming(undefined);
+          } else if (searchHelp()) setSearchHelp(undefined);
           else if (palette()) setPalette(false);
           else if (manage()) {
             if (!reposBusy()) setManage(undefined);
@@ -2276,7 +2285,7 @@ export default function App() {
     // Unsaved edits are written as drafts before the window closes or is left, not only when their timer fires.
     const onBlur = () => void edit?.flushDrafts();
     window.addEventListener("blur", onBlur);
-    const stopBeforeClose = beforeClose(async () => await edit?.flushDrafts());
+    const stopBeforeClose = beforeClose(async () => !confirming() && await flushEdits(), onBlur);
     onCleanup(() => {
       stop();
       stopMenu();

@@ -673,7 +673,7 @@ fn emit_inline_event<'a>(
                 ))));
             }
         }
-        Event::Start(Tag::Link { dest_url, title, .. }) => emit_link(iter, &dest_url, &title, out, links, footnotes, allow, in_link),
+        Event::Start(Tag::Link { dest_url, title, link_type, .. }) => emit_link(iter, link_type, &dest_url, &title, out, links, footnotes, allow, in_link),
         Event::Start(Tag::Image { dest_url, title, .. }) => emit_image(iter, &dest_url, &title, out, in_link),
         other => out.push(other),
     }
@@ -682,6 +682,7 @@ fn emit_inline_event<'a>(
 #[allow(clippy::too_many_arguments)]
 fn emit_link<'a>(
     iter: &mut dyn Iterator<Item = Event<'a>>,
+    link_type: pulldown_cmark::LinkType,
     dest_url: &str,
     title: &str,
     out: &mut Vec<Event<'a>>,
@@ -700,7 +701,8 @@ fn emit_link<'a>(
                 if !dest_url.starts_with('#') {
                     links.push(dest_url.to_owned());
                 }
-                out.push(raw(format!("<a class=\"md-link in\" data-path=\"{}\"{title}>", escape(dest_url))));
+                let wiki = if matches!(link_type, pulldown_cmark::LinkType::WikiLink { .. }) { " data-wiki" } else { "" };
+                out.push(raw(format!("<a class=\"md-link in\" data-path=\"{}\"{wiki}{title}>", escape(dest_url))));
             }
             // An unaccepted address is left as plain text, not a link.
             Target::Refused => out.push(raw("<span class=\"md-link refused\">".to_owned())),
@@ -1022,9 +1024,9 @@ pub fn render(source: &str) -> Rendered {
                 html_allow.close_inline(&mut out);
                 out.push(raw(format!("</h{n}>\n")));
             }
-            Event::Start(Tag::Link { dest_url, title, .. }) => {
+            Event::Start(Tag::Link { dest_url, title, link_type, .. }) => {
                 let mut iter = (&mut parser).map(|(e, _)| e);
-                emit_link(&mut iter, &dest_url, &title, &mut out, &mut rendered.links, &mut footnotes, &mut html_allow, false);
+                emit_link(&mut iter, link_type, &dest_url, &title, &mut out, &mut rendered.links, &mut footnotes, &mut html_allow, false);
             }
             Event::Start(Tag::Image { dest_url, title, .. }) => {
                 let mut iter = (&mut parser).map(|(e, _)| e);
@@ -1317,6 +1319,7 @@ mod tests {
         assert!(r.html.contains("class=\"md-link in\" data-path=\"docs/guide.md#설치\""), "{}", r.html);
         assert!(r.html.contains("class=\"md-link out\" data-href=\"https://example.test/a?b=1&amp;c=2\""), "{}", r.html);
         assert!(r.html.contains("data-path=\"#h-2\""), "{}", r.html);
+        assert_eq!(r.html.matches(" data-wiki").count(), 2);
         assert_eq!(r.links, ["docs/guide.md#설치", "위키 문서", "다른"]);
         assert!(r.html.contains(">보이는 이름</a>"), "{}", r.html);
     }

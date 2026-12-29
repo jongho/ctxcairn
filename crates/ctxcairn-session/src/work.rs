@@ -341,6 +341,7 @@ fn summarize(paths: &[String]) -> String {
 
 #[derive(Deserialize)]
 pub struct PathsIn {
+    token: Option<String>,
     #[serde(default)]
     paths: Vec<String>,
     /// Every entry of the list, not only the ones sent to the screen (which stops at `MAX_ENTRIES`).
@@ -543,6 +544,67 @@ pub fn unstage(session: &Session, mut input: PathsIn) -> Api<Value> {
     status(session)
 }
 
+/// Bind a confirmation to the file contents, including changes that keep the same status letter.
+pub(crate) fn change_token(git: &Git, state: &status::Status, paths: &[String]) -> Api<String> {
+    use std::io::Read;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (&state.head, &state.branch).hash(&mut hash);
+    let staged = git.run(&["diff", "--cached", "--raw", "--no-abbrev", "-z"], None).map_err(git_error)?;
+    staged.stdout.hash(&mut hash);
+    let mut buffer = [0; 65536];
+    for rel in paths {
+        rel.hash(&mut hash);
+        let path = git.workdir().join(rel);
+        let io = |e: std::io::Error| ApiError::new("io", format!("{rel}: {e}"));
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                "missing".hash(&mut hash);
+                continue;
+            }
+            Err(e) => return Err(io(e)),
+        };
+        meta.file_type().hash(&mut hash);
+        meta.permissions().readonly().hash(&mut hash);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode().hash(&mut hash);
+        }
+        if meta.is_symlink() {
+            path.read_link().map_err(io)?.hash(&mut hash);
+        } else if meta.is_file() {
+            meta.len().hash(&mut hash);
+            let mut file = std::fs::File::open(path).map_err(io)?;
+            loop {
+                let n = file.read(&mut buffer).map_err(io)?;
+                if n == 0 {
+                    break;
+                }
+                hash.write(&buffer[..n]);
+            }
+        }
+    }
+    Ok(format!("{:016x}", hash.finish()))
+}
+
+fn discard_token(git: &Git, state: &status::Status, paths: &[String]) -> Api<String> {
+    let changed: std::collections::HashSet<_> = state.unstaged.iter().chain(&state.untracked).map(|e| &e.path).collect();
+    if !paths.iter().all(|path| changed.contains(path)) {
+        return Err(ApiError::new("preview-changed", "The selection changed. Review the files again."));
+    }
+    change_token(git, state, paths)
+}
+
+pub fn discard_preview(session: &Session, input: PathsIn) -> Api<Value> {
+    checked(&input.paths)?;
+    let git = runner(session)?;
+    let state = status::read(git).map_err(git_error)?;
+    no_nested_repo(git, Some(&state), &input.paths)?;
+    no_submodule(git, &state, &input.paths)?;
+    json(discard_token(git, &state, &input.paths)?)
+}
+
 /// Discards working-folder changes. **Cannot be undone** — the UI shows a preview and gets confirmation before calling this.
 pub fn discard(session: &Session, input: PathsIn) -> Api<Value> {
     checked(&input.paths)?;
@@ -552,6 +614,11 @@ pub fn discard(session: &Session, input: PathsIn) -> Api<Value> {
     let all = status::read(git).map_err(git_error)?;
     no_nested_repo(git, Some(&all), &input.paths)?;
     no_submodule(git, &all, &input.paths)?;
+    if let Some(expected) = input.token
+        && expected != discard_token(git, &all, &input.paths)?
+    {
+        return Err(ApiError::new("preview-changed", "The files changed. Review them again before discarding."));
+    }
     let (untracked, tracked): (Vec<String>, Vec<String>) =
         input.paths.iter().cloned().partition(|p| all.untracked.iter().any(|e| &e.path == p));
     let mut done = Ok(());

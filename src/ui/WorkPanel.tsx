@@ -291,9 +291,19 @@ export default function WorkPanel(props: Props) {
   const unstageEntries = (entries: WorkEntry[]) => (entries.length > 0 ? unstage(entries.map((e) => e.path)) : Promise.resolve(false));
 
   /// `done` runs once the changes are gone, not when the dialog is cancelled.
-  function discard(all: WorkEntry[], done?: () => void) {
+  async function discard(all: WorkEntry[], done?: () => void) {
     const entries = all.filter(canDiscard);
     if (entries.length === 0) return;
+    const session = props.session;
+    const paths = entries.map((e) => e.path);
+    let token: string;
+    try {
+      token = await api.discardPreview(session, paths);
+    } catch (e) {
+      if (session === props.session) props.onError(e);
+      return;
+    }
+    if (session !== props.session) return;
     const untracked = entries.filter((e) => e.code === "?").length;
     const skipped = all.length - entries.length;
     const notes = [
@@ -305,7 +315,7 @@ export default function WorkPanel(props: Props) {
       body: t("confirm.discardBody"),
       items: entries.map((e) => e.path),
       note: notes.length > 0 ? notes.join(" ") : undefined,
-      run: () => void change(() => api.discard(props.session, entries.map((e) => e.path))).then((ok) => ok && done?.()),
+      run: () => session === props.session && void change(() => api.discard(session, paths, token)).then((ok) => ok && done?.()),
     });
   }
 

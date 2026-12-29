@@ -265,6 +265,7 @@ pub struct PatchInfo {
     pub index_error: Option<String>,
     /// It doesn't apply, but its reverse does: the changes are already here.
     pub applied: bool,
+    pub token: String,
 }
 
 /// The first lines of what git said, enough to show.
@@ -409,11 +410,12 @@ pub fn patch_inspect(session: &Session, input: InspectIn) -> Api<Value> {
     let work_error = check(&[]);
     let index_error = check(&["--index"]);
     let applied = work_error.is_some() && check(&["--reverse"]).is_none();
-    json(PatchInfo { files, commits: commits(&bytes), work_error, index_error, applied })
+    json(PatchInfo { token: crate::edit::token(&bytes), files, commits: commits(&bytes), work_error, index_error, applied })
 }
 
 #[derive(Deserialize)]
 pub struct ApplyIn {
+    token: Option<String>,
     source: Source,
     /// `work`: the working folder. `index`: the working folder and the index. `commit`: as commits (`git am`).
     to: String,
@@ -422,6 +424,9 @@ pub struct ApplyIn {
 pub fn patch_apply(session: &Session, input: ApplyIn) -> Api<Value> {
     let git = runner(session)?;
     let bytes = input.source.bytes()?;
+    if input.token.is_some_and(|expected| expected != crate::edit::token(&bytes)) {
+        return Err(ApiError::new("preview-changed", "The patch changed. Preview it again before applying."));
+    }
     let paths: Vec<String> = files(git, &bytes)?.into_iter().map(|f| f.path).collect();
     let _writing = session.writing.lock().unwrap_or_else(|e| e.into_inner());
     if input.to != "work" {

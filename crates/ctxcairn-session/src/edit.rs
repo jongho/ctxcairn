@@ -536,7 +536,7 @@ fn is_binary(bytes: &[u8]) -> bool {
 }
 
 /// Stamp for checking whether contents are the same. Uses both size and hash.
-fn token(bytes: &[u8]) -> String {
+pub(crate) fn token(bytes: &[u8]) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
     format!("{:x}-{:016x}", bytes.len(), hasher.finish())
@@ -1070,6 +1070,20 @@ pub fn text_write(w: &Workdir, input: WriteIn) -> Api<Value> {
     let bytes = encode_text(&body, &input.encoding, input.bom)?;
     write_atomic(&path, &bytes).map_err(|e| io(&input.path, e))?;
     json(serde_json::json!({ "token": token(&bytes), "size": bytes.len() }))
+}
+
+/// Look up an explicit document path even when the quick-open index was truncated.
+pub fn document_path(w: &Workdir, input: PathIn) -> Api<Value> {
+    for rel in [input.path.clone(), format!("{}.md", input.path)] {
+        let path = inside(w, &rel)?;
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() || meta.is_symlink() => return json(rel),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(&rel, e)),
+        }
+    }
+    Ok(Value::Null)
 }
 
 /// File names for quick open — tracked and untracked. Ignored ones are left out.

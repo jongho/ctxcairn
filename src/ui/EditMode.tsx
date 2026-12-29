@@ -52,7 +52,7 @@ export interface EditHandle {
    * failed: the caller stops, or the edits would be lost under what it does next. */
   flush: () => Promise<boolean>;
   /** Writes drafts still waiting for their timer right away — before the window closes or loses focus. */
-  flushDrafts: () => Promise<void>;
+  flushDrafts: () => Promise<boolean>;
   /** Paths (from the top of the working folder) of open files with unsaved edits. */
   unsaved: () => string[];
   /** Saves every file with unsaved edits. False if one is still unsaved (its save failed and its prompt is showing). */
@@ -819,7 +819,8 @@ export default function EditMode(props: Props) {
   };
   let shownPath = "";
   let previewTimer = 0;
-  const [preview, setPreview] = createSignal<MdRendered>();
+  const [previewData, setPreview] = createSignal<{ path: string; rendered: MdRendered }>();
+  const preview = () => previewData()?.path === tab()?.path ? previewData()?.rendered : undefined;
 
   /// Recomputes uncommitted lines. If the editor has text, compare with it (including unsaved); otherwise with the file on disk.
   const markTimers = new Map<string, number>();
@@ -943,7 +944,7 @@ export default function EditMode(props: Props) {
       const latest = tabs.find((y) => y.path === path);
       if (now.line) await beginEdit(path, true);
       else if (latest && !latest.dirty && latest.mode === "view") {
-        const initialMode = hasRenderedView(path) ? startMdView() : startFileView();
+        const initialMode = destination()?.path === path ? "view" : hasRenderedView(path) ? startMdView() : startFileView();
         if (initialMode !== "view") {
           await beginEdit(path, true, initialMode);
           if (initialMode === "split" && tabs.find((y) => y.path === path)?.mode === "split") {
@@ -1053,7 +1054,7 @@ export default function EditMode(props: Props) {
     window.clearTimeout(timers.get(path));
     timers.set(
       path,
-      window.setTimeout(() => void save(path), AUTOSAVE_MS),
+      window.setTimeout(() => { if (settings.autoSave) void save(path); }, AUTOSAVE_MS),
     );
   }
 
@@ -1077,51 +1078,112 @@ export default function EditMode(props: Props) {
       { defer: true },
     ),
   );
-  /// Draft writes under way, so a flush waits for them as well as for those not yet started.
-  const draftWrites = new Set<Promise<void>>();
+  // Serialize writes and removals per file so an older write cannot replace a newer edit or revive a discarded draft.
+  const draftWrites = new Map<string, Promise<void>>();
+  const draftFailures = new Set<string>();
 
-  /// Keeps the tab's unsaved edits as its draft, or forgets the draft when nothing is unsaved anymore.
-  async function writeDraft(path: string) {
+  function queueDraft(path: string, work: (session: number) => Promise<void>) {
     window.clearTimeout(draftTimers.get(path));
     draftTimers.delete(path);
-    const x = tabs.find((y) => y.path === path);
-    if (!x?.file || !settings.keepDrafts) return;
     const session = props.session;
-    if (!x.dirty) return dropDraft(path);
-    const text = path === shownPath && editor ? editor.state.doc.toString() : textOf(path);
-    if (text == null) return;
-    const { file } = x;
-    let finished = () => {};
-    const writing = new Promise<void>((resolve) => (finished = resolve));
-    draftWrites.add(writing);
-    try {
+    const previous = draftWrites.get(path) ?? Promise.resolve();
+    const writing = previous.then(async () => {
+      try {
+        await work(session);
+        if (session === props.session) draftFailures.delete(path);
+      } catch (error) {
+        if (session === props.session) {
+          draftFailures.add(path);
+          console.error("draft", error);
+          props.onError(new Error(t("draft.failed", { path })));
+        }
+      } finally {
+        if (draftWrites.get(path) === writing) draftWrites.delete(path);
+      }
+    });
+    draftWrites.set(path, writing);
+    return writing;
+  }
+
+  function writeDraft(path: string) {
+    return queueDraft(path, async (session) => {
+      if (session !== props.session) return;
+      const x = tabs.find((y) => y.path === path);
+      if (!x?.dirty) {
+        await api.draftDrop(session, path);
+        return;
+      }
+      if (!settings.keepDrafts) return;
+      const text = liveText(path);
+      if (!x.file || text == null) throw new Error("Missing editor state");
       const done = await api.draftSave(session, {
         path,
         text,
-        base: file.token,
-        encoding: file.encoding,
-        eol: file.eol,
-        bom: file.bom,
+        base: x.file.token,
+        encoding: x.file.encoding,
+        eol: x.file.eol,
+        bom: x.file.bom,
         convert: x.convert,
         keep: tabs.map((y) => y.path),
       });
-      if (done.evicted > 0) props.onNotice(t("draft.evicted", { count: done.evicted }));
-    } catch (e) {
-      console.error("draft_save", e);
-    } finally {
-      draftWrites.delete(writing);
-      finished();
-    }
+      if (session === props.session && done.evicted > 0) props.onNotice(t("draft.evicted", { count: done.evicted }));
+    });
   }
 
   function dropDraft(path: string) {
-    window.clearTimeout(draftTimers.get(path));
-    draftTimers.delete(path);
-    void api.draftDrop(props.session, path).catch(() => {});
+    return queueDraft(path, async (session) => {
+      await api.draftDrop(session, path);
+    });
   }
 
   async function flushDrafts() {
-    await Promise.all([...[...draftTimers.keys()].map((path) => writeDraft(path)), ...draftWrites]);
+    const session = props.session;
+    const retry = new Set([...draftTimers.keys(), ...draftFailures]);
+    for (const path of retry) void writeDraft(path);
+    do {
+      await Promise.all(draftWrites.values());
+      if (session !== props.session) return false;
+      // Another edit may have arrived while a slow write was finishing.
+      for (const path of [...draftTimers.keys()]) void writeDraft(path);
+    } while (draftWrites.size);
+    return draftFailures.size === 0;
+  }
+
+  async function saveAll() {
+    for (const x of [...tabs]) if (x.dirty) await save(x.path);
+    return unsaved().size === 0;
+  }
+
+  async function flush() {
+    const session = props.session;
+    if (settings.autoSave && !(await saveAll())) return false;
+    const kept = await flushDrafts();
+    if (session !== props.session) return false;
+    const paths = [...unsaved()];
+    if (!paths.length || (settings.keepDrafts && kept)) return true;
+    const choice = await new Promise<"save" | "discard" | "cancel">((resolve) => {
+      props.confirm({
+        title: t("edit.unsavedTitle"),
+        body: t("edit.unsavedMany", { count: paths.length }),
+        items: paths,
+        note: draftFailures.size ? t("draft.failed", { path: [...draftFailures].join(", ") }) : undefined,
+        ok: t("edit.discard"),
+        run: () => resolve("discard"),
+        alt: { label: t("edit.save"), run: () => resolve("save") },
+        cancel: () => resolve("cancel"),
+      });
+    });
+    if (session !== props.session || choice === "cancel") return false;
+    if (choice === "save") {
+      if (!(await saveAll())) return false;
+    } else {
+      for (const path of paths) {
+        const index = tabs.findIndex((x) => x.path === path);
+        if (index >= 0 && tabs[index].dirty) closeTab(index, true);
+      }
+    }
+    await flushDrafts();
+    return session === props.session && unsaved().size === 0;
   }
 
   /// Opens a file's draft from an earlier run: the file as it is now underneath, the draft's text on top (one undo
@@ -1158,7 +1220,7 @@ export default function EditMode(props: Props) {
     const session = props.session;
     try {
       const rendered = await api.mdPreview(session, text, isHtml(path));
-      if (session === props.session && tab()?.path === path) setPreview(rendered);
+      if (session === props.session && tab()?.path === path) setPreview({ path, rendered });
     } catch (e) {
       console.error("md_preview", e);
     }
@@ -1572,25 +1634,56 @@ export default function EditMode(props: Props) {
     if (box === viewBox() && mdFindOpen()) queueMicrotask(() => runMdFind(false));
   }
 
-  async function follow(from: string, target: string) {
+  let navigation = 0;
+  const [destination, setDestination] = createSignal<{ path: string; fragment: string }>();
+  const [wikiChoices, setWikiChoices] = createSignal<{ paths: string[]; fragment?: string }>();
+
+  function openDocument(path: string, fragment?: string) {
+    batch(() => {
+      openTab(path);
+      setDestination(fragment ? { path, fragment } : undefined);
+    });
+    // A heading needs a rendered surface even when the default is source editing.
+    if (fragment && tab()?.mode === "edit") setMode("split");
+  }
+
+  async function follow(from: string, target: string, wiki: boolean) {
+    const request = ++navigation;
+    setDestination(undefined);
+    const session = props.session;
+    const current = () => request === navigation && session === props.session && tab()?.path === from;
     const [raw, fragment] = target.split("#");
     if (!raw) return jump(fragment ?? "");
-    const all = await loadNames();
-    const decoded = safeDecode(raw, decodeURI);
+    const decoded = safeDecode(raw, decodeURIComponent);
     const direct = resolvePath(from, decoded);
-    // As written, then with `.md` appended, and failing that, a document with the same name anywhere (wiki link).
-    const candidates = [direct, direct && `${direct}.md`].filter((p): p is string => !!p);
-    let found = candidates.find((p) => all.includes(p));
-    if (!found) {
-      const wanted = baseOf(decoded).toLowerCase();
-      found = all.find((p) => {
-        const base = baseOf(p).toLowerCase();
-        return base === wanted || base === `${wanted}.md` || base === `${wanted}.markdown`;
-      });
+    try {
+      let found = direct ? await api.documentPath(session, direct) : null;
+      if (!current()) return;
+      if (!found && wiki && !decoded.includes("/")) {
+        const listed = await api.fileNames(session);
+        if (!current()) return;
+        const wanted = decoded.toLowerCase();
+        const paths = listed.names.filter((path) => {
+          const name = baseOf(path).toLowerCase();
+          return name === wanted || name === wanted + ".md" || name === wanted + ".markdown";
+        });
+        if (paths.length > 1 || (listed.truncated && paths.length)) {
+          batch(() => {
+            setNames(listed.names);
+            setWikiChoices({ paths, fragment });
+            setQuickText(decoded);
+            setQuickAt(0);
+            setQuick(true);
+          });
+          return;
+        }
+        found = paths[0];
+      }
+      if (!found) return props.onError(new Error(t("edit.linkMissing", { target: decoded })));
+      openDocument(found, fragment);
+    } catch (error) {
+      if (current()) props.onError(error);
     }
-    if (!found) return props.onError(new Error(t("edit.linkMissing", { target: decoded })));
-    openTab(found);
-    if (fragment) setTimeout(() => jump(fragment), 300);
   }
 
   /// Goes to a spot in the document. Either a heading number (`h-3`) or a name made from the heading text.
@@ -1627,7 +1720,7 @@ export default function EditMode(props: Props) {
         run: () => void api.openExternal(props.session, outside).catch(props.onError),
       });
     }
-    if (anchor.dataset.path) void follow(x.path, anchor.dataset.path);
+    if (anchor.dataset.path) void follow(x.path, anchor.dataset.path, anchor.hasAttribute("data-wiki"));
   }
 
   // ── Quick open and find in folder ─────────────────────────────────────────
@@ -1662,6 +1755,8 @@ export default function EditMode(props: Props) {
   );
   const quickHits = createMemo(() => {
     if (!quick()) return [];
+    const choices = wikiChoices();
+    if (choices) return choices.paths;
     const inRepo = quickRepo();
     const pool = inRepo ? (repoNames.loading ? [] : (repoNames() ?? [])) : names();
     const q = inRepo ? inRepo.rest.trim() : quickText().trim();
@@ -1675,6 +1770,14 @@ export default function EditMode(props: Props) {
     scored.sort((a, b) => b.score - a.score || a.path.length - b.path.length);
     return scored.slice(0, 50).map((s) => s.path);
   });
+
+  createEffect(() => {
+    if (!quick()) setWikiChoices(undefined);
+  });
+  function pickQuick(path: string) {
+    openDocument(path, wikiChoices()?.fragment);
+    setQuick(false);
+  }
 
   const [side, setSide] = createSignal<"tree" | "find">("tree");
   const [findText, setFindText] = createSignal("");
@@ -2052,6 +2155,8 @@ export default function EditMode(props: Props) {
         timers.clear();
         for (const timer of draftTimers.values()) window.clearTimeout(timer);
         draftTimers.clear();
+        draftWrites.clear();
+        draftFailures.clear();
         states.clear();
         shownPath = "";
         viewerPath = "";
@@ -2071,6 +2176,8 @@ export default function EditMode(props: Props) {
           setViewText(undefined);
           setFileKind(undefined);
           setPreview(undefined);
+          setDestination(undefined);
+          navigation++;
           setDiffing(undefined);
           setHistoryOf(undefined);
           // A find still running, and boxes asking about the repository left.
@@ -2204,6 +2311,9 @@ export default function EditMode(props: Props) {
     ),
   );
   createEffect(() => mount(tab()));
+  createEffect(on(() => tab()?.path, (path) => {
+    if (path && tab()?.mode === "split" && !preview()) void refreshPreview(path);
+  }));
   createEffect(on(() => tab()?.path, () => mdFindOpen() && closeMdFind(), { defer: true }));
   createEffect(() => {
     const x = tab();
@@ -2236,6 +2346,22 @@ export default function EditMode(props: Props) {
   createEffect(() => {
     const x = tab();
     fill(previewBox, x?.mode === "split" ? preview()?.html : undefined, x?.path ?? "");
+  });
+  createEffect(() => {
+    const target = destination();
+    if (!target) return;
+    const x = tab();
+    if (!x || x.path !== target.path || x.link) return void setDestination(undefined);
+    if (x.loading || x.mode === "edit") return;
+    const box = x.mode === "split" ? previewBox : viewBox();
+    const rendered = x.mode === "split" ? preview() : x.rendered;
+    if (!box || !rendered) return;
+    const frame = requestAnimationFrame(() => {
+      if (destination() !== target || tab()?.path !== target.path) return;
+      jumpTo(box, rendered.headings, target.fragment);
+      setDestination(undefined);
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
   });
   // Fetch backlinks lazily when the Outline panel is visible so opening a Markdown document never waits for a repo grep.
   createEffect(() => {
@@ -2362,19 +2488,10 @@ export default function EditMode(props: Props) {
         if (convert && settings.autoSave) schedule(x.path);
         scheduleDraft(x.path);
       },
-      // Before leaving the repository or switching branches. With drafts kept and autosave off, the files stay as
-      // they are and the edits wait as drafts; otherwise they are saved, as before drafts existed.
-      flush: async () => {
-        if (settings.keepDrafts && !settings.autoSave) return flushDrafts().then(() => true);
-        for (const x of [...tabs]) if (x.dirty) await save(x.path);
-        return unsaved().size === 0;
-      },
+      flush,
       flushDrafts,
       unsaved: () => [...unsaved()],
-      saveAll: async () => {
-        for (const x of [...tabs]) if (x.dirty) await save(x.path);
-        return unsaved().size === 0;
-      },
+      saveAll,
       showChanges: () => {
         const x = tab();
         if (!x || !hasChanges(x)) return false;
@@ -3116,16 +3233,13 @@ export default function EditMode(props: Props) {
               placeholder={searchableRepos().length > 0 ? t("edit.quickOpenNested") : t("edit.quickOpenPlaceholder")}
               value={quickText()}
               ref={(el) => queueMicrotask(() => el.focus())}
-              onInput={(e) => (setQuickText(e.currentTarget.value), setQuickAt(0))}
+              onInput={(e) => (setWikiChoices(undefined), setQuickText(e.currentTarget.value), setQuickAt(0))}
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown") setQuickAt((i) => Math.max(0, Math.min(quickHits().length - 1, i + 1)));
                 else if (e.key === "ArrowUp") setQuickAt((i) => Math.max(0, i - 1));
                 else if (e.key === "Enter" && !composing(e)) {
                   const pick = quickHits()[quickAt()];
-                  if (pick) {
-                    openTab(pick);
-                    setQuick(false);
-                  }
+                  if (pick) pickQuick(pick);
                 } else return;
                 e.preventDefault();
                 e.stopPropagation();
@@ -3135,7 +3249,7 @@ export default function EditMode(props: Props) {
             <ul ref={quickList}>
               <For each={quickHits()}>
                 {(path, i) => (
-                  <li classList={{ on: quickAt() === i() }} onMouseEnter={() => setQuickAt(i())} onClick={() => (openTab(path), setQuick(false))}>
+                  <li classList={{ on: quickAt() === i() }} onMouseEnter={() => setQuickAt(i())} onClick={() => pickQuick(path)}>
                     <FileIcon name={baseOf(path)} />
                     <span>{baseOf(path)}</span>
                     <span class="dim quick-dir">{dirOf(path)}</span>

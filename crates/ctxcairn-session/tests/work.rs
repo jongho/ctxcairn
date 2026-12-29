@@ -246,7 +246,14 @@ fn discarding_files_restores_tracked_and_removes_untracked() {
     let r = open("w-discard");
     r.write("digits.txt", DIGITS_EDIT);
     r.write("junk.txt", "x\n");
-    let s = r.call("discard", json!({ "paths": ["digits.txt", "junk.txt"] })).unwrap();
+    let paths = json!(["digits.txt", "junk.txt"]);
+    let token = r.call("discard_preview", json!({ "paths": paths })).unwrap();
+    let original = std::fs::read(r.fixture.dir.join("junk.txt")).unwrap();
+    std::fs::write(r.fixture.dir.join("junk.txt"), "later").unwrap();
+    let request = json!({ "paths": paths, "token": token });
+    assert_eq!(r.call("discard", request.clone()).unwrap_err().code, "preview-changed");
+    std::fs::write(r.fixture.dir.join("junk.txt"), original).unwrap();
+    let s = r.call("discard", request).unwrap();
     assert!(s["unstaged"].as_array().unwrap().is_empty() && s["untracked"].as_array().unwrap().is_empty());
     assert_eq!(r.worktree("digits.txt"), DIGITS_HEAD);
     assert!(!r.fixture.dir.join("junk.txt").exists());

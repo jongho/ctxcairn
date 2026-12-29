@@ -15,4 +15,4 @@ unique: number,
 /**
  * Changed files, the first ones only.
  */
-changes: Array<string>, changesTotal: number, };
+changes: Array<string>, changesTotal: number, token: string, };

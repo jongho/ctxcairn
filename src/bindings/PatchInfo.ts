@@ -18,4 +18,4 @@ indexError: string | null,
 /**
  * It doesn't apply, but its reverse does: the changes are already here.
  */
-applied: boolean, };
+applied: boolean, token: string, };

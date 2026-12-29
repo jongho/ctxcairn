@@ -36,8 +36,10 @@ export default function WorktreeRemove(props: {
   async function remove() {
     setBusy(true);
     try {
-      props.onRemoved(await api.worktreeRemove(props.session, props.path, force(), deleteBranch() && canDeleteBranch()));
+      props.onRemoved(await api.worktreeRemove(props.session, props.path, force(), deleteBranch() && canDeleteBranch(), preview()!.token));
     } catch (e) {
+      setDeleteBranch(false);
+      void refetch();
       props.onError(e);
     } finally {
       setBusy(false);
@@ -131,7 +133,7 @@ export default function WorktreeRemove(props: {
           <button class="secondary" data-autofocus disabled={busy()} onClick={close}>
             {t("confirm.cancel")}
           </button>
-          <button class="danger" disabled={busy() || !preview() || preview()!.locked != null} onClick={() => void remove()}>
+          <button class="danger" disabled={busy() || preview.loading || !preview() || preview()!.locked != null} onClick={() => void remove()}>
             {force() ? t("worktree.removeForce") : t("worktree.removeOk")}
           </button>
         </div>
