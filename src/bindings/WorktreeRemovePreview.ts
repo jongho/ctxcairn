@@ -15,4 +15,8 @@ unique: number,
 /**
  * Changed files, the first ones only.
  */
-changes: Array<string>, changesTotal: number, token: string, };
+changes: Array<string>, changesTotal: number, 
+/**
+ * Ignored files and folders in the worktree, the first ones only.
+ */
+ignored: Array<string>, ignoredTotal: number, token: string, };

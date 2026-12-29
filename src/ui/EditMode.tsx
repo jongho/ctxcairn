@@ -53,6 +53,8 @@ export interface EditHandle {
   flush: () => Promise<boolean>;
   /** Writes drafts still waiting for their timer right away — before the window closes or loses focus. */
   flushDrafts: () => Promise<boolean>;
+  /** Monotonic counter bumped on every document or line-ending edit so session switches catch late typing. */
+  editRev: () => number;
   /** Paths (from the top of the working folder) of open files with unsaved edits. */
   unsaved: () => string[];
   /** Saves every file with unsaved edits. False if one is still unsaved (its save failed and its prompt is showing). */
@@ -1030,6 +1032,7 @@ export default function EditMode(props: Props) {
         ]),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) return;
+          editRev++;
           const now = tabs.find((y) => y.path === path);
           if (!now) return;
           scheduleMarks(path);
@@ -1079,24 +1082,27 @@ export default function EditMode(props: Props) {
     ),
   );
   // Serialize writes and removals per file so an older write cannot replace a newer edit or revive a discarded draft.
-  const draftWrites = new Map<string, Promise<void>>();
-  const draftFailures = new Set<string>();
+  const draftWrites = new Map<string, Promise<boolean>>();
+  const draftFailures = new Map<string, "save" | "drop">();
+  let editRev = 0;
 
-  function queueDraft(path: string, work: (session: number) => Promise<void>) {
+  function queueDraft(path: string, kind: "save" | "drop", work: (session: number) => Promise<void>): Promise<boolean> {
     window.clearTimeout(draftTimers.get(path));
     draftTimers.delete(path);
     const session = props.session;
-    const previous = draftWrites.get(path) ?? Promise.resolve();
+    const previous = draftWrites.get(path) ?? Promise.resolve(true);
     const writing = previous.then(async () => {
       try {
         await work(session);
         if (session === props.session) draftFailures.delete(path);
+        return true;
       } catch (error) {
         if (session === props.session) {
-          draftFailures.add(path);
+          draftFailures.set(path, kind);
           console.error("draft", error);
-          props.onError(new Error(t("draft.failed", { path })));
+          props.onError(new Error(t(kind === "drop" ? "draft.dropFailed" : "draft.failed", { path })));
         }
+        return false;
       } finally {
         if (draftWrites.get(path) === writing) draftWrites.delete(path);
       }
@@ -1106,7 +1112,7 @@ export default function EditMode(props: Props) {
   }
 
   function writeDraft(path: string) {
-    return queueDraft(path, async (session) => {
+    return queueDraft(path, "save", async (session) => {
       if (session !== props.session) return;
       const x = tabs.find((y) => y.path === path);
       if (!x?.dirty) {
@@ -1131,15 +1137,18 @@ export default function EditMode(props: Props) {
   }
 
   function dropDraft(path: string) {
-    return queueDraft(path, async (session) => {
+    return queueDraft(path, "drop", async (session) => {
       await api.draftDrop(session, path);
     });
   }
 
   async function flushDrafts() {
     const session = props.session;
-    const retry = new Set([...draftTimers.keys(), ...draftFailures]);
-    for (const path of retry) void writeDraft(path);
+    for (const path of [...draftTimers.keys()]) void writeDraft(path);
+    for (const [path, kind] of [...draftFailures.entries()]) {
+      if (kind === "drop") void dropDraft(path);
+      else void writeDraft(path);
+    }
     do {
       await Promise.all(draftWrites.values());
       if (session !== props.session) return false;
@@ -1160,13 +1169,20 @@ export default function EditMode(props: Props) {
     const kept = await flushDrafts();
     if (session !== props.session) return false;
     const paths = [...unsaved()];
-    if (!paths.length || (settings.keepDrafts && kept)) return true;
+    if (!paths.length) return kept;
+    if (settings.keepDrafts && kept) return true;
+    const saveFailed = [...draftFailures.entries()].filter(([, k]) => k === "save").map(([p]) => p);
+    const dropFailed = [...draftFailures.entries()].filter(([, k]) => k === "drop").map(([p]) => p);
+    const notes = [
+      ...(saveFailed.length ? [t("draft.failed", { path: saveFailed.join(", ") })] : []),
+      ...(dropFailed.length ? [t("draft.dropFailed", { path: dropFailed.join(", ") })] : []),
+    ];
     const choice = await new Promise<"save" | "discard" | "cancel">((resolve) => {
       props.confirm({
         title: t("edit.unsavedTitle"),
         body: t("edit.unsavedMany", { count: paths.length }),
         items: paths,
-        note: draftFailures.size ? t("draft.failed", { path: [...draftFailures].join(", ") }) : undefined,
+        note: notes.length ? notes.join("\n") : undefined,
         ok: t("edit.discard"),
         run: () => resolve("discard"),
         alt: { label: t("edit.save"), run: () => resolve("save") },
@@ -1179,11 +1195,11 @@ export default function EditMode(props: Props) {
     } else {
       for (const path of paths) {
         const index = tabs.findIndex((x) => x.path === path);
-        if (index >= 0 && tabs[index].dirty) closeTab(index, true);
+        if (index >= 0 && tabs[index].dirty && !(await closeTab(index, true))) return false;
       }
     }
-    await flushDrafts();
-    return session === props.session && unsaved().size === 0;
+    const clean = await flushDrafts();
+    return session === props.session && unsaved().size === 0 && clean;
   }
 
   /// Opens a file's draft from an earlier run: the file as it is now underneath, the draft's text on top (one undo
@@ -1214,13 +1230,15 @@ export default function EditMode(props: Props) {
     if (tab()?.path === path) mount(tab());
   }
 
+  let previewSeq = 0;
   async function refreshPreview(path: string) {
     const text = path === shownPath && editor ? editor.state.doc.toString() : textOf(path);
     if (text == null) return;
     const session = props.session;
+    const seq = ++previewSeq;
     try {
       const rendered = await api.mdPreview(session, text, isHtml(path));
-      if (session === props.session && tab()?.path === path) setPreview({ path, rendered });
+      if (seq === previewSeq && session === props.session && tab()?.path === path) setPreview({ path, rendered });
     } catch (e) {
       console.error("md_preview", e);
     }
@@ -1369,42 +1387,52 @@ export default function EditMode(props: Props) {
     }
   }
 
-  function closeTab(index: number, confirmed = false) {
+  async function closeTab(index: number, confirmed = false): Promise<boolean> {
     const x = tabs[index];
-    if (!x) return;
+    if (!x) return false;
     if (x.dirty && !confirmed) {
       // If saving failed (changed externally, unwritable characters), don't close. Closing would lose the edits.
       if (settings.autoSave) {
-        return void save(x.path).then(() => {
+        void save(x.path).then(() => {
           const now = tabs.findIndex((y) => y.path === x.path);
-          if (now >= 0 && !tabs[now].dirty) closeTab(now, true);
+          if (now >= 0 && !tabs[now].dirty) void closeTab(now, true);
         });
+        return false;
       }
-      return props.confirm({
+      props.confirm({
         title: t("edit.unsavedTitle"),
         body: t("edit.unsavedBody", { path: x.path }),
         ok: t("edit.discard"),
-        run: () => closeTab(tabs.findIndex((y) => y.path === x.path), true),
+        run: () => void closeTab(tabs.findIndex((y) => y.path === x.path), true),
         // Closes only once saved: a failed save (changed on disk, unwritable characters) leaves the tab and its edits.
         alt: {
           label: t("edit.saveAndClose"),
           run: () =>
             void save(x.path).then(() => {
               const now = tabs.findIndex((y) => y.path === x.path);
-              if (now >= 0 && !tabs[now].dirty) closeTab(now, true);
+              if (now >= 0 && !tabs[now].dirty) void closeTab(now, true);
             }),
         },
       });
+      return false;
     }
     window.clearTimeout(timers.get(x.path));
-    // Closed with edits unsaved: they were thrown away, so their draft goes too.
-    if (x.dirty) dropDraft(x.path);
+    // Closed with edits unsaved: wait for the draft removal to succeed before dropping the tab so a failed delete
+    // stays retryable instead of letting discarded edits reappear on reopen.
+    const session = props.session;
+    if (x.dirty) {
+      const dropped = await dropDraft(x.path);
+      if (!dropped || session !== props.session) return false;
+    }
+    const now = tabs.findIndex((y) => y.path === x.path);
+    if (now < 0) return true;
     states.delete(x.path);
     if (shownPath === x.path) shownPath = "";
     batch(() => {
-      setTabs((list) => list.filter((_, i) => i !== index));
-      setAt((i) => Math.min(tabs.length - 1, i > index ? i - 1 : i));
+      setTabs((list) => list.filter((_, i) => i !== now));
+      setAt((i) => Math.min(tabs.length - 1, i > now ? i - 1 : i));
     });
+    return true;
   }
 
   /// Path in the working folder and full path on the PC. On Windows, separators are converted to its own.
@@ -1447,7 +1475,7 @@ export default function EditMode(props: Props) {
       if (index < 0) continue;
       // Tabs whose save failed are kept (changed externally, etc.). That tab's prompt is showing.
       if (tabs[index].dirty && how !== "discard") continue;
-      closeTab(index, true);
+      await closeTab(index, true);
     }
     const kept = tabs.findIndex((x) => x.path === keep);
     if (kept >= 0) setAt(kept);
@@ -2188,6 +2216,8 @@ export default function EditMode(props: Props) {
           setRepos([]);
         });
         findSeq++;
+        previewSeq++;
+        editRev++;
         namesFor = -1;
         void restore(props.root);
       },
@@ -2485,11 +2515,13 @@ export default function EditMode(props: Props) {
         const text = liveText(x.path);
         const changed = text != null && text !== x.saved;
         patch(x.path, { convert, dirty: !!convert || changed, ...(convert ? { pinned: true } : {}) });
+        editRev++;
         if (convert && settings.autoSave) schedule(x.path);
         scheduleDraft(x.path);
       },
       flush,
       flushDrafts,
+      editRev: () => editRev,
       unsaved: () => [...unsaved()],
       saveAll,
       showChanges: () => {

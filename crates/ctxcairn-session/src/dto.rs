@@ -941,6 +941,9 @@ pub struct WorktreeRemovePreview {
     /// Changed files, the first ones only.
     pub changes: Vec<String>,
     pub changes_total: u32,
+    /// Ignored files and folders in the worktree, the first ones only.
+    pub ignored: Vec<String>,
+    pub ignored_total: u32,
     pub token: String,
 }
 

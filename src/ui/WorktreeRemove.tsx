@@ -76,6 +76,15 @@ export default function WorktreeRemove(props: {
                   </Show>
                 </ul>
               </Show>
+              <Show when={p().ignoredTotal > 0}>
+                <p class="notice warn">{t("worktree.removeIgnored", { count: p().ignoredTotal })}</p>
+                <ul class="confirm-list">
+                  <For each={p().ignored.slice(0, 12)}>{(path) => <li>{path}</li>}</For>
+                  <Show when={p().ignoredTotal > 12}>
+                    <li class="dim">… +{p().ignoredTotal - 12}</li>
+                  </Show>
+                </ul>
+              </Show>
               {/* Commits counted as unique are on the branch, so they stay reachable while the branch does. Only a
                   detached worktree's own commits are left behind. */}
               <Show

@@ -56,6 +56,22 @@ pub fn read(git: &Git) -> Result<Status, GitError> {
     Ok(status)
 }
 
+/// Ignored files and folders in the working tree (`--ignored=matching` keeps large ignored directories as one entry).
+pub fn ignored(git: &Git) -> Result<Vec<String>, GitError> {
+    let out = git.run(&["--no-optional-locks", "status", "--porcelain=v2", "-z", "--ignored=matching"], None)?;
+    Ok(parse_ignored(&out.stdout))
+}
+
+fn parse_ignored(raw: &[u8]) -> Vec<String> {
+    let mut paths: Vec<String> = raw
+        .split(|&b| b == 0)
+        .filter_map(|r| String::from_utf8_lossy(r).strip_prefix("! ").filter(|p| !p.is_empty()).map(str::to_owned))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 /// Links git lists as changed only because Windows can't read them (see [`crate::links`]): tracked links whose size on
 /// disk is still the length of the target git recorded. A link changed to another target of the same length goes
 /// unseen — nothing Windows reports tells the two apart.
@@ -229,5 +245,11 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     fn repository_without_commits_or_branch() {
         let s = parse(b"# branch.oid (initial)\0# branch.head (detached)\0");
         assert_eq!((s.head, s.branch), (None, None));
+    }
+
+    #[test]
+    fn parses_ignored_entries() {
+        let raw = b"! target/\0! .env\0? untracked.txt\0! .env\0";
+        assert_eq!(parse_ignored(raw), [".env", "target/"]);
     }
 }

@@ -545,12 +545,23 @@ pub fn unstage(session: &Session, mut input: PathsIn) -> Api<Value> {
 }
 
 /// Bind a confirmation to the file contents, including changes that keep the same status letter.
-pub(crate) fn change_token(git: &Git, state: &status::Status, paths: &[String]) -> Api<String> {
+/// When `all_staged` is true, hashes the whole repository's staged diff (for worktree removal);
+/// otherwise limits the staged diff to `paths` so staging an unrelated file does not block discarding them.
+pub(crate) fn change_token(git: &Git, state: &status::Status, paths: &[String], all_staged: bool) -> Api<String> {
     use std::io::Read;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     (&state.head, &state.branch).hash(&mut hash);
-    let staged = git.run(&["diff", "--cached", "--raw", "--no-abbrev", "-z"], None).map_err(git_error)?;
-    staged.stdout.hash(&mut hash);
+    if all_staged {
+        let staged = git.run(&["diff", "--cached", "--raw", "--no-abbrev", "-z"], None).map_err(git_error)?;
+        staged.stdout.hash(&mut hash);
+    } else {
+        for chunk in paths.chunks(200) {
+            let mut args = vec!["--literal-pathspecs", "diff", "--cached", "--raw", "--no-abbrev", "-z", "--"];
+            args.extend(chunk.iter().map(String::as_str));
+            let staged = git.run(&args, None).map_err(git_error)?;
+            staged.stdout.hash(&mut hash);
+        }
+    }
     let mut buffer = [0; 65536];
     for rel in paths {
         rel.hash(&mut hash);
@@ -593,7 +604,7 @@ fn discard_token(git: &Git, state: &status::Status, paths: &[String]) -> Api<Str
     if !paths.iter().all(|path| changed.contains(path)) {
         return Err(ApiError::new("preview-changed", "The selection changed. Review the files again."));
     }
-    change_token(git, state, paths)
+    change_token(git, state, paths, false)
 }
 
 pub fn discard_preview(session: &Session, input: PathsIn) -> Api<Value> {
