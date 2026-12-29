@@ -237,6 +237,8 @@ pub fn remove_preview(session: &Session, input: PathIn) -> Api<Value> {
 }
 
 fn removal_state(git: &Git, wt: &Worktree) -> Api<WorktreeRemovePreview> {
+    use std::hash::{Hash, Hasher};
+
     let branch = wt.head_ref.as_deref().and_then(|r| r.strip_prefix("refs/heads/")).map(str::to_owned);
     // A prunable worktree (its `.git` file gone) has no status of its own: `git status` there would list the
     // changes of the repository around it, which removing this worktree doesn't touch.
@@ -247,9 +249,24 @@ fn removal_state(git: &Git, wt: &Worktree) -> Api<WorktreeRemovePreview> {
         .map(|e| e.path.clone()).collect();
     changes.sort();
     changes.dedup();
-    let token = if usable { crate::work::change_token(&target, &state, &changes)? } else { String::new() };
+    let mut ignored = if usable { status::ignored(&target).map_err(classify)? } else { Vec::new() };
+    let unique = unique(git, wt)?;
+    // Include reachability (`unique`), lock state, and ignored files in the token so removing fails with
+    // `preview-changed` if another branch drops a detached HEAD's commit or new ignored files appear after preview.
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (wt.head, &wt.head_ref, &wt.locked, wt.prunable, unique).hash(&mut hash);
+    if usable {
+        let mut tracked_and_ignored = changes.clone();
+        tracked_and_ignored.extend(ignored.iter().cloned());
+        tracked_and_ignored.sort();
+        tracked_and_ignored.dedup();
+        crate::work::change_token(&target, &state, &tracked_and_ignored, true)?.hash(&mut hash);
+    }
+    let token = format!("{:016x}", hash.finish());
     let total = changes.len() as u32;
     changes.truncate(MAX_LISTED);
+    let ignored_total = ignored.len() as u32;
+    ignored.truncate(MAX_LISTED);
     Ok(WorktreeRemovePreview {
         token,
         path: wt.path.display().to_string(),
@@ -257,10 +274,12 @@ fn removal_state(git: &Git, wt: &Worktree) -> Api<WorktreeRemovePreview> {
         main: wt.main,
         current: wt.current,
         locked: wt.locked.clone(),
-        unique: unique(git, wt)?,
+        unique,
         branch,
         changes,
         changes_total: total,
+        ignored,
+        ignored_total,
     })
 }
 

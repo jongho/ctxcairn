@@ -58,10 +58,8 @@ fn main() -> std::io::Result<()> {
     if let Some(dir) = std::env::var_os("CTXCAIRN_CACHE_DIR") {
         manager.set_cache_dir(dir.into());
     }
-    // Unsaved edits of the browser UI. A folder of its own, apart from the desktop app's.
-    if let Some(dir) = std::env::var_os("CTXCAIRN_DRAFT_DIR").map(Into::into)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".ctxcairn-dev-drafts")))
-    {
+    // Unsaved edits of the browser UI. A dedicated subfolder keeps the caller's existing directory permissions intact.
+    if let Some(dir) = resolve_draft_dir(std::env::var_os("CTXCAIRN_DRAFT_DIR"), std::env::home_dir()) {
         manager.set_draft_dir(dir);
     }
     ctxcairn_session::warm_up();
@@ -181,4 +179,54 @@ fn respond(mut stream: TcpStream, status: u16, body: &Value) -> std::io::Result<
         "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+/// Resolves the devserver's draft storage directory. When `CTXCAIRN_DRAFT_DIR` points to an existing folder,
+/// drafts live in a `drafts` subfolder so securing it to owner-only permissions never alters the parent folder.
+fn resolve_draft_dir(env: Option<std::ffi::OsString>, home: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    env.map(|dir| std::path::PathBuf::from(dir).join("drafts")).or_else(|| home.map(|h| h.join(".ctxcairn-dev-drafts")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_draft_dir_uses_dedicated_subfolder_and_preserves_parent_mode() {
+        let base = std::env::temp_dir().join(format!("ctxcairn-devserver-drafts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        let resolved = resolve_draft_dir(Some(base.as_os_str().to_owned()), None).unwrap();
+        assert_eq!(resolved, base.join("drafts"));
+
+        let work = base.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("note.txt"), "hello").unwrap();
+
+        let manager = Manager::new(|_| {});
+        manager.set_draft_dir(resolved.clone());
+        let summary = dispatch(&manager, "open_repo", json!({ "path": work, "asFolder": true })).unwrap();
+        let session = summary["session"].as_u64().unwrap();
+        dispatch(
+            &manager,
+            "draft_save",
+            json!({ "session": session, "path": "note.txt", "text": "edited", "base": "t1", "encoding": "UTF-8", "eol": "lf", "bom": false, "keep": [] }),
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(base.metadata().unwrap().permissions().mode() & 0o777, 0o750, "parent directory mode must stay intact");
+            assert_eq!(resolved.metadata().unwrap().permissions().mode() & 0o777, 0o700, "child draft directory must be owner-only");
+            let file = std::fs::read_dir(&resolved).unwrap().next().unwrap().unwrap().path();
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600, "draft file must be owner-only");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

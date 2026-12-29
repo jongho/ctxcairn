@@ -849,3 +849,74 @@ fn all_lines_of_a_deleted_file_stage_unstage_and_discard_the_deletion() {
     r.apply("stage", "digits.txt", &d, some).unwrap();
     assert_eq!(r.index("digits.txt"), DIGITS_HEAD.replace("two\n", ""));
 }
+
+#[test]
+fn worktree_remove_preview_tracks_ignored_files_and_detached_unique_commits() {
+    let r = open("w-wt-remove-guards");
+    r.write(".gitignore", "ignored.txt\n");
+    r.fixture.git(&["add", ".gitignore"]);
+    r.fixture.git(&["commit", "-q", "-m", "add gitignore"]);
+
+    let wt = r.fixture.dir.with_file_name(format!("{}-wt", r.fixture.dir.file_name().unwrap().to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&wt);
+    r.fixture.git(&["branch", "side"]);
+    r.fixture.git(&["checkout", "-q", "side"]);
+    r.write("side.txt", "unique\n");
+    r.fixture.git(&["add", "side.txt"]);
+    r.fixture.git(&["commit", "-q", "-m", "side commit"]);
+    r.fixture.git(&["checkout", "-q", "-"]);
+    r.fixture.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "side"]);
+
+    let wt_str = wt.to_string_lossy().into_owned();
+    let p1 = r.call("worktree_remove_preview", json!({ "path": wt_str })).unwrap();
+    assert_eq!(p1["ignoredTotal"], 0);
+    assert_eq!(p1["unique"], 0);
+
+    // Adding an ignored file invalidates the preview token and surfaces it in the new preview.
+    std::fs::write(wt.join("ignored.txt"), "secret\n").unwrap();
+    let err = r.call("worktree_remove", json!({ "path": wt_str, "force": false, "deleteBranch": false, "token": p1["token"] })).unwrap_err();
+    assert_eq!(err.code, "preview-changed");
+    assert!(wt.exists(), "worktree must not be removed when an ignored file appeared");
+
+    let p2 = r.call("worktree_remove_preview", json!({ "path": wt_str })).unwrap();
+    assert_eq!(p2["ignoredTotal"], 1);
+    assert_eq!(p2["ignored"], json!(["ignored.txt"]));
+
+    // Deleting the branch that shared the detached HEAD's commit increases `unique` from 0 to 1 and invalidates the token.
+    r.fixture.git(&["branch", "-D", "side"]);
+    let err = r.call("worktree_remove", json!({ "path": wt_str, "force": false, "deleteBranch": false, "token": p2["token"] })).unwrap_err();
+    assert_eq!(err.code, "preview-changed");
+    assert!(wt.exists(), "worktree must not be removed when detached HEAD gains unique commits");
+
+    let p3 = r.call("worktree_remove_preview", json!({ "path": wt_str })).unwrap();
+    assert_eq!(p3["unique"], 1);
+    r.call("worktree_remove", json!({ "path": wt_str, "force": false, "deleteBranch": false, "token": p3["token"] })).unwrap();
+    assert!(!wt.exists());
+}
+
+#[test]
+fn discard_token_ignores_staging_unrelated_files() {
+    let r = open("w-discard-scope");
+    r.write("a.txt", "a0\n");
+    r.write("b.txt", "b0\n");
+    r.fixture.git(&["add", "a.txt", "b.txt"]);
+    r.fixture.git(&["commit", "-q", "-m", "seed a and b"]);
+
+    r.write("a.txt", "a1\n");
+    r.write("b.txt", "b1\n");
+    let token = r.call("discard_preview", json!({ "paths": ["a.txt"] })).unwrap();
+
+    // Staging unrelated b.txt must not block discarding a.txt.
+    r.call("stage", json!({ "paths": ["b.txt"] })).unwrap();
+    r.call("discard", json!({ "paths": ["a.txt"], "token": token })).unwrap();
+    assert_eq!(r.worktree("a.txt"), "a0\n");
+
+    // Staging a.txt itself must still invalidate a.txt's discard token.
+    r.write("a.txt", "a2\n");
+    let token2 = r.call("discard_preview", json!({ "paths": ["a.txt"] })).unwrap();
+    r.call("stage", json!({ "paths": ["a.txt"] })).unwrap();
+    r.write("a.txt", "a3\n");
+    let err = r.call("discard", json!({ "paths": ["a.txt"], "token": token2 })).unwrap_err();
+    assert_eq!(err.code, "preview-changed");
+    assert_eq!(r.worktree("a.txt"), "a3\n");
+}

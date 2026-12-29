@@ -872,6 +872,7 @@ export default function App() {
     const flushed = await flushEdits();
     if (seq !== openSeq) return undefined;
     if (!flushed) return false;
+    let rev = edit?.editRev();
     restoring = undefined;
     setBusy(true);
     setError("");
@@ -890,7 +891,23 @@ export default function App() {
       }
       const entry = settings.repos.find((r) => r.path === target.trim());
       const next = await api.openRepo(target.trim(), opts.asFolder ?? entry?.asFolder ?? false);
-      if (seq !== openSeq) return undefined;
+      if (seq !== openSeq) {
+        if (next.session !== leaving?.session) void api.closeRepo(next.session).catch(() => {});
+        return undefined;
+      }
+      // Typing may have arrived while opening the target folder. Flush again before discarding the old session.
+      while (edit && edit.editRev() !== rev) {
+        rev = edit.editRev();
+        const flushedAfter = await flushEdits();
+        if (seq !== openSeq) {
+          if (next.session !== leaving?.session) void api.closeRepo(next.session).catch(() => {});
+          return undefined;
+        }
+        if (!flushedAfter) {
+          if (next.session !== leaving?.session) void api.closeRepo(next.session).catch(() => {});
+          return false;
+        }
+      }
       const view = leaving?.path === next.path ? undefined : views.get(next.path);
       batch(() => {
         setSummary(next);
